@@ -17,9 +17,9 @@ for arch in arm64 x86_64; do
     swiftc -O -target "$arch-apple-macos13.0" \
         -framework AppKit -framework Network -framework ServiceManagement \
         -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CryptoKit -framework Security \
-        -framework CoreGraphics -framework AudioToolbox -framework CoreAudio -framework CoreImage -framework IOKit \
+        -framework CoreGraphics -framework AudioToolbox -framework CoreAudio -framework CoreImage -framework IOKit -framework CoreServices \
         -wmo -import-objc-header Sources/VirtualDisplay.h \
-        -o "$OUT/AynaAjan-$arch" Sources/main.swift Sources/Extras.swift
+        -o "$OUT/AynaAjan-$arch" Sources/main.swift Sources/Extras.swift Sources/More.swift
 done
 lipo -create -output "$APP/Contents/MacOS/AynaAjan" "$OUT/AynaAjan-arm64" "$OUT/AynaAjan-x86_64"
 cp Info.plist "$APP/Contents/Info.plist"

@@ -5,8 +5,10 @@
 //! Mac yalnız ekran değişince kare gönderir: her karenin süresi bir sonraki kareye kadardır. Ses yokken
 //! Mac veri göndermez: boşluk sessizlikle doldurulur, yoksa ses görüntünün önüne geçerdi.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use windows::core::{Result, HSTRING};
@@ -272,6 +274,114 @@ impl Writer {
     }
 }
 
+/// Son 30 saniye: kareler ve ses bellekte tutulur, istenince MP4 olur.
+#[derive(Default)]
+pub struct Replay {
+    frames: VecDeque<(Instant, bool, Arc<[u8]>)>,
+    sound: VecDeque<(Instant, Arc<[u8]>)>,
+    sound_bytes: usize,
+    bytes: usize,
+    size: (u16, u16),
+}
+
+pub const REPLAY: Duration = Duration::from_secs(30);
+const REPLAY_BYTES: usize = 120 << 20;
+/// 48 kHz stereo sesin 45 saniyesi 8,6 MB.
+const REPLAY_SOUND: usize = 16 << 20;
+/// Anahtar kare bundan eskiyse (ekran uzun süre durgundu) ondan sonraki eski kareler hızla geçilir.
+const REPLAY_LEAD: Duration = Duration::from_secs(45);
+
+/// Kaydedilecek parça: kareler ve ses, başa göre zamanlarıyla.
+pub struct Cut {
+    size: (u16, u16),
+    frames: Vec<(Duration, bool, Arc<[u8]>)>,
+    sound: Vec<(Duration, Arc<[u8]>)>,
+    end: Duration,
+}
+
+impl Replay {
+    pub fn clear(&mut self) {
+        *self = Replay { size: self.size, ..Default::default() };
+    }
+
+    /// Boyut değişti: eski kareler yeni görüntüyle aynı dosyaya giremez.
+    pub fn resize(&mut self, size: (u16, u16)) {
+        if self.size != size {
+            *self = Replay { size, ..Default::default() };
+        }
+    }
+
+    pub fn video(&mut self, now: Instant, key: bool, data: &[u8]) {
+        if self.frames.is_empty() && !key {
+            return;
+        }
+        self.bytes += data.len();
+        self.frames.push_back((now, key, data.into()));
+        if !key && self.bytes <= REPLAY_BYTES {
+            return;
+        }
+        // Baştaki anahtar kare bölümü: sonraki anahtar kare yeterince eskiyse ya da yer dolduysa atılır.
+        while let Some(next) = self.frames.iter().skip(1).position(|f| f.1).map(|i| i + 1) {
+            if now.duration_since(self.frames[next].0) < REPLAY && self.bytes <= REPLAY_BYTES {
+                return;
+            }
+            for (_, _, data) in self.frames.drain(..next) {
+                self.bytes -= data.len();
+            }
+        }
+        if self.bytes > REPLAY_BYTES {
+            self.clear();
+        }
+    }
+
+    pub fn audio(&mut self, now: Instant, pcm: &[u8]) {
+        self.sound.push_back((now, pcm.into()));
+        self.sound_bytes += pcm.len();
+        while self.sound.front().is_some_and(|s| now.duration_since(s.0) > REPLAY_LEAD) || self.sound_bytes > REPLAY_SOUND {
+            let Some((_, old)) = self.sound.pop_front() else { break };
+            self.sound_bytes -= old.len();
+        }
+    }
+
+    pub fn cut(&self, now: Instant) -> Option<Cut> {
+        let ago = |t: Instant| now.saturating_duration_since(t);
+        let first = self.frames.iter().rposition(|f| f.1 && ago(f.0) >= REPLAY).unwrap_or(0);
+        let frames: Vec<_> = self.frames.iter().skip(first).collect();
+        let lead = ago(frames.first()?.0);
+        let old = frames.iter().filter(|f| ago(f.0) > REPLAY).count() as u32;
+        let squeeze = lead > REPLAY_LEAD;
+        let end = if squeeze { REPLAY + Duration::from_millis(old as u64) } else { lead };
+        let frames = frames
+            .into_iter()
+            .enumerate()
+            .map(|(i, (t, key, data))| {
+                let at = if squeeze && ago(*t) > REPLAY { Duration::from_millis(i as u64) } else { end - ago(*t) };
+                (at, *key, data.clone())
+            })
+            .collect();
+        let sound = self.sound.iter().filter(|s| ago(s.0) <= end.min(lead)).map(|(t, d)| (end - ago(*t), d.clone())).collect();
+        Some(Cut { size: self.size, frames, sound, end })
+    }
+}
+
+impl Cut {
+    /// Bekletir (arayüz iş parçacığında çağrılmaz).
+    pub fn write(self, path: &Path) -> Result<()> {
+        let mut writer = Writer::open(path, self.size, &self.frames[0].2, Duration::ZERO)?;
+        let mut sound = self.sound.into_iter().peekable();
+        for (at, key, data) in self.frames {
+            while let Some((t, pcm)) = sound.next_if(|s| s.0 <= at) {
+                writer.audio(t, &pcm)?;
+            }
+            writer.video(at, key, data.to_vec())?;
+        }
+        for (t, pcm) in sound {
+            writer.audio(t, &pcm)?;
+        }
+        writer.finish(Some(self.end))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +392,34 @@ mod tests {
         assert_eq!(sequence_header(&frame), vec![0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3]);
         assert!(sequence_header(&[0, 0, 1, 0x41, 1]).is_empty());
         assert!(sequence_header(&[]).is_empty());
+    }
+
+    #[test]
+    fn replay_keeps_thirty_seconds_from_a_key_frame() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut r = Replay::default();
+        r.resize((640, 360));
+        r.video(at(0), false, &[1]);
+        assert!(r.cut(at(0)).is_none());
+        for s in 0..100 {
+            r.video(at(s), s % 10 == 0, &[s as u8; 10]);
+            r.audio(at(s), &[0; 4]);
+        }
+        let cut = r.cut(at(99)).unwrap();
+        assert!(cut.frames[0].1 && cut.frames[0].2[0] == 60);
+        assert_eq!(cut.end, Duration::from_secs(39));
+        assert_eq!(r.bytes, r.frames.len() * 10);
+        assert!(r.frames.len() <= 50);
+        // Durgun ekran: anahtar kare çok eski, aradaki kareler başa sıkışır.
+        let mut r = Replay::default();
+        r.video(at(0), true, &[0]);
+        r.video(at(1), false, &[1]);
+        r.video(at(90), false, &[2]);
+        let cut = r.cut(at(100)).unwrap();
+        let times: Vec<u128> = cut.frames.iter().map(|f| f.0.as_millis()).collect();
+        assert_eq!(times, [0, 1, 20_002]);
+        assert_eq!(cut.end.as_millis(), 30_002);
     }
 
     /// Elle: `AYNA_H264` (Annex-B dosyası, 640×360) → `AYNA_MP4`. Dosya dışarıda doğrulanır.
@@ -315,5 +453,21 @@ mod tests {
             }
         }
         assert!(rec.finish());
+        // Aynı kareler son 30 saniye olarak (dosya adına "-son30" eklenir).
+        let mut replay = Replay::default();
+        replay.resize((640, 360));
+        let (mut begin, mut now) = (0, Instant::now());
+        for (k, &(_, nal)) in cuts.iter().enumerate() {
+            let kind = src[nal] & 0x1F;
+            if kind == 1 || kind == 5 {
+                let end = cuts.get(k + 1).map_or(src.len(), |c| c.0);
+                replay.video(now, kind == 5, &src[begin..end]);
+                replay.audio(now, &[0u8; 960 * 4]);
+                begin = end;
+                now += Duration::from_millis(20);
+            }
+        }
+        let out = PathBuf::from(std::env::var("AYNA_MP4").unwrap().replace(".mp4", "-son30.mp4"));
+        replay.cut(now).unwrap().write(&out).unwrap();
     }
 }

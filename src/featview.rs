@@ -18,28 +18,37 @@ use crate::i18n::{t, tf};
 use crate::macextra::Status;
 use crate::taskbar::{self, fill, Canvas};
 use crate::util::{self, height, width};
-use crate::{mac, macscreens, macview};
+use crate::{auto, mac, macscreens, macview};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.Ozellikler");
-const W: f32 = 760.0;
+const W: f32 = 1120.0;
 const PAD: f32 = 16.0;
 const TITLE_H: f32 = 56.0;
 const ROW: f32 = 46.0;
-const LEFT: f32 = 380.0;
+/// Özellikler iki sütun.
+const COLUMN: f32 = 360.0;
+const ROWS: usize = ALL.len().div_ceil(2);
 const GAP: f32 = 12.0;
-const PICTURE_H: f32 = 100.0;
-const TOOLS_H: f32 = 224.0;
-const BODY_H: f32 = ALL.len() as f32 * ROW + 8.0;
+const LIST_H: f32 = ROWS as f32 * ROW + 8.0;
+const STATE_H: f32 = 108.0;
+const PICTURE_H: f32 = 3.0 * ROW + 8.0;
+const BODY_H: f32 = LIST_H + GAP + STATE_H;
 
-const TOOLS: [Action; 10] = [
+const TOOLS: [Action; 16] = [
     Action::Full,
     Action::Mini,
     Action::Shot,
     Action::Record,
+    Action::Replay,
+    Action::Ocr,
     Action::Launcher,
+    Action::History,
+    Action::Game,
     Action::Wake,
     Action::Sleep,
+    Action::SleepAfter,
     Action::Lock,
+    Action::Window,
     Action::Restart,
     Action::ShutDown,
 ];
@@ -50,6 +59,7 @@ enum Ctl {
     Switch(Feature),
     Screens,
     Quality,
+    SleepTime,
     Do(Action),
 }
 
@@ -76,34 +86,40 @@ fn total_height() -> f32 {
 
 /// Kartlar (96 DPI): özellikler, görüntü, durum, araçlar.
 fn cards() -> [[f32; 4]; 4] {
-    let (x0, x1) = (PAD, PAD + LEFT);
+    let (x0, x1) = (PAD, PAD + 2.0 * COLUMN);
     let (r0, r1) = (x1 + GAP, W - PAD);
     let (top, bottom) = (TITLE_H, TITLE_H + BODY_H);
     [
-        [x0, top, x1, bottom],
+        [x0, top, x1, top + LIST_H],
         [r0, top, r1, top + PICTURE_H],
-        [r0, top + PICTURE_H + GAP, r1, bottom - TOOLS_H - GAP],
-        [r0, bottom - TOOLS_H, r1, bottom],
+        [x0, bottom - STATE_H, x1, bottom],
+        [r0, top + PICTURE_H + GAP, r1, bottom],
     ]
+}
+
+/// Özelliğin satırı (96 DPI): sol üst köşesi.
+fn row(i: usize) -> (f32, f32) {
+    (PAD + (i / ROWS) as f32 * COLUMN, TITLE_H + 4.0 + (i % ROWS) as f32 * ROW)
 }
 
 /// Denetimler (96 DPI).
 fn controls() -> Vec<(Ctl, [f32; 4])> {
-    let [list, picture, _, tools] = cards();
+    let [_, picture, _, tools] = cards();
     let mut out = vec![(Ctl::Close, [W - 44.0, 14.0, W - 16.0, 42.0])];
     for (i, f) in ALL.iter().enumerate() {
-        let y = list[1] + 4.0 + i as f32 * ROW;
-        out.push((Ctl::Switch(*f), [list[2] - 62.0, y + 9.0, list[2] - 16.0, y + 37.0]));
+        let (x, y) = row(i);
+        out.push((Ctl::Switch(*f), [x + COLUMN - 62.0, y + 9.0, x + COLUMN - 16.0, y + 37.0]));
     }
-    for (i, ctl) in [Ctl::Screens, Ctl::Quality].into_iter().enumerate() {
+    for (i, ctl) in [Ctl::Screens, Ctl::Quality, Ctl::SleepTime].into_iter().enumerate() {
         let y = picture[1] + 4.0 + i as f32 * ROW;
         out.push((ctl, [picture[2] - 166.0, y + 9.0, picture[2] - 12.0, y + 37.0]));
     }
+    let step = (tools[3] - tools[1] - 22.0 + 7.0) / (TOOLS.len() / 2) as f32;
     let half = (tools[2] - tools[0] - 24.0 - 8.0) / 2.0;
     for (i, a) in TOOLS.iter().enumerate() {
         let x = tools[0] + 12.0 + (i % 2) as f32 * (half + 8.0);
-        let y = tools[1] + 11.0 + (i / 2) as f32 * 41.0;
-        out.push((Ctl::Do(*a), [x, y, x + half, y + 34.0]));
+        let y = tools[1] + 11.0 + (i / 2) as f32 * step;
+        out.push((Ctl::Do(*a), [x, y, x + half, y + step - 7.0]));
     }
     out
 }
@@ -114,7 +130,11 @@ fn scaled(b: &[f32; 4], s: f32) -> [f32; 4] {
 
 /// Başka bir özellik açık değilse işe yaramayan anahtarlar soluk görünür.
 fn usable(f: Feature) -> bool {
-    f != Feature::MuteMac || Feature::Audio.on()
+    match f {
+        Feature::MuteMac => Feature::Audio.on(),
+        Feature::ClipFiles => Feature::Clipboard.on(),
+        _ => true,
+    }
 }
 
 pub fn show() {
@@ -258,6 +278,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(Ctl::Quality) => {
                     macview::with_mac(|m| m.cycle_quality());
                 }
+                Some(Ctl::SleepTime) => auto::cycle_sleep_time(),
                 Some(Ctl::Do(a)) => actions::run(a),
                 None => {}
             }
@@ -331,17 +352,20 @@ impl View {
         let status = macview::with_mac(|m| m.extra().status()).flatten();
         let all = controls();
         let cards = cards().map(|b| scaled(&b, s));
-        let [list, picture, state, _] = cards;
+        let [_, picture, state, _] = cards;
 
         let mut c = Canvas::new(w as usize, h as usize);
         c.fill_background(p.bg, 1.0);
         for b in cards {
             card_bg(&mut c, b, p.card, 14.0 * s);
         }
-        for i in 1..ALL.len() {
-            separator(&mut c, list[0] + 16.0 * s, list[2], list[1] + (4.0 + i as f32 * ROW) * s, p.separator, s);
+        for i in (0..ALL.len()).filter(|i| i % ROWS != 0) {
+            let (x, y) = row(i);
+            separator(&mut c, (x + 16.0) * s, (x + COLUMN - 16.0) * s, y * s, p.separator, s);
         }
-        separator(&mut c, picture[0] + 16.0 * s, picture[2], picture[1] + (4.0 + ROW) * s, p.separator, s);
+        for i in 1..3 {
+            separator(&mut c, picture[0] + 16.0 * s, picture[2], picture[1] + (4.0 + i as f32 * ROW) * s, p.separator, s);
+        }
         for (ctl, b) in &all {
             let b = scaled(b, s);
             let shade = if self.pressed == Some(*ctl) {
@@ -360,16 +384,24 @@ impl View {
                     close_glyph(&mut c, b, p.secondary, s);
                 }
                 Ctl::Switch(f) => switch(&mut c, b, f.on() && usable(*f), p.accent, p.switch_off, s),
+                Ctl::Do(Action::Game) if auto::game() => card_bg_alpha(&mut c, b, p.accent, 8.0 * s, shade),
+                Ctl::Do(Action::SleepAfter) if auto::sleep_after_on() => card_bg_alpha(&mut c, b, p.accent, 8.0 * s, shade),
                 Ctl::Do(Action::Record) if recording => card_bg_alpha(&mut c, b, p.danger, 8.0 * s, shade),
                 _ => card_bg_alpha(&mut c, b, p.field, 8.0 * s, shade),
             }
         }
         let bar_rows = status.as_ref().map(bars);
-        let row_y = |i: usize| state[1] + (10.0 + i as f32 * 36.0) * s;
+        // Üç çubuk yan yana.
+        let cell = |i: usize| {
+            let w = (state[2] - state[0] - 64.0 * s) / 3.0;
+            let x = state[0] + 16.0 * s + i as f32 * (w + 16.0 * s);
+            (x, x + w)
+        };
         if let Some(rows) = &bar_rows {
             for (i, (_, _, part)) in rows.iter().enumerate() {
-                let y = row_y(i) + 24.0 * s;
-                bar(&mut c, [state[0] + 16.0 * s, y, state[2] - 16.0 * s, y + 5.0 * s], *part, &p);
+                let y = state[1] + 40.0 * s;
+                let (x0, x1) = cell(i);
+                bar(&mut c, [x0, y, x1, y + 5.0 * s], *part, &p);
             }
         }
 
@@ -377,13 +409,14 @@ impl View {
         hub::blit(self.hwnd, w, h, &c, |mem| {
             text(mem, f.title, p.text, t("Özellikler", "Features"), [20.0 * s, 16.0 * s, 400.0 * s, 42.0 * s], DT_LEFT);
             for (i, feature) in ALL.iter().enumerate() {
-                let y = list[1] + (4.0 + i as f32 * ROW) * s;
-                let (x0, x1) = (list[0] + 16.0 * s, list[2] - 74.0 * s);
+                let (x, y) = row(i);
+                let (x0, x1, y) = ((x + 16.0) * s, (x + COLUMN - 70.0) * s, y * s);
                 let color = if usable(*feature) { p.text } else { p.secondary };
                 text(mem, f.body, color, feature.title(), [x0, y + 4.0 * s, x1, y + 25.0 * s], DT_LEFT | DT_END_ELLIPSIS);
                 text(mem, f.small, p.secondary, feature.detail(), [x0, y + 24.0 * s, x1, y + 42.0 * s], DT_LEFT | DT_END_ELLIPSIS);
             }
-            for (i, label) in [t("Ekranlar", "Screens"), t("Görüntü kalitesi", "Picture quality")].iter().enumerate() {
+            let labels = [t("Ekranlar", "Screens"), t("Görüntü kalitesi", "Picture quality"), t("Mac'i her gece uyut", "Sleep the Mac nightly")];
+            for (i, label) in labels.iter().enumerate() {
                 let y = picture[1] + (4.0 + i as f32 * ROW) * s;
                 text(mem, f.body, p.text, label, [picture[0] + 16.0 * s, y, picture[2] - 170.0 * s, y + ROW * s], DT_LEFT);
             }
@@ -392,8 +425,11 @@ impl View {
                 match ctl {
                     Ctl::Screens => text(mem, f.body, p.text, macscreens::mode_label(macscreens::mode()), b, DT_CENTER),
                     Ctl::Quality => text(mem, f.body, p.text, mac::quality_label(mac::quality()), b, DT_CENTER),
+                    Ctl::SleepTime => text(mem, f.body, p.text, &auto::sleep_label(), b, DT_CENTER),
                     Ctl::Do(a) => {
                         let color = match a {
+                            Action::Game if auto::game() => [1.0; 3],
+                            Action::SleepAfter if auto::sleep_after_on() => [1.0; 3],
                             Action::Record if recording => [1.0; 3],
                             _ if a.needs_mac() && !connected => p.secondary,
                             Action::ShutDown | Action::Restart => p.danger,
@@ -407,12 +443,13 @@ impl View {
             match (&bar_rows, &status) {
                 (Some(rows), Some(st)) => {
                     for (i, (name, value, _)) in rows.iter().enumerate() {
-                        let b = [state[0] + 16.0 * s, row_y(i), state[2] - 16.0 * s, row_y(i) + 22.0 * s];
+                        let (x0, x1) = cell(i);
+                        let b = [x0, state[1] + 14.0 * s, x1, state[1] + 36.0 * s];
                         text(mem, f.small, p.text, name, b, DT_LEFT);
                         text(mem, f.small, p.secondary, value, b, DT_RIGHT);
                     }
                     let line = format!("{} · {}", uptime(st.uptime_hours), thermal(st.thermal));
-                    let y = row_y(3) + 4.0 * s;
+                    let y = state[1] + 64.0 * s;
                     text(mem, f.small, p.secondary, &line, [state[0] + 16.0 * s, y, state[2] - 16.0 * s, y + 22.0 * s], DT_LEFT | DT_END_ELLIPSIS);
                 }
                 _ => {

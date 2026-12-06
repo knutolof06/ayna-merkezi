@@ -36,7 +36,7 @@
 // - iPhone kipi: Windows → Mac 0x18 MODE [0 kapalı | 2 ayrı pencere] (1 eski kipti, reddedilir);
 //   Mac → Windows 0x05 STATE [kip][başarılı][metin]. Görünmez bir sanal ekrandaki iPhone Mirroring,
 //   Mac görüntüsüyle aynı anda 0x09 PHONE_VIDEO [bayraklar][Annex-B] ve 0x0A PHONE_SCREEN [gen][yük]
-//   ile gider; anahtar kare için 0x1C, pencere gizliyken 0x1D PAUSE [açık]. 0x19 TARGET [fare][klavye] (0 Mac, 1 iPhone) hangi pencerenin
+//   ile gider; anahtar kare için 0x1C, pencere gizliyken 0x1D PAUSE [açık]. 0x19 TARGET [fare][klavye] (0 Mac, 1 iPhone, 2 uygulama penceresi) hangi pencerenin
 //   kullanıldığını bildirir.
 // - Ek ekranlar: Windows → Mac 0x1E LAYOUT [n][birincil gen][birincil yük]([sıra][gen u16][yük u16][x i16]
 //   [y i16])×n — Windows'taki ek monitörler (sıra 1..; birincil monitöre göre yer). Mac her biri için sanal ekran açar; görüntü 0x0B
@@ -307,6 +307,8 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Verilirse ana ekran yerine bu ekranın bu bölümü (nokta, ekrana göre) yakalanır: görünmez
     /// ekrandaki iPhone Mirroring penceresi (ikinci yakalayıcı).
     let region: (display: SCDisplay, rect: CGRect, scale: CGFloat)?
+    /// Bölgede yalnız bu uygulamanın pencereleri görünsün (boşsa ekranın tümü).
+    let only: SCRunningApplication?
     /// Durdurulduktan sonra (kodlayıcıda kalan kareler dahil) hiçbir şey dışarı verilmez: yeni
     /// yakalayıcının boyut iletisinden sonra eski boyutta kare gitmesin.
     private let deadLock = NSLock()
@@ -323,9 +325,10 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Yalnız `queue` üzerinde: çalışan akışın yapılandırması (imleç sonradan değiştirilebilir).
     private var config: SCStreamConfiguration?
 
-    init(region: (display: SCDisplay, rect: CGRect, scale: CGFloat)? = nil, paused: Bool = false, cursor: Bool = true,
+    init(region: (display: SCDisplay, rect: CGRect, scale: CGFloat)? = nil, only: SCRunningApplication? = nil, paused: Bool = false, cursor: Bool = true,
          onFrame: @escaping (Data, Bool) -> Void, onSize: @escaping (Int, Int) -> Void, onError: @escaping (String) -> Void) {
         self.region = region
+        self.only = only
         self.paused = paused
         self.cursorWanted = cursor
         self.onFrame = onFrame
@@ -341,8 +344,9 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
     func start() {
         if let region {
             let pixels = (Int(region.rect.width * region.scale), Int(region.rect.height * region.scale))
-            begin(filter: SCContentFilter(display: region.display, excludingWindows: []), pixels: pixels, cursor: false,
-                  source: region.rect)
+            let filter = only.map { SCContentFilter(display: region.display, including: [$0], exceptingWindows: []) }
+                ?? SCContentFilter(display: region.display, excludingWindows: [])
+            begin(filter: filter, pixels: pixels, cursor: false, source: region.rect)
             return
         }
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, _ in
@@ -614,6 +618,10 @@ final class Injector {
     /// Finder'da Ctrl+X: dosyalar kopyalanır, ardından gelen Ctrl+V taşır (Cmd+Opt+V). Kesme anındaki
     /// pano sayacı: arada başka bir şey kopyalandıysa Ctrl+V yalnız yapıştırır.
     private var finderCut: Int?
+    /// Cmd+V basışında sorulur: true ise tuş yutulur (Windows'ta kopyalanan dosyalar bekleniyor).
+    var pasteHook: (() -> Bool)?
+    /// Basışı yutulan tuş; yinelemeleri ve bırakılışı da gitmez.
+    private var swallowed: Set<UInt16> = []
 
     var leftDown: Bool { buttons.contains(0) }
     /// Fare iPhone penceresindeyken koordinatlar bu alana (iPhone Mirroring, genel koordinat) eşlenir.
@@ -755,6 +763,17 @@ final class Injector {
             e?.post(tap: .cghidEventTap)
             return
         }
+        if down {
+            if swallowed.contains(code) { return }
+            if code == Injector.kV, mapped[code] == nil, flags.contains(.maskCommand),
+               flags.isDisjoint(with: [.maskAlternate, .maskShift, .maskControl]), pasteHook?() == true {
+                finderCut = nil
+                swallowed.insert(code)
+                return
+            }
+        } else if swallowed.remove(code) != nil {
+            return
+        }
         if down { keys.insert(code) } else { keys.remove(code) }
         let m: Mapping
         if down {
@@ -770,6 +789,15 @@ final class Injector {
         let e = CGEvent(keyboardEventSource: source, virtualKey: m.code, keyDown: down)
         e?.flags = f
         e?.post(tap: .cghidEventTap)
+    }
+
+    /// Beklenen dosyalar panoya kondu: yutulan Cmd+V şimdi basılır.
+    func paste() {
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: source, virtualKey: Injector.kV, keyDown: down)
+            e?.flags = .maskCommand
+            e?.post(tap: .cghidEventTap)
+        }
     }
 
     struct Mapping {
@@ -927,6 +955,7 @@ final class Injector {
         buttons.removeAll()
         keys.removeAll()
         mapped.removeAll()
+        swallowed.removeAll()
     }
 }
 
@@ -954,6 +983,9 @@ struct IncomingBatch {
     /// Gelen en üst düzey ad → hedefte çakışmayan ad ("Rapor 2.pdf" gibi).
     var names: [String: String] = [:]
     var done: UInt16 = 0
+    /// Yapıştırma için hazırlık klasörüne gelen toplu iş; bir dosyası yerine konamadı mı.
+    var staged = false
+    var failed = false
 }
 
 enum Files {
@@ -1495,8 +1527,8 @@ final class PhoneMirror {
         }
     }
 
-    /// Uygulamanın en büyük olağan penceresi (katman 0).
-    private static func mainWindow(pid: pid_t) -> (CGWindowID, CGRect)? {
+    /// Uygulamanın en büyük olağan penceresi (katman 0); `prefer` ekrandaysa o.
+    static func mainWindow(pid: pid_t, prefer: CGWindowID? = nil) -> (CGWindowID, CGRect)? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return nil }
         var best: (CGWindowID, CGRect)?
@@ -1506,6 +1538,7 @@ final class PhoneMirror {
                   let id = (w[kCGWindowNumber as String] as? Int).map({ CGWindowID($0) }),
                   let b = w[kCGWindowBounds as String], let r = CGRect(dictionaryRepresentation: b as! CFDictionary),
                   r.width > 100, r.height > 100 else { continue }
+            if id == prefer { return (id, r) }
             if best == nil || r.width * r.height > best!.1.width * best!.1.height { best = (id, r) }
         }
         return best
@@ -1762,7 +1795,37 @@ final class Session {
     private var filesCancelled = false
     /// Sol tuşa basıldığındaki sürükleme panosu sayacı: değiştiyse Mac'te bir şey sürükleniyor.
     private var dragBaseline = NSPasteboard(name: .drag).changeCount
-    private var dragFiles: [URL] = []
+    /// Windows'un sırasıyla isteyebileceği dosyalar: sürüklenen, kopyalanan ya da indirilen. Her yeni liste
+    /// öncekinin süren gönderimini durdurur (`sentList` yalnız gönderim kuyruğunda).
+    private var listed: [URL] = []
+    private var listIsDrag = false
+    private var listSerial = 0
+    private var sentList = 0
+    /// Hazırlanmakta olan pano ya da indirme listesi (1 | 2); araya sürükleme girerse bırakılır.
+    private var listing: UInt8 = 0
+    private var listingSerial = 0
+    private let listQueue = DispatchQueue(label: "ayna.files.list", qos: .userInitiated)
+    /// Kopyalanan dosyalar (More.swift).
+    private lazy var fileClip = FileClip(
+        send: { [weak self] data in self?.send(data) },
+        paste: { [weak self] in
+            guard let self, self.stage == .streaming, !self.phoneKeyboard else { return }
+            self.injector.paste()
+        },
+        wrote: { [weak self] count in self?.clipCount = count })
+    /// Son dosya araması.
+    private var findWork: DispatchWorkItem?
+    private var found: (serial: UInt32, hits: [FileFinder.Hit]) = (0, [])
+    private let findQueue = DispatchQueue(label: "ayna.find", qos: .userInitiated)
+    /// Windows'ta ayrı penceresi açık uygulama (More.swift); fare ve klavye o pencerede mi.
+    private var appMirror: AppMirror?
+    private var appCapturer: Capturer?
+    private var appMouse = false
+    private var appKeyboard = false
+    private var appPaused = false
+    private var appRestarts: [Date] = []
+    /// Yalnız `sendQueue` üzerinde.
+    private var needAppKey = false
     /// Dosya kuyruğunda.
     private var incoming: [UInt32: IncomingFile] = [:]
     private var batches: [UInt32: IncomingBatch] = [:]
@@ -2057,6 +2120,10 @@ final class Session {
         diagTimer = diag
         // Pano: oturumdan önce kopyalanan gönderilmez, yalnız bundan sonraki değişiklikler.
         clipCount = NSPasteboard.general.changeCount
+        injector.pasteHook = { [weak self] in
+            guard let self, self.clipEnabled, !self.phoneKeyboard else { return false }
+            return self.fileClip.pasteKey()
+        }
         let clip = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.clipTick() }
         RunLoop.main.add(clip, forMode: .common)
         clipTimer = clip
@@ -2082,13 +2149,21 @@ final class Session {
         clipCount = pb.changeCount
         guard clipEnabled else { return }
         let types = pb.types ?? []
-        // Dosyalar (Finder'da kopyala) ve parola yöneticilerinin gizli ya da geçici işaretlediği içerik
-        // gönderilmez.
+        // Parola yöneticilerinin gizli ya da geçici işaretlediği içerik gönderilmez.
         let hidden: [NSPasteboard.PasteboardType] = [
             .init("org.nspasteboard.ConcealedType"), .init("org.nspasteboard.TransientType"),
-            .init("org.nspasteboard.AutoGeneratedType"), .fileURL,
+            .init("org.nspasteboard.AutoGeneratedType"),
         ]
-        guard !types.contains(where: { hidden.contains($0) }) else { return }
+        guard !types.contains(where: { hidden.contains($0) }) else {
+            fileClip.setCopied([])
+            return
+        }
+        // Dosyalar (Finder'da kopyala) yalnız bildirilir; Windows isteyince gider.
+        if types.contains(.fileURL) {
+            fileClip.setCopied(pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
+            return
+        }
+        fileClip.setCopied([])
         if let text = pb.string(forType: .string), !text.isEmpty {
             let data = Data(text.utf8)
             guard data.count <= Self.maxClipText else { return }
@@ -2214,7 +2289,7 @@ final class Session {
     /// uygulama fareyi kilitlemiştir (yazarken gizlenen imleç fare oynayınca görünür, sayılmaz).
     private func updatePointerLock() {
         let signal: Bool
-        if phoneMouse {
+        if phoneMouse || appMouse {
             signal = false
             detachedTicks = 0
         } else {
@@ -2333,6 +2408,7 @@ final class Session {
         lastLayout = layout
         restartCapture()
         phone?.refresh()
+        appMirror?.refresh()
     }
 
     /// Yakalama durdu. Ekran düzeni değişince macOS akışı durdurabilir: uyarı açılmaz, yeniden başlatılır.
@@ -2377,6 +2453,7 @@ final class Session {
             self.startCapture()
             self.restartScreens()
             self.extras?.displaysChanged()
+            self.appMirror?.refresh()
         }
         restartWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -2438,6 +2515,9 @@ final class Session {
     private func updateArea() {
         if phoneMouse, let p = phone {
             injector.area = { [weak p] in p?.frame }
+        } else if appMouse {
+            // Pencere henüz bulunmadıysa nil: fare Mac masaüstüne gitmez.
+            injector.area = { [weak self] in self?.appMirror?.frame }
         } else if wantedMouse != 0, let s = screens[wantedMouse] {
             screenMouse = wantedMouse
             let id = s.display.displayID
@@ -2723,6 +2803,115 @@ final class Session {
         }
     }
 
+    // --- Uygulama penceresi
+
+    private func openApp(_ path: String) {
+        endApp()
+        guard let url = allowedApp(path) else {
+            sendAppClosed(L("Uygulama Mac'te bulunamadı.", "The app was not found on the Mac."))
+            return
+        }
+        let mirror = AppMirror(
+            url: url,
+            dragging: { [weak self] in self?.injector.leftDown ?? false },
+            onReady: { [weak self] display, running, rect, scale in self?.startAppCapture(display, running, rect, scale) },
+            onEnd: { [weak self] message in
+                self?.closeApp()
+                self?.sendAppClosed(message)
+            })
+        appMirror = mirror
+        appRestarts = []
+        mirror.start()
+    }
+
+    private func endApp() {
+        appMirror?.stop()
+        appMirror = nil
+        appCapturer?.stop()
+        appCapturer = nil
+    }
+
+    /// Fare ve klavye de Mac'e döner (yoksa fare olmayan pencereye eşlenip düşerdi).
+    private func closeApp() {
+        setAppTarget(mouse: false, keyboard: false)
+        endApp()
+    }
+
+    private func sendAppClosed(_ reason: String) {
+        send(Data([0x44, 0, 0, 0, 0]) + Data(reason.utf8))
+    }
+
+    private func startAppCapture(_ display: SCDisplay, _ running: SCRunningApplication, _ rect: CGRect, _ scale: CGFloat) {
+        guard stage == .streaming, appMirror != nil else { return }
+        appCapturer?.stop()
+        let cap = Capturer(
+            region: (display, rect, scale),
+            only: running,
+            paused: appPaused,
+            cursor: false,
+            onFrame: { [weak self] data, key in self?.sendAppVideo(data, key: key) },
+            onSize: { [weak self] w, h in
+                var message: [UInt8] = [0x44]
+                message += be16(UInt16(clamping: w))
+                message += be16(UInt16(clamping: h))
+                message.append(UInt8(clamping: Int(scale)))
+                self?.send(Data(message))
+            },
+            onError: { [weak self] message in
+                DispatchQueue.main.async { self?.appCaptureFailed(message) }
+            })
+        appCapturer = cap
+        cap.start()
+    }
+
+    private func appCaptureFailed(_ message: String) {
+        guard stage == .streaming, let mirror = appMirror else { return }
+        guard allowRestart(&appRestarts) else {
+            closeApp()
+            sendAppClosed(message)
+            return
+        }
+        mirror.refresh()
+    }
+
+    private func sendAppVideo(_ data: Data, key: Bool) {
+        sendQueue.async { [weak self] in
+            guard let self else { return }
+            let pending = self.inFlight - self.fileInFlight
+            if pending > 512_000 {
+                self.needAppKey = true
+                return
+            }
+            if self.needAppKey && !key {
+                if pending < 128_000 {
+                    DispatchQueue.main.async { self.appCapturer?.requestKeyframe() }
+                }
+                return
+            }
+            if key { self.needAppKey = false }
+            self.sendNow(Data([0x43, key ? 1 : 0]) + data)
+        }
+    }
+
+    private func setAppTarget(mouse: Bool, keyboard: Bool) {
+        if mouse != appMouse {
+            appMouse = mouse
+            if mouse { releasePointerLock() }
+            updateArea()
+        }
+        if keyboard != appKeyboard {
+            appKeyboard = keyboard
+            if keyboard { appMirror?.focus() }
+        }
+    }
+
+    private func releasePointerLock() {
+        guard pointerLocked else { return }
+        pointerLocked = false
+        injector.relative = false
+        send(Data([0x08, 0]))
+    }
+
     private func endPhone() {
         setPhoneTarget(mouse: false, keyboard: false)
         phoneCapturer?.stop()
@@ -2754,13 +2943,7 @@ final class Session {
         let keyboard = keyboard && phone != nil
         if mouse != phoneMouse {
             phoneMouse = mouse
-            if mouse {
-                if pointerLocked {
-                    pointerLocked = false
-                    injector.relative = false
-                    send(Data([0x08, 0]))
-                }
-            }
+            if mouse { releasePointerLock() }
             updateArea()
         }
         if keyboard != phoneKeyboard {
@@ -2810,15 +2993,18 @@ final class Session {
             if b[1] == 0 && b[2] == 1 {
                 // Yeni basış: önceki sürüklemenin dosyaları artık istenemez.
                 dragBaseline = NSPasteboard(name: .drag).changeCount
-                dragFiles = []
+                if listIsDrag { listed = [] }
             }
+            if b[2] == 1 && appMouse { appMirror?.focus() }
             injector.button(b[1], down: b[2] == 1, readBE16(m, 3), readBE16(m, 5))
         case 0x12 where b.count >= 5:
+            if appMouse { appMirror?.focus() }
             injector.scroll(dx: Int16(bitPattern: readBE16(m, 1)), dy: Int16(bitPattern: readBE16(m, 3)))
         case 0x13 where b.count >= 4:
             // iPhone penceresindeyken tuş basışı yalnız iPhone Mirroring öndeyken gider (yoksa öne
             // alınır, basış düşer); bırakış her zaman gider (tuş basılı kalmasın).
             if b[3] == 1, phoneKeyboard, !focusPhone() { return }
+            if b[3] == 1 && appKeyboard { appMirror?.focus() }
             injector.key(readBE16(m, 1), down: b[3] == 1)
         case 0x14:
             capturer?.requestKeyframe()
@@ -2839,6 +3025,7 @@ final class Session {
             }
         case 0x19 where b.count >= 3:
             setPhoneTarget(mouse: b[1] == 1, keyboard: b[2] == 1)
+            setAppTarget(mouse: b[1] == 2, keyboard: b[2] == 2)
         case 0x1C:
             phoneCapturer?.requestKeyframe()
         case 0x2B where b.count >= 2:
@@ -2862,6 +3049,7 @@ final class Session {
             let id = readBE32(b, 1)
             let data = Data(b[5...])
             pendingWrite += data.count
+            fileClip.received()
             fileQueue.async { [weak self] in
                 self?.putData(id, data)
                 DispatchQueue.main.async { self?.pendingWrite -= data.count }
@@ -2921,6 +3109,46 @@ final class Session {
             let send: (Data) -> Void = { [weak self] data in self?.sendExtra(data) }
             guard let capturer else { send(Data([0x3C])); break }
             capturer.snapshot { png in send(Data([0x3C]) + (png ?? Data())) }
+        case 0x2D where b.count >= 2:
+            fileClip.share = b[1] & 64 != 0
+            _ = extras?.handle(type, m)
+        case 0x41 where b.count >= 2:
+            fileClip.offer(b[1] == 1)
+        case 0x42 where b.count >= 5:
+            let batch = readBE32(b, 1)
+            fileClip.begin(batch)
+            fileQueue.async { [weak self] in self?.stageBegin(batch) }
+        case 0x43 where b.count >= 6:
+            let batch = readBE32(b, 1), ok = b[5] == 1
+            // Dosya kuyruğundan geçer: son dosya yerine konduktan sonra.
+            fileQueue.async { [weak self] in
+                let staged = self?.batches.removeValue(forKey: batch)
+                DispatchQueue.main.async {
+                    guard let self, self.stage == .streaming else {
+                        if let dir = staged?.dest { try? FileManager.default.removeItem(at: dir) }
+                        return
+                    }
+                    if ok && staged?.failed == true {
+                        self.note(L("Kopyalanan dosyalar Mac'e yazılamadı.", "The copied files could not be written on the Mac."))
+                    }
+                    self.fileClip.end(batch, staged?.dest, ok: ok && staged?.failed == false)
+                }
+            }
+        case 0x44:
+            sendList(1, fileClip.copied)
+        case 0x45 where b.count >= 5:
+            find(readBE32(b, 1), String(decoding: b[5...], as: UTF8.self))
+        case 0x46 where b.count >= 8:
+            foundDo(readBE32(b, 1), Int(readBE16(m, 5)), b[7])
+        case 0x47 where b.count >= 2:
+            if b[1] == 1 { openApp(String(decoding: b[2...], as: UTF8.self)) } else { closeApp() }
+        case 0x48 where b.count >= 5:
+            appMirror?.resize(CGSize(width: Int(readBE16(m, 1)), height: Int(readBE16(m, 3))))
+        case 0x49 where b.count >= 2:
+            appPaused = b[1] == 1
+            appCapturer?.setPaused(appPaused)
+        case 0x4A:
+            appCapturer?.requestKeyframe()
         default:
             _ = extras?.handle(type, m)
         }
@@ -2939,10 +3167,22 @@ final class Session {
         fileQueue.async { [weak self] in self?.putOpen(batch: batch, id: id, size: size, point: point, name: name) }
     }
 
+    private func note(_ text: String) {
+        send(Data([0x3D]) + Data(text.utf8))
+    }
+
+    /// Yapıştırılacak dosyalar Masaüstü'ne değil, hazırlık klasörüne gelir.
+    private func stageBegin(_ batch: UInt32) {
+        FileClip.clean(olderThan: 3600)
+        let dir = FileClip.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let made = (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil
+        batches[batch] = IncomingBatch(dest: dir, staged: true, failed: !made)
+    }
+
     private func putOpen(batch: UInt32, id: UInt32, size: UInt64, point: CGPoint, name: String) {
         if let old = incoming.removeValue(forKey: id) { discard(old) }
         if batches[batch] == nil {
-            if batches.count > 64 { batches.removeAll() }
+            if batches.count > 64 { batches = batches.filter { $0.value.staged } }
             batches[batch] = IncomingBatch(dest: Files.dropFolder(at: point))
         }
         let fm = FileManager.default
@@ -2983,6 +3223,7 @@ final class Session {
         guard let f = incoming.removeValue(forKey: id) else { return }
         try? f.handle?.close()
         // Bildirilen boyut gelmediyse dosya eksiktir, yerine konmaz.
+        var placed = false
         if let target = f.target, f.handle != nil, f.remaining == 0 {
             let fm = FileManager.default
             let dir = target.deletingLastPathComponent()
@@ -2992,12 +3233,14 @@ final class Session {
                 try? fm.removeItem(at: f.temp)
             } else {
                 Files.quarantine(final)
+                placed = true
             }
         } else {
             try? FileManager.default.removeItem(at: f.temp)
         }
         guard var b = batches[f.batch] else { return }
         b.done &+= 1
+        if !placed { b.failed = true }
         batches[f.batch] = b
         send(Data([0x35] + be32(f.batch) + be16(b.done)) + Data(b.dest.path.utf8))
     }
@@ -3017,55 +3260,141 @@ final class Session {
            let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
             items = Files.expand(urls)
         }
-        // Liste tek çerçeveye sığmalı.
+        guard !items.isEmpty else {
+            if listIsDrag { listed = [] }
+            send(Data([0x30, 0, 0]))
+            return
+        }
+        // Hazırlanan pano ya da indirme listesi sürüklemeyi bozmasın: boş yanıtlanır, kopya yeniden bildirilir.
+        if listing != 0 {
+            listingSerial += 1
+            send(Data([0x40, listing, 0, 0]))
+            if listing == 1 { fileClip.announce() }
+            listing = 0
+        }
+        publish(items, [0x30])
+        listIsDrag = true
+    }
+
+    /// Listeyi gönderir; Windows dosyaları sırasıyla ister (0x24).
+    private func publish(_ items: [(url: URL, name: String, size: UInt64)], _ header: [UInt8]) {
         var body = Data()
-        var count = 0
+        var urls: [URL] = []
         for item in items {
             let name = Data(item.name.utf8)
-            guard name.count <= 4096, body.count + 10 + name.count < 60_000 else { break }
+            guard name.count <= 4096, body.count < 2_000_000 else { break }
             body.append(contentsOf: be64(item.size) + be16(UInt16(name.count)))
             body.append(name)
-            count += 1
+            urls.append(item.url)
         }
-        dragFiles = items.prefix(count).map { $0.url }
-        send(Data([0x30] + be16(UInt16(count))) + body)
+        listed = urls
+        listIsDrag = false
+        listSerial += 1
+        let serial = listSerial
+        let message = Data(header + be16(UInt16(urls.count))) + body
+        sendQueue.async { [weak self] in
+            self?.sentList = serial
+            self?.sendNow(message)
+        }
+    }
+
+    /// Kopyalanan (1) ya da indirilecek (2) dosyaların listesi.
+    private func sendList(_ purpose: UInt8, _ urls: [URL]) {
+        if listing != 0 && listing != purpose { send(Data([0x40, listing, 0, 0])) }
+        listing = purpose
+        listingSerial += 1
+        let serial = listingSerial
+        listQueue.async { [weak self] in
+            let items = Files.expand(urls)
+            DispatchQueue.main.async {
+                guard let self, self.listingSerial == serial, self.stage == .streaming else { return }
+                self.listing = 0
+                guard !items.isEmpty else {
+                    self.send(Data([0x40, purpose, 0, 0]))
+                    if purpose == 2 { self.note(L("İndirilecek dosya bulunamadı.", "There is no file to download.")) }
+                    return
+                }
+                self.publish(items, [0x40, purpose])
+                if items.count >= Files.maxItems {
+                    self.note(L("En çok \(Files.maxItems) dosya alınır; kalanlar alınmadı.", "At most \(Files.maxItems) files are received; the rest were left out."))
+                }
+            }
+        }
+    }
+
+    // --- Dosya arama
+
+    private func find(_ serial: UInt32, _ text: String) {
+        findWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            let hits = FileFinder.find(text)
+            DispatchQueue.main.async {
+                guard let self, self.stage == .streaming else { return }
+                self.found = (serial, hits)
+                self.send(FileFinder.message(serial, hits))
+            }
+        }
+        findWork = work
+        findQueue.async(execute: work)
+    }
+
+    /// Yalnız son aramada bulunanlar açılır ya da gönderilir.
+    private func foundDo(_ serial: UInt32, _ index: Int, _ what: UInt8) {
+        guard found.serial == serial, index < found.hits.count else {
+            if what == 1 { send(Data([0x40, 2, 0, 0])) }
+            return
+        }
+        let url = found.hits[index].url
+        switch what {
+        case 0: NSWorkspace.shared.open(url)
+        case 1: sendList(2, [url])
+        case 2: NSWorkspace.shared.activateFileViewerSelecting([url])
+        default: break
+        }
     }
 
     private func get(_ index: UInt32) {
-        guard Int(index) < dragFiles.count else {
+        guard Int(index) < listed.count else {
             send(Data([0x34] + be32(index)))
             return
         }
-        let url = dragFiles[Int(index)]
-        readQueue.async { [weak self] in self?.stream(url, index) }
+        let url = listed[Int(index)], list = listSerial
+        readQueue.async { [weak self] in self?.stream(url, index, list) }
     }
 
-    private func stream(_ url: URL, _ index: UInt32) {
+    /// Windows yeni bir listeye geçtiyse eskisinin dosyası gönderilmez (sıra numaraları karışmasın).
+    private func sendFile(_ message: Data, _ list: Int) {
+        sendQueue.async { [weak self] in
+            guard let self, self.sentList == list else { return }
+            self.sendNow(message, file: true)
+        }
+    }
+
+    private func stream(_ url: URL, _ index: UInt32, _ list: Int) {
         // Listeden sonra bağlantıya dönüştürülmüş yol izlenmez; yalnız olağan dosya okunur.
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
         var st = stat()
         guard fd >= 0, fstat(fd, &st) == 0, (Int(st.st_mode) & Int(S_IFMT)) == Int(S_IFREG) else {
             if fd >= 0 { Darwin.close(fd) }
-            send(Data([0x34] + be32(index)))
+            sendFile(Data([0x34] + be32(index)), list)
             return
         }
         let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? h.close() }
         let size = UInt64(st.st_size)
-        send(Data([0x31] + be32(index) + be64(size)))
+        sendFile(Data([0x31] + be32(index) + be64(size)), list)
         while true {
             // Geri basınç: bekleyen dosya verisi ~1 MB'ı geçmez (görüntü ve girdi akmaya devam eder).
             while true {
-                let (cancelled, pending) = sendQueue.sync { (filesCancelled, fileInFlight) }
+                let (cancelled, pending) = sendQueue.sync { (filesCancelled || sentList != list, fileInFlight) }
                 if cancelled { return }
                 if pending < 1_000_000 { break }
                 usleep(2_000)
             }
             guard let chunk = try? h.read(upToCount: Files.chunk), !chunk.isEmpty else { break }
-            let message = Data([0x32] + be32(index)) + chunk
-            sendQueue.async { [weak self] in self?.sendNow(message, file: true) }
+            sendFile(Data([0x32] + be32(index)) + chunk, list)
         }
-        send(Data([0x33] + be32(index)))
+        sendFile(Data([0x33] + be32(index)), list)
     }
 
     func close() {
@@ -3090,6 +3419,9 @@ final class Session {
         capturer?.stop()
         capturer = nil
         endPhone()
+        closeApp()
+        injector.pasteHook = nil
+        findWork?.cancel()
         wantedScreens = []
         for index in Array(screens.keys) { removeScreen(index) }
         applyScreens()
@@ -3110,6 +3442,8 @@ final class Session {
         fileQueue.async { [self] in
             for f in incoming.values { discard(f) }
             incoming.removeAll()
+            for b in batches.values where b.staged { try? FileManager.default.removeItem(at: b.dest) }
+            batches.removeAll()
         }
         if wasStreaming {
             // Güçlü yakalama: oturum listeden çıksa da veda iletisi gidip bağlantı kapanana dek yaşar.
@@ -3314,6 +3648,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
         Extras.restoreSpeaker()
+        DispatchQueue.global(qos: .utility).async { FileClip.clean(olderThan: 0) }
         // Menü çubuğu uygulamaları boştayken macOS zamanlayıcılarını ve ağını yavaşlatır (App Nap): takılmaların
         // ve yanıtsız kalan bulma sorgularının bir nedeni. Mac'in uykuya geçmesini engellemez.
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],

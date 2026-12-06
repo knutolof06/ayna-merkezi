@@ -181,6 +181,10 @@ pub fn media_dir(video: bool) -> PathBuf {
     if video { known_dir(&FOLDERID_Videos, "Videos") } else { known_dir(&FOLDERID_Pictures, "Pictures") }
 }
 
+pub fn downloads_dir() -> PathBuf {
+    known_dir(&windows::Win32::UI::Shell::FOLDERID_Downloads, "Downloads")
+}
+
 fn known_dir(id: &windows::core::GUID, fallback: &str) -> PathBuf {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};

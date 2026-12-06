@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 
 mod actions;
+mod appview;
 mod audio;
+mod auto;
 mod ble;
 mod buttons;
 mod clipboard;
@@ -12,6 +14,7 @@ mod dragout;
 mod features;
 mod featview;
 mod ghost;
+mod history;
 mod i18n;
 mod install;
 mod launcher;
@@ -23,9 +26,11 @@ mod macextra;
 mod macscreens;
 mod macview;
 mod mirror;
+mod ocr;
 mod overlay;
 mod phoneview;
 mod record;
+mod shortcut;
 mod taskbar;
 mod toast;
 mod transfer;
@@ -53,7 +58,19 @@ fn main() {
 
         // Tek kopya: ikinci açılış mevcut pencereyi öne getirir.
         let _mutex = CreateMutexW(None, true, w!("Local\\iPhoneAyna.TekKopya"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        let second = GetLastError() == ERROR_ALREADY_EXISTS;
+        // Masaüstündeki Mac uygulaması kısayolu.
+        let launch = auto::launch_request(&std::env::args().collect::<Vec<_>>());
+        if second {
+            if let Some((path, window)) = &launch {
+                // Uygulama o sırada açılıyorsa Mac penceresi birazdan oluşur.
+                for _ in 0..20 {
+                    if auto::forward(path, *window) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+            }
             if let Ok(existing) = FindWindowW(hub::CLASS, PCWSTR::null()) {
                 // Ön plandaki bu kopya, çalışan kopyanın penceresini öne getirmesine izin verir;
                 // yoksa Windows'un ön plan kilidi pencereyi diğerlerinin arkasında bırakır.
@@ -89,7 +106,9 @@ fn main() {
         }
 
         // Uygulamayı açmak ana pencereyi açar; iPhone ekranı görev çubuğundaki ikondan.
-        if !std::env::args().any(|a| a == BACKGROUND_FLAG) {
+        if let Some((path, window)) = launch {
+            auto::launch(&path, window);
+        } else if !std::env::args().any(|a| a == BACKGROUND_FLAG) {
             hub::show(hub);
         }
 

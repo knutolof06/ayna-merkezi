@@ -143,7 +143,8 @@ sürüklerken dosyanın simgesi ve adı Mac'te (Mac ölçeğinde) imlecin altın
 dosyalar inene dek simgesi ve adı Windows'ta imleci izler, sonra Windows'un sürükleme görüntüsü devralır.
 
 **Ortak pano:** Bağlıyken bir tarafta kopyalanan metin ve resim öbür tarafta yapıştırılabilir. Kopyalanan
-dosyalar (onlar için sürükle-bırak) ve parola yöneticilerinin gizli işaretlediği içerik paylaşılmaz. Ayarlar ›
+dosyalar da taşınır: bir tarafta Ctrl+C, öbür tarafta Ctrl+V (Mac'ten en çok 2 GB; daha büyüğünü sürükleyin).
+Parola yöneticilerinin gizli işaretlediği içerik paylaşılmaz. Ayarlar ›
 "Özellikler" penceresinden kapatılabilir.
 
 **Tek imleç:** Mac imleci görüntüye çizilmez; Windows imleci gecikmesiz kalır ama Mac'teki şeklini alır
@@ -194,7 +195,15 @@ Ayarlar › "Özellikler" aşağıdakilerin her birini açıp kapatır; Mac'in i
   olarak seçilmelidir.
 - **Tam ekran ve mini pencere:** Tam ekranda köşede kare hızı ve gecikme görünür. Mini pencere sağ altta hep üstte
   durur.
-- **Uygulama başlatıcısı:** Yazarak Mac'te uygulama, komut ya da web adresi açılır.
+- **Uygulama başlatıcısı:** Yazarak Mac'te uygulama, komut ya da web adresi açılır. Üç harften sonra Mac'teki ana
+  klasörünüzün dosyaları da aranır: Enter açar, Ctrl+Enter indirir. Uygulamaya sağ tıklayınca Windows masaüstüne
+  kısayolu konur ya da uygulama ayrı pencerede açılır.
+- **Mac uygulaması ayrı pencerede** (deneysel): Yalnız o uygulama görünür; menü çubuğu görünmez.
+- **Son 30 saniye:** Bellekte tutulur; Ctrl+Alt+B MP4 olarak kaydeder.
+- **Ekrandan yazı kopyala:** Seçilen alandaki yazı panoya kopyalanır. Windows'un kendi yazı tanıması, internetsiz.
+- **Pano geçmişi** (varsayılan kapalı): Yalnız bellekte tutulur.
+- **Oyun kipi:** Tam ekran, 1080p görüntü, bildirimler susar.
+- **Zamanlı uyku:** Mac her gece seçilen saatte ya da bir kerelik, süren aktarım bitince uyur.
 - **Ekran görüntüsü ve kayıt:** Resimler / Videolar › "Ayna Merkezi" klasörüne PNG ve MP4 olarak kaydedilir. Fare
   imleci yer almaz; kayıtta ses yalnız "Mac sesi bu bilgisayarda" açıkken olur.
 - **Güç:** Uyut, uyandır, kilitle, yeniden başlat, kapat. Uyandırma kablolu ağda güvenilirdir, Wi-Fi'de değişir.
@@ -209,7 +218,11 @@ Ayarlar › "Özellikler" aşağıdakilerin her birini açıp kapatır; Mac'in i
 | Ctrl+Alt+K | Mini pencere |
 | Ctrl+Alt+P | Ekran görüntüsü |
 | Ctrl+Alt+R | Kaydı başlat / bitir |
-| Ctrl+Alt+L | Uygulama başlatıcısı |
+| Ctrl+Alt+L | Uygulama başlatıcısı ve dosya arama |
+| Ctrl+Alt+B | Son 30 saniyeyi kaydet |
+| Ctrl+Alt+C | Ekrandan yazı kopyala |
+| Ctrl+Alt+V | Pano geçmişi |
+| Ctrl+Alt+O | Oyun kipi |
 
 **Teknik:** Görüntü Mac'te ScreenCaptureKit ile yakalanıp VideoToolbox ile donanımda H.264'e kodlanır (en uzun
 kenar kalite ayarına göre 1920, 2560 ya da 3840 piksel, 60 kare/sn'ye kadar), Windows'ta GStreamer ile donanımda çözülür (UxPlay'in

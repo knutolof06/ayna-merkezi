@@ -1,5 +1,6 @@
 //! Açılıp kapatılabilen özellikler (Ayarlar › Özellikler). Her biri kayıt defterinde bir ayardır.
-//! Gizliliğe ya da başka bir cihazın durumuna dokunanlar (mikrofon, bildirimler, birlikte kilitle/uyut)
+//! Gizliliğe ya da başka bir cihazın durumuna dokunanlar (mikrofon, bildirimler, pano geçmişi,
+//! birlikte kilitle/uyut)
 //! varsayılan kapalıdır.
 
 use windows::core::{w, PCWSTR};
@@ -31,17 +32,29 @@ pub enum Feature {
     SyncSleep,
     /// Pano paylaşımı (`clipboard` modülünün ayarı).
     Clipboard,
+    /// Kopyalanan dosyalar da panoyla taşınır.
+    ClipFiles,
+    /// Son 30 saniye bellekte tutulur (Ctrl+Alt+B kaydeder).
+    Replay,
+    /// Başlatıcı Mac'teki dosyaları da arar.
+    FileSearch,
+    /// Kopyalananların listesi (Ctrl+Alt+V); yalnız bellekte.
+    History,
 }
 
 /// Özellikler penceresindeki sıra.
-pub const ALL: [Feature; 11] = [
+pub const ALL: [Feature; 15] = [
     Feature::Audio,
     Feature::MuteMac,
     Feature::Mic,
     Feature::Clipboard,
-    Feature::Notify,
+    Feature::ClipFiles,
+    Feature::History,
+    Feature::FileSearch,
+    Feature::Replay,
     Feature::Hotkeys,
     Feature::Overlay,
+    Feature::Notify,
     Feature::Awake,
     Feature::AutoWake,
     Feature::SyncLock,
@@ -62,6 +75,10 @@ impl Feature {
             Feature::SyncLock => (w!("OzBirlikteKilit"), false),
             Feature::SyncSleep => (w!("OzBirlikteUyku"), false),
             Feature::Clipboard => (w!("PanoPaylas"), true),
+            Feature::ClipFiles => (w!("OzDosyaPano"), true),
+            Feature::Replay => (w!("OzTekrar"), true),
+            Feature::FileSearch => (w!("OzDosyaAra"), true),
+            Feature::History => (w!("OzPanoGecmisi"), false),
         }
     }
 
@@ -87,6 +104,10 @@ impl Feature {
             Feature::SyncLock => t("Birlikte kilitle", "Lock together"),
             Feature::SyncSleep => t("Birlikte uyu, birlikte uyan", "Sleep and wake together"),
             Feature::Clipboard => t("Pano paylaşımı", "Shared clipboard"),
+            Feature::ClipFiles => t("Dosyaları kopyala / yapıştır", "Copy and paste files"),
+            Feature::Replay => t("Son 30 saniyeyi hazır tut", "Keep the last 30 seconds"),
+            Feature::FileSearch => t("Başlatıcıda Mac dosyaları", "Mac files in the launcher"),
+            Feature::History => t("Pano geçmişi", "Clipboard history"),
         }
     }
 
@@ -98,11 +119,15 @@ impl Feature {
             Feature::Notify => t("Mac'e gelen bildirim sağ altta çıkar", "Shown at the bottom right"),
             Feature::Awake => t("Mac penceresi açıkken uykuya dalmaz", "While its window is open"),
             Feature::AutoWake => t("Kablolu ağda güvenilir, Wi-Fi'de değişir", "Reliable on Ethernet, varies on Wi-Fi"),
-            Feature::Hotkeys => t("M, F (tam ekran), K (mini), P, R, L", "M, F (full screen), K (mini), P, R, L"),
+            Feature::Hotkeys => t("M, F, K, P, R, L, B, C, V, O", "M, F, K, P, R, L, B, C, V, O"),
             Feature::Overlay => t("Köşede kare hızı ve gecikme", "Frame rate and latency in the corner"),
             Feature::SyncLock => t("Mac'i açmak için parolası pencerede yazılır", "Unlock the Mac by typing its password"),
             Feature::SyncSleep => t("Bu bilgisayar uyuyunca Mac de uyur", "The Mac follows this PC"),
             Feature::Clipboard => t("Metin ve resim iki yönde", "Text and images, both ways"),
+            Feature::ClipFiles => t("Ctrl+C ile kopyala, öbür tarafta Ctrl+V", "Ctrl+C here, Ctrl+V there, both ways"),
+            Feature::Replay => t("Ctrl+Alt+B ile kaydedilir", "Ctrl+Alt+B saves it"),
+            Feature::FileSearch => t("Ctrl+Alt+L'de dosya adı yazın", "Type a file name in Ctrl+Alt+L"),
+            Feature::History => t("Ctrl+Alt+V ile açılır, diske yazılmaz", "Ctrl+Alt+V opens it; never saved to disk"),
         }
     }
 }
@@ -115,6 +140,8 @@ pub const BIT_AWAKE: u8 = 8;
 pub const BIT_MIC: u8 = 16;
 /// Mac şu an kullanılıyor (ekranı uyansın).
 pub const BIT_IN_USE: u8 = 32;
+/// Mac'te kopyalanan dosyalar bildirilsin.
+pub const BIT_FILES: u8 = 64;
 
 pub fn bits(in_use: bool) -> u8 {
     let bit = |f: Feature, b: u8| if f.on() { b } else { 0 };
@@ -123,4 +150,5 @@ pub fn bits(in_use: bool) -> u8 {
         | bit(Feature::Notify, BIT_NOTIFY)
         | if in_use { bit(Feature::Awake, BIT_AWAKE) | BIT_IN_USE } else { 0 }
         | bit(Feature::Mic, BIT_MIC)
+        | if Feature::Clipboard.on() { bit(Feature::ClipFiles, BIT_FILES) } else { 0 }
 }

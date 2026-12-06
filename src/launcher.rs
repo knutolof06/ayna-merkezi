@@ -1,5 +1,6 @@
 //! Başlatıcı (Ctrl+Alt+L): Windows'tan Mac uygulaması, komut ya da web adresi açar. Uygulama adları
-//! ve simgeleri Mac'ten gelir; Türkçe harf farkı gözetilmeden aranır.
+//! ve simgeleri Mac'ten gelir; Türkçe harf farkı gözetilmeden aranır. Üç harften sonra Mac'teki dosyalar
+//! da aranır. Aynı pencere pano geçmişini de gösterir (Ctrl+Alt+V).
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -9,15 +10,24 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+    VIRTUAL_KEY, VK_CONTROL, VK_V,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::actions::{self, Action};
+use crate::features::Feature;
+use crate::history;
 use crate::hub::{self, card_bg, palette, point, text, Fonts};
 use crate::i18n::{t, tf};
+use crate::mac::FoundFile;
 use crate::macextra::{App, ICON};
 use crate::macview;
+use crate::shortcut;
 use crate::taskbar::Canvas;
 use crate::util::{self, height, width};
+use crate::{appview, auto};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.Baslatici");
 const W: f32 = 560.0;
@@ -26,16 +36,25 @@ const ROW: f32 = 44.0;
 const ROWS: usize = 8;
 const FOOT: f32 = 30.0;
 const ICON_SIZE: f32 = 28.0;
+/// Yazma durunca Mac'te dosya aranır.
+const TIMER_FIND: usize = 1;
+/// Pano geçmişinden seçilen, önceki pencereye yapıştırılır.
+const TIMER_PASTE: usize = 2;
 
-const COMMANDS: [Action; 11] = [
+const COMMANDS: [Action; 16] = [
     Action::Window,
     Action::Full,
     Action::Mini,
     Action::Shot,
     Action::Record,
+    Action::Replay,
+    Action::Ocr,
+    Action::History,
+    Action::Game,
     Action::Features,
     Action::Wake,
     Action::Sleep,
+    Action::SleepAfter,
     Action::Lock,
     Action::Restart,
     Action::ShutDown,
@@ -47,6 +66,17 @@ enum Item {
     Do(Action),
     /// Mac'te açılacak web adresi ve görünen ad.
     Web(String, String),
+    /// Mac'te bulunan dosya: aramanın numarası, sırası.
+    File(u32, u16, FoundFile),
+    Clip(history::Item),
+    /// Pano geçmişi kapalı: seçilince açılır.
+    TurnOn,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Launch,
+    History,
 }
 
 struct Launcher {
@@ -57,6 +87,10 @@ struct Launcher {
     apps: Arc<Vec<App>>,
     items: Vec<Item>,
     selected: usize,
+    mode: Mode,
+    found: (u32, Vec<FoundFile>),
+    /// Başlatıcıdan önce önde olan pencere.
+    before: HWND,
 }
 
 thread_local! {
@@ -124,7 +158,7 @@ fn web(query: &str) -> Option<Item> {
     Some(Item::Web(format!("https://www.google.com/search?q={encoded}"), tf("Mac'te ara: {}", "Search on the Mac: {}", &[&q])))
 }
 
-fn search(query: &str, apps: &[App], connected: bool) -> Vec<Item> {
+fn search(query: &str, apps: &[App], (serial, files): &(u32, Vec<FoundFile>), connected: bool) -> Vec<Item> {
     let q = fold(query.trim());
     let mut found: Vec<(u32, Item)> = Vec::new();
     if connected {
@@ -132,6 +166,11 @@ fn search(query: &str, apps: &[App], connected: bool) -> Vec<Item> {
     }
     if !q.is_empty() || apps.is_empty() || !connected {
         found.extend(COMMANDS.iter().filter(|a| connected || !a.needs_mac()).filter_map(|a| Some((score(a.title(), &q)?, Item::Do(*a)))));
+    }
+    if connected {
+        // Adı aynı başlayan uygulama dosyanın önünde, zayıf eşleşen arkasında.
+        let files = files.iter().take(u16::MAX as usize).enumerate();
+        found.extend(files.map(|(i, f)| (score(f.name(), &q).map_or(140, |s| s.clamp(140, 240)), Item::File(*serial, i as u16, f.clone()))));
     }
     // Kararlı sıralama: eşit puanda alfabetik sıra korunur.
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
@@ -146,9 +185,29 @@ fn search(query: &str, apps: &[App], connected: bool) -> Vec<Item> {
 
 impl Launcher {
     fn refresh(&mut self) {
-        self.items = search(&self.query, &self.apps, macview::connected());
+        self.items = match self.mode {
+            Mode::Launch => search(&self.query, &self.apps, &self.found, macview::connected()),
+            Mode::History if !Feature::History.on() => vec![Item::TurnOn],
+            Mode::History => {
+                let q = fold(self.query.trim());
+                history::items().into_iter().filter(|i| fold(&i.label).contains(&q)).map(Item::Clip).collect()
+            }
+        };
         self.selected = 0;
         hub::invalidate(self.hwnd);
+    }
+
+    /// Yazı değişti: eski dosya sonuçları gider, yazma durunca yenisi istenir.
+    fn typed(&mut self) {
+        if !std::mem::take(&mut self.found.1).is_empty() {
+            macview::with_mac(|m| m.clear_found());
+        }
+        if self.mode == Mode::Launch {
+            unsafe {
+                SetTimer(self.hwnd, TIMER_FIND, 250, None);
+            }
+        }
+        self.refresh();
     }
 
     /// Görünen ilk satır (seçim hep görünür).
@@ -177,13 +236,39 @@ pub fn apps_changed() {
     });
 }
 
+/// Mac'teki dosya aramasının sonucu geldi.
+pub fn files_found() {
+    let found = macview::with_mac(|m| m.found()).unwrap_or_default();
+    with(|l| {
+        if l.mode == Mode::Launch && !l.query.is_empty() {
+            let selected = l.selected;
+            l.found = found;
+            l.refresh();
+            l.selected = selected.min(l.items.len().saturating_sub(1));
+        }
+    });
+}
+
+/// Pano geçmişini açar ya da kapatır.
+pub fn history() {
+    open(Mode::History);
+}
+
 pub fn toggle() {
+    open(Mode::Launch);
+}
+
+fn open(mode: Mode) {
     unsafe {
-        if let Some(h) = with(|l| l.hwnd).filter(|h| IsWindowVisible(*h).as_bool()) {
+        let shown = with(|l| (l.hwnd, l.mode)).filter(|(h, _)| IsWindowVisible(*h).as_bool());
+        if let Some((h, _)) = shown.filter(|s| s.1 == mode) {
             let _ = ShowWindow(h, SW_HIDE);
             return;
         }
         let Some(hwnd) = with(|l| l.hwnd).or_else(|| create()) else { return };
+        if shown.is_none() {
+            with(|l| l.before = auto::front());
+        }
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -204,6 +289,8 @@ pub fn toggle() {
                 l.scale = s;
             }
             l.query.clear();
+            l.found.1.clear();
+            l.mode = mode;
             l.apps = apps.unwrap_or_default();
             l.refresh();
         });
@@ -233,7 +320,8 @@ unsafe fn create() -> Option<HWND> {
     let corner = DWMWCP_ROUND;
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
     let scale = util::scale(hwnd);
-    let l = Launcher { hwnd, scale, fonts: Fonts::new(scale), query: String::new(), apps: Default::default(), items: Vec::new(), selected: 0 };
+    #[rustfmt::skip]
+    let l = Launcher { hwnd, scale, fonts: Fonts::new(scale), query: String::new(), apps: Default::default(), items: Vec::new(), selected: 0, mode: Mode::Launch, found: Default::default(), before: HWND::default() };
     STATE.with(|c| *c.borrow_mut() = Some(l));
     Some(hwnd)
 }
@@ -241,6 +329,11 @@ unsafe fn create() -> Option<HWND> {
 /// Seçilen öğe çalıştırılır; durum ödünç alınmadan (komut soru kutusu açabilir).
 unsafe fn choose(hwnd: HWND, index: Option<usize>) {
     let Some(item) = with(|l| l.items.get(index.unwrap_or(l.selected)).cloned()).flatten() else { return };
+    if let Item::TurnOn = item {
+        macview::set_feature(Feature::History, true);
+        with(|l| l.refresh());
+        return;
+    }
     let _ = ShowWindow(hwnd, SW_HIDE);
     match item {
         Item::Do(a) => actions::run(a),
@@ -252,6 +345,99 @@ unsafe fn choose(hwnd: HWND, index: Option<usize>) {
             macview::with_mac(|m| m.open_on_mac(&url, true));
             macview::bring();
         }
+        Item::File(serial, index, _) => file_do(serial, index, if GetKeyState(VK_CONTROL.0 as i32) < 0 { 1 } else { 0 }),
+        Item::Clip(item) => match history::restore(hwnd, &item) {
+            Ok(()) => {
+                // Seçilen, başlatıcıdan önce çalışılan pencereye yapıştırılır.
+                let before = with(|l| l.before).unwrap_or_default();
+                if !before.is_invalid() && SetForegroundWindow(before).as_bool() {
+                    SetTimer(hwnd, TIMER_PASTE, 150, None);
+                }
+            }
+            Err(why) => macview::say(why),
+        },
+        Item::TurnOn => {}
+    }
+}
+
+/// Bulunan dosya: 0 Mac'te aç, 1 bu bilgisayara indir, 2 Finder'da göster.
+fn file_do(serial: u32, index: u16, what: u8) {
+    let sent = macview::with_mac(|m| m.found_do(serial, index, what)).unwrap_or(false);
+    match what {
+        1 if sent => macview::say(t("Mac'ten indiriliyor…", "Downloading from the Mac…")),
+        1 => macview::say(t("Başka bir dosya alımı sürüyor; bitince yeniden deneyin.", "Another transfer is running; try again when it is done.")),
+        _ => macview::bring(),
+    }
+}
+
+/// Ctrl+V. Kullanıcı başka bir pencereye geçtiyse gönderilmez.
+unsafe fn paste() {
+    if with(|l| l.before) != Some(auto::front()) {
+        return;
+    }
+    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as u16,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                ..Default::default()
+            },
+        },
+    };
+    SendInput(&[key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)], std::mem::size_of::<INPUT>() as i32);
+}
+
+/// Sağ tık menüsü: uygulama ve dosyalar için diğer seçenekler.
+unsafe fn menu(hwnd: HWND, index: usize) {
+    let Some(item) = with(|l| {
+        l.selected = index;
+        hub::invalidate(l.hwnd);
+        l.items.get(index).cloned()
+    })
+    .flatten() else {
+        return;
+    };
+    let rows: &[&str] = match &item {
+        Item::App(_) => &[
+            t("Mac penceresinde aç", "Open in the Mac window"),
+            t("Ayrı pencerede aç (deneysel)", "Open in its own window (experimental)"),
+            t("Masaüstüne kısayol koy", "Put a shortcut on the desktop"),
+            t("Masaüstüne kısayol koy (ayrı pencere)", "Put a shortcut on the desktop (own window)"),
+        ],
+        Item::File(..) => &[t("Mac'te aç", "Open on the Mac"), t("Bu bilgisayara indir", "Download to this PC"), t("Finder'da göster", "Show in Finder")],
+        Item::Clip(_) => &[t("Geçmişten sil", "Remove from history")],
+        _ => return,
+    };
+    let Ok(popup) = CreatePopupMenu() else { return };
+    for (i, label) in rows.iter().enumerate() {
+        let _ = AppendMenuW(popup, MF_STRING, i + 1, PCWSTR(util::wide(label).as_ptr()));
+    }
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let picked = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None).0;
+    let _ = DestroyMenu(popup);
+    if picked <= 0 {
+        return;
+    }
+    if let Item::Clip(i) = &item {
+        history::remove(i);
+        with(|l| l.refresh());
+        return;
+    }
+    let _ = ShowWindow(hwnd, SW_HIDE);
+    match item {
+        Item::App(a) => match picked {
+            1 => auto::launch(&a.path, false),
+            2 => appview::open(&a.path),
+            _ => match shortcut::create(&a, picked == 4) {
+                Some(name) => macview::say(&tf("Masaüstüne eklendi: {}", "Added to the desktop: {}", &[&name])),
+                None => macview::say(t("Kısayol oluşturulamadı.", "Could not create the shortcut.")),
+            },
+        },
+        Item::File(serial, index, _) => file_do(serial, index, picked as u8 - 1),
+        _ => {}
     }
 }
 
@@ -285,14 +471,41 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                     _ => return,
                 }
-                l.refresh();
+                l.typed();
             });
+        }
+        WM_TIMER => {
+            let _ = KillTimer(hwnd, wp.0);
+            if wp.0 == TIMER_PASTE {
+                paste();
+            } else if wp.0 == TIMER_FIND && IsWindowVisible(hwnd).as_bool() {
+                let query = with(|l| l.query.trim().to_string()).unwrap_or_default();
+                if query.chars().count() >= 3 && Feature::FileSearch.on() && macview::connected() {
+                    macview::with_mac(|m| m.find_files(&query));
+                }
+            }
+        }
+        WM_RBUTTONUP => {
+            if let Some(i) = with(|l| l.row_at(point(lp).1)).flatten() {
+                menu(hwnd, i);
+            }
         }
         WM_KEYDOWN => match wp.0 {
             0x1B => {
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
             0x0D => choose(hwnd, None),
+            // Delete: geçmişten siler.
+            0x2E => {
+                with(|l| {
+                    if let Some(Item::Clip(i)) = l.items.get(l.selected) {
+                        history::remove(i);
+                        let selected = l.selected;
+                        l.refresh();
+                        l.selected = selected.min(l.items.len().saturating_sub(1));
+                    }
+                });
+            }
             0x26 | 0x28 => {
                 with(|l| {
                     let last = l.items.len().saturating_sub(1);
@@ -372,7 +585,11 @@ impl Launcher {
         hub::blit(self.hwnd, w, h, &c, |mem| {
             let field = [20.0 * s, 0.0, wf - 20.0 * s, FIELD * s];
             if self.query.is_empty() {
-                text(mem, f.title, p.secondary, t("Mac'te uygulama, komut ya da adres…", "Mac app, command or address…"), field, DT_LEFT);
+                let hint = match self.mode {
+                    Mode::Launch => t("Mac'te uygulama, dosya, komut ya da adres…", "Mac app, file, command or address…"),
+                    Mode::History => t("Pano geçmişinde ara…", "Search clipboard history…"),
+                };
+                text(mem, f.title, p.secondary, hint, field, DT_LEFT);
             } else {
                 text(mem, f.title, p.text, &format!("{}|", self.query), field, DT_LEFT | DT_END_ELLIPSIS);
             }
@@ -380,14 +597,28 @@ impl Launcher {
                 let on = *i == self.selected;
                 let (color, dim) = if on { ([1.0; 3], [0.9; 3]) } else { (p.text, p.secondary) };
                 let (name, hint) = match &self.items[*i] {
-                    Item::App(a) => (a.name.as_str(), ""),
-                    Item::Do(a) => (a.title(), a.shortcut()),
-                    Item::Web(_, label) => (label.as_str(), ""),
+                    Item::App(a) => (a.name.as_str(), String::new()),
+                    Item::Do(a) => (a.title(), a.shortcut().into()),
+                    Item::Web(_, label) => (label.as_str(), String::new()),
+                    Item::File(_, _, f) => (f.name(), f.place()),
+                    Item::Clip(i) => (i.label.as_str(), if i.mac { "Mac" } else { "Windows" }.into()),
+                    Item::TurnOn => (t("Pano geçmişi kapalı. Açmak için Enter", "Clipboard history is off. Press Enter to turn it on"), String::new()),
                 };
+                let side = match &self.items[*i] {
+                    Item::File(..) => 200.0,
+                    Item::Clip(_) => 80.0,
+                    Item::TurnOn => 12.0,
+                    _ => 130.0,
+                } * s;
                 let size = (ICON_SIZE * s) as usize;
                 let (ix, iy) = ((b[0] + 10.0 * s) as i32, ((b[1] + b[3]) / 2.0) as i32 - size as i32 / 2);
-                if let Item::App(a) = &self.items[*i] {
-                    let pixels = icon_pixels(&a.icon, size, if on { p.accent } else { p.card });
+                let picture = match &self.items[*i] {
+                    Item::App(a) => Some(&a.icon),
+                    Item::Clip(i) => i.thumb.as_ref(),
+                    _ => None,
+                };
+                if let Some(icon) = picture {
+                    let pixels = icon_pixels(icon, size, if on { p.accent } else { p.card });
                     let info = BITMAPINFO {
                         bmiHeader: BITMAPINFOHEADER {
                             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -402,18 +633,33 @@ impl Launcher {
                     };
                     SetDIBitsToDevice(mem, ix, iy, size as u32, size as u32, 0, 0, 0, size as u32, pixels.as_ptr() as _, &info, DIB_RGB_COLORS);
                 } else {
-                    let mark = if matches!(self.items[*i], Item::Web(..)) { "↗" } else { "›" };
+                    let mark = match &self.items[*i] {
+                        Item::Web(..) => "↗",
+                        Item::File(_, _, f) if !f.folder => "≡",
+                        Item::Clip(_) => "≡",
+                        _ => "›",
+                    };
                     text(mem, f.title, dim, mark, [ix as f32, b[1], ix as f32 + size as f32, b[3]], DT_CENTER);
                 }
-                text(mem, f.body, color, name, [ix as f32 + size as f32 + 12.0 * s, b[1], b[2] - 130.0 * s, b[3]], DT_LEFT | DT_END_ELLIPSIS);
-                text(mem, f.small, dim, hint, [b[2] - 130.0 * s, b[1], b[2] - 12.0 * s, b[3]], DT_RIGHT);
+                text(mem, f.body, color, name, [ix as f32 + size as f32 + 12.0 * s, b[1], b[2] - side, b[3]], DT_LEFT | DT_END_ELLIPSIS);
+                text(mem, f.small, dim, &hint, [b[2] - side + 8.0 * s, b[1], b[2] - 12.0 * s, b[3]], DT_RIGHT | DT_END_ELLIPSIS);
             }
-            let foot = if !macview::connected() {
+            let foot = if self.mode == Mode::History {
+                if Feature::History.on() && self.items.is_empty() {
+                    t("Henüz bir şey kopyalanmadı", "Nothing copied yet")
+                } else {
+                    t("Enter yapıştır   Delete sil   Esc kapat   ·   yalnız bellekte tutulur", "Enter paste   Delete remove   Esc close   ·   kept in memory only")
+                }
+            } else if !macview::connected() {
                 t("Mac bağlı değil", "The Mac is not connected")
             } else if self.apps.is_empty() {
                 t("Mac'teki uygulamalar alınıyor…", "Getting the apps from the Mac…")
             } else {
-                t("↑ ↓ seç   Enter aç   Esc kapat", "↑ ↓ select   Enter open   Esc close")
+                match self.items.get(self.selected) {
+                    Some(Item::File(..)) => t("Enter Mac'te aç   Ctrl+Enter indir   Sağ tık: diğerleri", "Enter open on the Mac   Ctrl+Enter download   Right-click: more"),
+                    Some(Item::App(_)) => t("Enter aç   Sağ tık: kısayol, ayrı pencere   Esc kapat", "Enter open   Right-click: shortcut, own window   Esc close"),
+                    _ => t("↑ ↓ seç   Enter aç   Esc kapat", "↑ ↓ select   Enter open   Esc close"),
+                }
             };
             text(mem, f.small, p.secondary, foot, [20.0 * s, h as f32 - FOOT * s, wf - 20.0 * s, h as f32], DT_LEFT);
         });

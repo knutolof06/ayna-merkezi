@@ -26,7 +26,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -40,6 +40,9 @@ use crate::gst::Player;
 use crate::i18n::{self, tf};
 use crate::macextra::{self, Extra};
 use crate::{features, util};
+
+mod more;
+pub use more::{Found as FoundFile, Purpose, LARGE_COPY, SMALL_COPY, TARGET_APP, TARGET_MAC, TARGET_PHONE};
 
 /// Durum değişti (iş parçacığı → Mac penceresi).
 pub const WM_APP_MAC: u32 = WM_APP + 23;
@@ -79,7 +82,7 @@ const MSG_REL_MOVE: u8 = 0x1B;
 const MSG_PHONE_VIDEO: u8 = 0x09;
 /// Mac → Windows: iPhone görüntüsünün boyutu [gen][yük].
 const MSG_PHONE_SCREEN: u8 = 0x0A;
-/// Windows → Mac: kullanılan pencere [fare][klavye]; 0 Mac, 1 iPhone.
+/// Windows → Mac: kullanılan pencere [fare][klavye]; 0 Mac, 1 iPhone, 2 ayrı uygulama penceresi.
 const MSG_TARGET: u8 = 0x19;
 /// Windows → Mac: iPhone görüntüsü için anahtar kare.
 const MSG_PHONE_KEYFRAME: u8 = 0x1C;
@@ -175,6 +178,12 @@ pub const FILES_READY: usize = 2;
 pub const FILES_NONE: usize = 3;
 /// Kullanıcıya gösterilecek not var (`Mac::take_note`).
 pub const FILES_NOTE: usize = 4;
+/// Mac'te dosya kopyalandı (`Mac::copied`).
+pub const FILES_COPIED: usize = 5;
+/// Arama sonucu geldi (`Mac::found`).
+pub const FILES_FOUND: usize = 6;
+/// Uygulama penceresinin durumu değişti.
+pub const FILES_APPWIN: usize = 7;
 /// Gönderim parçası ve gönderilmeyi bekleyen en çok dosya verisi.
 const CHUNK: usize = 60_000;
 const QUEUE_LIMIT: usize = 4 << 20;
@@ -274,9 +283,9 @@ struct Shared {
     phone_paused: AtomicBool,
     /// Yanıtı henüz gelmemiş "kipi kapat" istekleri: hızlı kapat-aç'ta eski yanıt yeni kipi kapatmasın.
     phone_offs: AtomicU32,
-    /// Fare ve klavye iPhone penceresinde mi (Mac'e en son bildirilen).
-    target_mouse: AtomicBool,
-    target_keyboard: AtomicBool,
+    /// Farenin ve klavyenin bulunduğu pencere (`TARGET_*`, Mac'e en son bildirilen).
+    target_mouse: AtomicU8,
+    target_keyboard: AtomicU8,
     /// Kip istendi, Mac henüz yanıt vermedi (eski Ayna Ajan isteği tanımaz, hiç yanıt gelmez).
     phone_asked: Mutex<Option<Instant>>,
     /// Yeniden bağlanınca kendiliğinden yinelenen istek: yalnız hata bildirilir (bildirim yağmuru olmasın).
@@ -285,6 +294,7 @@ struct Shared {
     /// Ses, kayıt, durum, uygulamalar…
     extra: Arc<Extra>,
     in_use: AtomicBool,
+    more: more::More,
 }
 
 /// Mac'e gönderilen toplu iş: beklenen, Mac'in bitirdiği ve yarıda okunamayan dosya sayısı.
@@ -293,6 +303,8 @@ struct Batch {
     expected: usize,
     done: usize,
     broken: usize,
+    /// Yapıştırma için: bittiğinde "kopyalandı" bildirilmez.
+    quiet: bool,
 }
 
 /// Oturum hatası. `retry`: ağdan kaynaklanabilir, eşleşilmiş Mac'e kendiliğinden yeniden denenir;
@@ -320,6 +332,9 @@ fn refused(why: &str) -> Fail {
 
 /// Mac'ten sürüklenip alınan dosyalar.
 struct DragIn {
+    purpose: Purpose,
+    /// Dosyalar istendi (aynı liste iki kez istenip karışmasın).
+    requested: bool,
     dir: PathBuf,
     /// Doğrulanmış göreli yollar (`dir` altında kalır).
     names: Vec<PathBuf>,
@@ -353,8 +368,14 @@ impl Shared {
     /// iPhone penceresinin görüntü boyutu ve hedefi unutulur (kip kapandı ya da yeniden açılıyor).
     fn reset_phone_view(&self) {
         *self.phone_screen.lock().unwrap() = None;
-        self.target_mouse.store(false, Ordering::SeqCst);
-        self.target_keyboard.store(false, Ordering::SeqCst);
+        self.reset_target(TARGET_PHONE);
+    }
+
+    /// Kapanan pencere artık fare ve klavyenin hedefi değil.
+    fn reset_target(&self, which: u8) {
+        for t in [&self.target_mouse, &self.target_keyboard] {
+            let _ = t.compare_exchange(which, TARGET_MAC, Ordering::SeqCst, Ordering::SeqCst);
+        }
     }
 
     fn publish(&self, attempt: u32, f: impl FnOnce(&mut Inner)) -> bool {
@@ -413,14 +434,15 @@ impl Mac {
                 phone_screen: Mutex::new(None),
                 phone_paused: AtomicBool::new(true),
                 phone_offs: AtomicU32::new(0),
-                target_mouse: AtomicBool::new(false),
-                target_keyboard: AtomicBool::new(false),
+                target_mouse: AtomicU8::new(TARGET_MAC),
+                target_keyboard: AtomicU8::new(TARGET_MAC),
                 phone: AtomicBool::new(false),
                 phone_asked: Mutex::new(None),
                 phone_quiet: AtomicBool::new(false),
                 note: Mutex::new(None),
                 extra: Arc::new(Extra::new()),
                 in_use: AtomicBool::new(false),
+                more: Default::default(),
             }),
         }
     }
@@ -487,6 +509,7 @@ impl Mac {
     pub fn drop_failed_players(&self) -> bool {
         let main = self.shared.player.lock().unwrap().as_ref().is_some_and(|p| p.failed());
         let phone = self.shared.phone_player.lock().unwrap().as_ref().is_some_and(|p| p.failed());
+        let app = self.shared.more.app_player.lock().unwrap().as_ref().is_some_and(|p| p.failed());
         let screens: Vec<u8> = self.shared.screen_players.lock().unwrap().iter().filter(|(_, p)| p.failed()).map(|(i, _)| *i).collect();
         if main {
             self.set_player(None);
@@ -494,10 +517,13 @@ impl Mac {
         if phone {
             self.set_phone_player(None);
         }
+        if app {
+            self.set_app_player(None);
+        }
         for &i in &screens {
             self.set_screen_player(i, None);
         }
-        let any = main || phone || !screens.is_empty();
+        let any = main || phone || app || !screens.is_empty();
         if any {
             util::log("Görüntü hattı hata verdi; yeniden kuruluyor.");
         }
@@ -511,10 +537,11 @@ impl Mac {
         let queued = self.shared.queued.lock().unwrap().clone();
         let (shared, notify) = (self.shared.clone(), self.notify.0 as isize);
         std::thread::spawn(move || {
-            let mut files = Vec::new();
-            for p in &paths {
-                let base = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                collect(p, &base, &mut files, 0);
+            let mut files = list_files(&paths);
+            if files.len() > MAX_ITEMS {
+                *shared.note.lock().unwrap() =
+                    Some(tf("En çok {} dosya kopyalanır; kalanlar gönderilmedi.", "At most {} files are copied; the rest were not sent.", &[&MAX_ITEMS]));
+                post_files(notify, FILES_NOTE);
             }
             files.truncate(MAX_ITEMS);
             if files.is_empty() {
@@ -524,7 +551,7 @@ impl Mac {
             shared.batches.lock().unwrap().insert(batch, Batch { expected: files.len(), ..Default::default() });
             for (path, rel) in files {
                 let id = NEXT_FILE_ID.fetch_add(1, Ordering::SeqCst);
-                match send_file(&tx, &queued, batch, id, &path, &rel, x, y) {
+                match send_file(&tx, &queued, batch, id, &path, &rel, x, y, &|| true) {
                     Sent::Done => {}
                     Sent::Skipped => {
                         let mut batches = shared.batches.lock().unwrap();
@@ -551,6 +578,11 @@ impl Mac {
 
     /// Mac'te dosya sürükleniyor mu? Yanıt `WM_APP_FILES` ile gelir.
     pub fn query_drag(&self) {
+        // Süren indirme bölünmesin.
+        if self.incoming_purpose() == Some(Purpose::Download) {
+            post_files(self.notify.0 as isize, FILES_NONE);
+            return;
+        }
         self.shared.drag_asked.store(true, Ordering::SeqCst);
         self.send(vec![MSG_DRAG_QUERY]);
     }
@@ -611,7 +643,13 @@ impl Mac {
 
     /// Bildirilen sürüklenen dosyaları ister.
     pub fn request_dragged(&self) {
-        let count = self.shared.incoming.lock().unwrap().as_ref().map_or(0, |d| d.names.len());
+        let count = match self.shared.incoming.lock().unwrap().as_mut() {
+            Some(d) if !d.requested => {
+                d.requested = true;
+                d.names.len()
+            }
+            _ => return,
+        };
         for i in 0..count as u32 {
             let mut m = vec![MSG_GET];
             m.extend_from_slice(&i.to_be_bytes());
@@ -673,9 +711,9 @@ impl Mac {
     }
 
     /// Kullanılan pencereyi Mac'e bildirir (değiştiyse): fare imlecin üstünde olduğu, klavye etkin
-    /// olan pencereyi izler. `true` iPhone penceresi.
-    pub fn set_target(&self, mouse: Option<bool>, keyboard: Option<bool>) {
-        if !self.phone() {
+    /// olan pencereyi izler (`TARGET_*`).
+    pub fn set_target(&self, mouse: Option<u8>, keyboard: Option<u8>) {
+        if !self.phone() && !self.shared.more.app_open() {
             return;
         }
         let s = &self.shared;
@@ -684,7 +722,7 @@ impl Mac {
         let moved = s.target_mouse.swap(m, Ordering::SeqCst) != m;
         let switched = s.target_keyboard.swap(k, Ordering::SeqCst) != k;
         if moved || switched {
-            self.send(vec![MSG_TARGET, u8::from(m), u8::from(k)]);
+            self.send(vec![MSG_TARGET, m, k]);
         }
     }
 
@@ -803,7 +841,7 @@ impl Mac {
     pub fn cycle_quality(&self) {
         let next = (quality() + 1) % 3;
         util::write_setting(QUALITY_SETTING, next as u32);
-        self.send(vec![MSG_QUALITY, next]);
+        self.send(vec![MSG_QUALITY, more::effective_quality()]);
     }
 
     /// Ayarlarda pano paylaşımı açıldı ya da kapandı.
@@ -1330,8 +1368,8 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     let _ = tx.send(vec![MSG_LOCAL_CURSOR]);
     let _ = tx.send(vec![MSG_CLIP_ENABLE, u8::from(crate::clipboard::enabled())]);
     // Normalde gönderilmez (eski davranış); seçildiyse yeni oturumda da uygulanır.
-    if quality() != 0 {
-        let _ = tx.send(vec![MSG_QUALITY, quality()]);
+    if more::effective_quality() != 0 {
+        let _ = tx.send(vec![MSG_QUALITY, more::effective_quality()]);
     }
     // Ek ekranlar: düzen ve pencere durumları yeni oturuma yinelenir.
     // Ek ekran yoksa (tek pencere / aynı ekran) hiçbir şey gönderilmez: eski davranışla aynı.
@@ -1350,9 +1388,12 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
         shared.phone_quiet.store(true, Ordering::SeqCst);
         *shared.phone_asked.lock().unwrap() = Some(Instant::now());
         let _ = tx.send(vec![MSG_MODE, MODE_PHONE]);
-        let (m, k) = (shared.target_mouse.load(Ordering::SeqCst), shared.target_keyboard.load(Ordering::SeqCst));
-        let _ = tx.send(vec![MSG_TARGET, u8::from(m), u8::from(k)]);
         let _ = tx.send(vec![MSG_PHONE_PAUSE, u8::from(shared.phone_paused.load(Ordering::SeqCst))]);
+    }
+    more::session_opened(shared, &tx);
+    let (m, k) = (shared.target_mouse.load(Ordering::SeqCst), shared.target_keyboard.load(Ordering::SeqCst));
+    if (m, k) != (TARGET_MAC, TARGET_MAC) {
+        let _ = tx.send(vec![MSG_TARGET, m, k]);
     }
     drop(tx);
     // Ortak zaman başlangıcı: yoklama (ping) zaman damgası yanıtla (pong) geri gelir, gidiş-dönüş
@@ -1528,7 +1569,9 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
             }
             MSG_DRAG_LIST..=MSG_PUT_DONE => receive_file_message(shared, &plain, notify),
             _ => {
-                shared.extra.receive(&plain, notify);
+                if !more::receive(shared, &plain, notify) {
+                    shared.extra.receive(&plain, notify);
+                }
             }
         }
     }
@@ -1554,6 +1597,7 @@ fn apply_features(shared: &Arc<Shared>) {
 /// Açık oturum bitti: ses, kayıt ve yarım kalan dosyalar toplanır.
 fn session_ended(shared: &Arc<Shared>, notify: isize) {
     shared.extra.session_ended(notify);
+    more::session_ended(shared);
     shared.batches.lock().unwrap().clear();
     shared.drag_asked.store(false, Ordering::SeqCst);
     let mut incoming = shared.incoming.lock().unwrap();
@@ -1602,9 +1646,19 @@ fn wait_for_decision(
 // ---------------------------------------------------------------------------------------------
 // Dosyalar
 
+/// Seçilen öğelerin içindeki bütün dosyalar; sınırı aşarsa `MAX_ITEMS`'ten bir fazla döner.
+fn list_files(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
+    for p in paths {
+        let base = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        collect(p, &base, &mut files, 0);
+    }
+    files
+}
+
 /// Bir dosyayı ya da klasörü (içiyle) göreli adlarla listeler; bağlantılar ve çok derin yapılar atlanır.
 fn collect(path: &Path, rel: &str, out: &mut Vec<(PathBuf, String)>, depth: usize) {
-    if out.len() >= MAX_ITEMS || depth > 32 {
+    if out.len() > MAX_ITEMS || depth > 32 {
         return;
     }
     let Ok(meta) = std::fs::symlink_metadata(path) else { return };
@@ -1638,8 +1692,19 @@ fn put_end(id: u32) -> Vec<u8> {
     e
 }
 
+/// `wanted` false olunca yarıda bırakılır (`Broken`).
 #[allow(clippy::too_many_arguments)]
-fn send_file(tx: &Sender<Vec<u8>>, queued: &AtomicUsize, batch: u32, id: u32, path: &Path, rel: &str, x: u16, y: u16) -> Sent {
+fn send_file(
+    tx: &Sender<Vec<u8>>,
+    queued: &AtomicUsize,
+    batch: u32,
+    id: u32,
+    path: &Path,
+    rel: &str,
+    x: u16,
+    y: u16,
+    wanted: &dyn Fn() -> bool,
+) -> Sent {
     use std::io::Read as _;
     let Ok(mut f) = std::fs::File::open(path) else { return Sent::Skipped };
     let size = f.metadata().map(|m| m.len()).unwrap_or(0);
@@ -1659,8 +1724,8 @@ fn send_file(tx: &Sender<Vec<u8>>, queued: &AtomicUsize, batch: u32, id: u32, pa
     loop {
         let n = match f.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => n,
-            Err(_) => return Sent::Broken,
+            Ok(n) if wanted() => n,
+            _ => return Sent::Broken,
         };
         // Geri basınç: yazıcı yetişene dek beklenir (bellek şişmez, görüntü ve fare de akar).
         while queued.load(Ordering::SeqCst) > QUEUE_LIMIT {
@@ -1683,7 +1748,10 @@ fn finish_batch(shared: &Shared, batches: &mut HashMap<u32, Batch>, batch: u32, 
     if batches.get(&batch).is_none_or(|b| b.done < b.expected && b.expected > 0) {
         return;
     }
-    let Some(Batch { done, broken, .. }) = batches.remove(&batch) else { return };
+    let Some(Batch { done, broken, quiet, .. }) = batches.remove(&batch) else { return };
+    if quiet {
+        return;
+    }
     if broken > 0 {
         *shared.note.lock().unwrap() =
             Some(tf("Mac'e kopyalanan: {}, okunamayan: {} dosya", "Copied to Mac: {}, unreadable: {} files", &[&done.saturating_sub(broken), &broken]));
@@ -1744,13 +1812,20 @@ fn drag_root() -> PathBuf {
     std::env::temp_dir().join("AynaMerkezi-Mac")
 }
 
-/// Önceki sürüklemelerin bir saatten eski geçici klasörleri (bu sürüklemeninki hariç).
+/// Windows panosundaki dosyaların geçici klasörü: yenisi kopyalanana dek silinmez.
+static IN_CLIPBOARD: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub fn keep_for_clipboard(dir: Option<PathBuf>) {
+    *IN_CLIPBOARD.lock().unwrap() = dir;
+}
+
+/// Önceki sürüklemelerin bir saatten eski geçici klasörleri (bu sürüklemeninki ve panodaki hariç).
 fn clean_old_drags(root: &Path, keep: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for e in entries.flatten() {
         let path = e.path();
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(3600));
-        if path != keep && old {
+        if path != keep && old && IN_CLIPBOARD.lock().unwrap().as_ref() != Some(&path) {
             let _ = std::fs::remove_dir_all(&path);
         }
     }
@@ -1782,6 +1857,74 @@ fn post_files(notify: isize, what: usize) {
     }
 }
 
+/// Mac'in bildirdiği dosya listesi [sayı u16]([boy u64][ad uz. u16][ad])×sayı.
+/// Mac'ten gelen program ya da betik, indirilmiş dosya gibi açılırken Windows'un uyarısından geçer
+/// (Mac tarafındaki karantina işaretinin karşılığı). Belgeler işaretlenmez.
+fn mark_program(path: &Path) {
+    const PROGRAMS: &str = " exe com scr pif cpl dll msi msp msix appx appinstaller bat cmd ps1 psm1 vbs vbe js jse wsf wsh hta lnk url reg jar chm iso img vhd vhdx scf inf ";
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !ext.is_empty() && PROGRAMS.contains(&format!(" {ext} ")) {
+        let mut zone = path.as_os_str().to_owned();
+        zone.push(":Zone.Identifier");
+        let _ = std::fs::write(zone, "[ZoneTransfer]
+ZoneId=3
+");
+    }
+}
+
+fn receive_list(shared: &Shared, m: &[u8], purpose: Purpose, notify: isize) {
+    let count = m.get(0..2).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as usize);
+    let mut names = Vec::new();
+    let mut left = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut at = 2;
+    for _ in 0..count.min(MAX_ITEMS) {
+        let (Some(size), Some(len)) = (be64(m, at), m.get(at + 8..at + 10)) else { break };
+        let len = u16::from_be_bytes([len[0], len[1]]) as usize;
+        let Some(name) = m.get(at + 10..at + 10 + len) else { break };
+        // Uygunsuz bir ad (mutlak yol, "..") varsa liste bütünüyle reddedilir.
+        let Some(rel) = std::str::from_utf8(name).ok().and_then(safe_relative) else {
+            util::log("Mac'ten gelen dosya listesinde uygunsuz ad: reddedildi.");
+            *shared.note.lock().unwrap() = Some(i18n::t("Mac'ten dosyalar alınamadı.", "Could not receive files from the Mac.").into());
+            post_files(notify, FILES_NOTE);
+            return;
+        };
+        names.push(distinct(rel, &mut seen));
+        left.push(size);
+        at += 10 + len;
+    }
+    if names.is_empty() {
+        if purpose == Purpose::Drag {
+            post_files(notify, FILES_NONE);
+        } else {
+            shared.more.nothing_listed(purpose);
+        }
+        return;
+    }
+    // Pano dosyaları kendiliğinden alınır: Mac bildirdiğinden çok daha fazlasını gönderemez.
+    if purpose == Purpose::Clip && left.iter().fold(0u64, |sum, n| sum.saturating_add(*n)) > shared.more.copied_limit() {
+        util::log("Mac'te kopyalanan dosyalar bildirilenden büyük: alınmadı.");
+        shared.more.nothing_listed(purpose);
+        return;
+    }
+    // Sürükleme, panodaki dosyaların alınmasının önüne geçer (pano sonra yeniden istenir).
+    if purpose != Purpose::Drag && shared.incoming.lock().unwrap().is_some() {
+        return;
+    }
+    // Her sürükleme kendi geçici klasörüne. Kabuk bırakmadan sonra da arka planda
+    // kopyalayabildiği için önceki klasörler hemen silinmez; bir saatten eskiler temizlenir.
+    let root = drag_root();
+    let n = NEXT_DRAG_DIR.fetch_add(1, Ordering::SeqCst);
+    let dir = root.join(format!("{}-{n}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let keep = dir.clone();
+    std::thread::spawn(move || clean_old_drags(&root, &keep));
+    let files = names.iter().map(|_| None).collect();
+    let finished = vec![false; names.len()];
+    *shared.incoming.lock().unwrap() = Some(DragIn { purpose, requested: false, dir, names, left, files, finished, done: 0, failed: 0 });
+    post_files(notify, FILES_LISTED);
+}
+
 fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
     use std::io::Write as _;
     match m[0] {
@@ -1790,42 +1933,7 @@ fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
             if !shared.drag_asked.swap(false, Ordering::SeqCst) {
                 return;
             }
-            let count = m.get(1..3).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as usize);
-            let mut names = Vec::new();
-            let mut left = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            let mut at = 3;
-            for _ in 0..count.min(MAX_ITEMS) {
-                let (Some(size), Some(len)) = (be64(m, at), m.get(at + 8..at + 10)) else { break };
-                let len = u16::from_be_bytes([len[0], len[1]]) as usize;
-                let Some(name) = m.get(at + 10..at + 10 + len) else { break };
-                // Uygunsuz bir ad (mutlak yol, "..") varsa liste bütünüyle reddedilir.
-                let Some(rel) = std::str::from_utf8(name).ok().and_then(safe_relative) else {
-                    util::log("Mac'ten gelen sürükleme listesinde uygunsuz ad: reddedildi.");
-                    *shared.note.lock().unwrap() = Some(i18n::t("Mac'ten dosyalar alınamadı.", "Could not receive files from the Mac.").into());
-                    post_files(notify, FILES_NOTE);
-                    return;
-                };
-                names.push(distinct(rel, &mut seen));
-                left.push(size);
-                at += 10 + len;
-            }
-            if names.is_empty() {
-                post_files(notify, FILES_NONE);
-                return;
-            }
-            // Her sürükleme kendi geçici klasörüne. Kabuk bırakmadan sonra da arka planda
-            // kopyalayabildiği için önceki klasörler hemen silinmez; bir saatten eskiler temizlenir.
-            let root = drag_root();
-            let n = NEXT_DRAG_DIR.fetch_add(1, Ordering::SeqCst);
-            let dir = root.join(format!("{}-{n}", std::process::id()));
-            let _ = std::fs::create_dir_all(&dir);
-            let keep = dir.clone();
-            std::thread::spawn(move || clean_old_drags(&root, &keep));
-            let files = names.iter().map(|_| None).collect();
-            let finished = vec![false; names.len()];
-            *shared.incoming.lock().unwrap() = Some(DragIn { dir, names, left, files, finished, done: 0, failed: 0 });
-            post_files(notify, FILES_LISTED);
+            receive_list(shared, &m[1..], Purpose::Drag, notify);
         }
         MSG_GET_BEGIN | MSG_GET_DATA | MSG_GET_END | MSG_GET_ERROR => {
             let Some(index) = be32(m, 1).map(|i| i as usize) else { return };
@@ -1864,6 +1972,8 @@ fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
                     if m[0] == MSG_GET_ERROR || !opened || d.left[index] > 0 {
                         d.failed += 1;
                         let _ = std::fs::remove_file(d.dir.join(&d.names[index]));
+                    } else {
+                        mark_program(&d.dir.join(&d.names[index]));
                     }
                     if d.done == d.names.len() {
                         let failed = d.failed;
@@ -2275,6 +2385,22 @@ pub fn mac_keycode(scan: u16) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_only_programs() {
+        let dir = std::env::temp_dir().join(format!("ayna-isaret-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zone = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            mark_program(&path);
+            std::fs::read_to_string(format!("{}:Zone.Identifier", path.display())).is_ok_and(|s| s.contains("ZoneId=3"))
+        };
+        assert!(zone("kurulum.EXE"));
+        assert!(!zone("rapor.pdf"));
+        assert!(!zone("uzantisiz"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn parses_agent_reply() {

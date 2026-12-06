@@ -7,7 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::i18n::t;
 use crate::macextra::Power;
 use crate::macview::{self, Look};
-use crate::{featview, launcher, util};
+use crate::{auto, featview, launcher, ocr, util};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -16,9 +16,18 @@ pub enum Action {
     Mini,
     Shot,
     Record,
+    /// Son 30 saniyeyi kaydet.
+    Replay,
+    /// Ekrandan yazı kopyala.
+    Ocr,
     Launcher,
+    /// Pano geçmişi.
+    History,
+    Game,
     Wake,
     Sleep,
+    /// Aktarım bitince uyut.
+    SleepAfter,
     Lock,
     Restart,
     ShutDown,
@@ -27,8 +36,18 @@ pub enum Action {
 
 /// Ctrl+Alt kısayolları (eylem, sanal tuş). Türkçe klavyede Ctrl+Alt = AltGr: karakter üreten tuşlar
 /// (Q @, E €, T ₺, S ß) kullanılmaz.
-pub const HOTKEYS: [(Action, u32); 6] =
-    [(Action::Window, 0x4D), (Action::Full, 0x46), (Action::Mini, 0x4B), (Action::Shot, 0x50), (Action::Record, 0x52), (Action::Launcher, 0x4C)];
+pub const HOTKEYS: [(Action, u32); 10] = [
+    (Action::Window, 0x4D),
+    (Action::Full, 0x46),
+    (Action::Mini, 0x4B),
+    (Action::Shot, 0x50),
+    (Action::Record, 0x52),
+    (Action::Launcher, 0x4C),
+    (Action::Replay, 0x42),
+    (Action::Ocr, 0x43),
+    (Action::History, 0x56),
+    (Action::Game, 0x4F),
+];
 
 impl Action {
     pub fn title(self) -> &'static str {
@@ -44,9 +63,26 @@ impl Action {
                     t("Ekranı kaydet", "Record screen")
                 }
             }
+            Action::Replay => t("Son 30 saniye", "Last 30 seconds"),
+            Action::Ocr => t("Ekrandan yazı al", "Copy text from screen"),
             Action::Launcher => t("Uygulama başlat", "Launch an app"),
+            Action::History => t("Pano geçmişi", "Clipboard history"),
+            Action::Game => {
+                if auto::game() {
+                    t("Oyun kipinden çık", "Leave game mode")
+                } else {
+                    t("Oyun kipi", "Game mode")
+                }
+            }
             Action::Wake => t("Mac'i uyandır", "Wake the Mac"),
             Action::Sleep => t("Mac'i uyut", "Sleep the Mac"),
+            Action::SleepAfter => {
+                if auto::sleep_after_on() {
+                    t("Uyutmaktan vazgeç", "Don't sleep after")
+                } else {
+                    t("Aktarım bitince uyut", "Sleep when done")
+                }
+            }
             Action::Lock => t("Mac'i kilitle", "Lock the Mac"),
             Action::Restart => t("Yeniden başlat", "Restart the Mac"),
             Action::ShutDown => t("Mac'i kapat", "Shut down the Mac"),
@@ -62,13 +98,17 @@ impl Action {
             Action::Shot => "Ctrl+Alt+P",
             Action::Record => "Ctrl+Alt+R",
             Action::Launcher => "Ctrl+Alt+L",
+            Action::Replay => "Ctrl+Alt+B",
+            Action::Ocr => "Ctrl+Alt+C",
+            Action::History => "Ctrl+Alt+V",
+            Action::Game => "Ctrl+Alt+O",
             _ => "",
         }
     }
 
     /// Yalnız Mac bağlıyken yapılabilir.
     pub fn needs_mac(self) -> bool {
-        matches!(self, Action::Shot | Action::Record | Action::Sleep | Action::Lock | Action::Restart | Action::ShutDown)
+        matches!(self, Action::Shot | Action::Record | Action::Replay | Action::Game | Action::Sleep | Action::SleepAfter | Action::Lock | Action::Restart | Action::ShutDown)
     }
 }
 
@@ -90,10 +130,15 @@ pub fn run(action: Action) {
         Action::Mini => macview::toggle_look(Look::Mini),
         Action::Shot => macview::screenshot(),
         Action::Record => macview::toggle_recording(),
+        Action::Replay => macview::save_replay(),
+        Action::Ocr => ocr::pick(),
         Action::Launcher => launcher::toggle(),
+        Action::History => launcher::history(),
+        Action::Game => auto::toggle_game(),
         Action::Wake => macview::wake(),
         Action::Features => featview::show(),
         Action::Sleep => macview::power(Power::Sleep),
+        Action::SleepAfter => auto::toggle_sleep_after(),
         Action::Lock => {
             if ask(t(
                 "Mac kilitlensin mi?\n\nAçmak için parolanızı Mac penceresinde yazarsınız. Mac'e bağlı klavye ya da ekran yoksa önce Mac parolanızı bildiğinizden emin olun.",

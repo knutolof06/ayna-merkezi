@@ -1,11 +1,12 @@
 //! Mac ile Windows arasında pano: metin ve resim, iki yönde, bağlıyken kopyalanır kopyalanmaz.
 //!
 //! Resim iki tarafta da BMP dosyası olarak taşınır: Windows panosunun DIB'i ile arasında yalnız 14
-//! baytlık dosya başlığı fark eder, macOS da BMP'yi doğrudan açar. Dosyalar (Gezgin/Finder'da kopyala)
-//! taşınmaz, onlar için sürükle-bırak var. Parola yöneticilerinin "izleme / geçmişe alma" diye
+//! baytlık dosya başlığı fark eder, macOS da BMP'yi doğrudan açar. Kopyalanan dosyaların yalnız yolları
+//! okunur; kendileri yapıştırılınca taşınır (`mac::more`). Parola yöneticilerinin "izleme / geçmişe alma" diye
 //! işaretlediği içerik gönderilmez.
 
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use windows::core::{w, PCWSTR};
@@ -14,6 +15,7 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
     SetClipboardData,
 };
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 
 /// Ayar: Mac ile pano paylaşımı (varsayılan açık).
@@ -201,20 +203,42 @@ unsafe fn read_global(format: u32) -> Option<Vec<u8>> {
 
 pub enum Read {
     Clip(Clip),
+    /// Gezgin'de kopyalanan dosya ve klasörler.
+    Files(Vec<PathBuf>),
     /// Pano başka bir uygulamada açık: biraz sonra yeniden denenir.
     Busy,
-    /// Gönderilecek bir şey yok (dosya, gizli içerik, desteklenmeyen biçim).
+    /// Gönderilecek bir şey yok (gizli içerik, desteklenmeyen biçim).
     Nothing,
 }
 
-/// Panodaki metin ya da resim.
+unsafe fn read_files() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let Ok(data) = GetClipboardData(CF_HDROP) else { return Vec::new() };
+    let drop = HDROP(data.0);
+    let mut out = Vec::new();
+    for i in 0..DragQueryFileW(drop, u32::MAX, None) {
+        let mut buf = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+        let n = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+        if n > 0 {
+            out.push(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])));
+        }
+    }
+    out
+}
+
+/// Panodaki metin, resim ya da dosyalar.
 pub fn read() -> Read {
     unsafe {
         if !open(HWND::default()) {
             return Read::Busy;
         }
+        if !sensitive() && available(CF_HDROP) {
+            let files = read_files();
+            let _ = CloseClipboard();
+            return if files.is_empty() { Read::Nothing } else { Read::Files(files) };
+        }
         let clip = (|| {
-            if sensitive() || available(CF_HDROP) {
+            if sensitive() {
                 return None;
             }
             if available(CF_UNICODETEXT) {
@@ -249,24 +273,43 @@ pub fn write(owner: HWND, clip: &Clip) -> Option<u32> {
             None => return None,
         },
     };
+    put(owner, &[(format, bytes)])
+}
+
+/// Dosyaları panoya Gezgin'de kopyalanmış gibi koyar (yapıştırınca kopyalanır, taşınmaz).
+pub fn write_files(owner: HWND, files: &[PathBuf]) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    // DROPFILES: yolların yeri 20, nokta (0, 0), pencere dışı 0, geniş karakter 1.
+    let mut bytes: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+    for f in files {
+        bytes.extend(f.as_os_str().encode_wide().chain(std::iter::once(0)).flat_map(|u| u.to_le_bytes()));
+    }
+    bytes.extend([0, 0]);
+    let effect = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+    put(owner, &[(CF_HDROP, bytes), (effect, 1u32.to_le_bytes().to_vec())])
+}
+
+fn put(owner: HWND, items: &[(u32, Vec<u8>)]) -> Option<u32> {
     unsafe {
         if !open(owner) {
             return None;
         }
         let ok = (|| {
             EmptyClipboard().ok()?;
-            let global = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
-            let ptr = GlobalLock(global) as *mut u8;
-            if ptr.is_null() {
-                let _ = GlobalFree(global);
-                return None;
-            }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-            let _ = GlobalUnlock(global);
-            // Başarılı olursa belleğin sahibi sistemdir.
-            if SetClipboardData(format, HANDLE(global.0)).is_err() {
-                let _ = GlobalFree(global);
-                return None;
+            for (format, bytes) in items {
+                let global = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+                let ptr = GlobalLock(global) as *mut u8;
+                if ptr.is_null() {
+                    let _ = GlobalFree(global);
+                    return None;
+                }
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+                let _ = GlobalUnlock(global);
+                // Başarılı olursa belleğin sahibi sistemdir.
+                if SetClipboardData(*format, HANDLE(global.0)).is_err() {
+                    let _ = GlobalFree(global);
+                    return None;
+                }
             }
             Some(windows::Win32::System::DataExchange::GetClipboardSequenceNumber())
         })();

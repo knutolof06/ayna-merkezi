@@ -46,7 +46,7 @@ fn with<R>(f: impl FnOnce(&mut Phone) -> R) -> Option<R> {
 }
 
 /// Görüntü oranını koruyarak pencereye ortalar.
-fn video_rect(w: i32, h: i32, screen: Option<(u16, u16)>) -> RECT {
+pub fn video_rect(w: i32, h: i32, screen: Option<(u16, u16)>) -> RECT {
     let Some((sw, sh)) = screen.filter(|s| s.0 > 0 && s.1 > 0) else {
         return RECT { left: 0, top: 0, right: w, bottom: h };
     };
@@ -61,7 +61,7 @@ fn video_rect(w: i32, h: i32, screen: Option<(u16, u16)>) -> RECT {
 }
 
 /// Pencere noktası → görüntüde 0..65535 (görüntünün dışı kenara çekilir).
-fn normalized(r: &RECT, x: i32, y: i32) -> (u16, u16) {
+pub fn normalized(r: &RECT, x: i32, y: i32) -> (u16, u16) {
     let axis = |v: i32, a: i32, b: i32| {
         let span = (b - a - 1).max(1) as f32;
         (((v - a) as f32 / span).clamp(0.0, 1.0) * 65535.0).round() as u16
@@ -191,7 +191,7 @@ pub fn hide() {
     }
     taskbar::set_view(Device::IPhone, HWND::default());
     macview::with_mac(|m| {
-        m.set_target(Some(false), Some(false));
+        m.set_target(Some(mac::TARGET_MAC), Some(mac::TARGET_MAC));
         m.set_phone_paused(true);
     });
     taskbar::refresh();
@@ -310,7 +310,7 @@ pub fn release_input() {
     });
 }
 
-fn point(lp: LPARAM) -> (i32, i32) {
+pub fn point(lp: LPARAM) -> (i32, i32) {
     ((lp.0 & 0xFFFF) as u16 as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32)
 }
 
@@ -323,7 +323,7 @@ fn mouse_move(pt: (i32, i32)) {
     };
     macview::with_mac(|m| {
         if m.connected() {
-            m.set_target(Some(true), None);
+            m.set_target(Some(mac::TARGET_PHONE), None);
             m.send(mac::mouse_move(x, y));
         }
     });
@@ -348,7 +348,7 @@ unsafe fn button(hwnd: HWND, button: u8, down: bool, pt: (i32, i32)) {
     }
     macview::with_mac(|m| {
         if m.connected() {
-            m.set_target(Some(true), None);
+            m.set_target(Some(mac::TARGET_PHONE), None);
             m.send(mac::mouse_button(button, down, x, y));
         }
     });
@@ -425,7 +425,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_SETFOCUS => {
-            macview::with_mac(|m| m.set_target(None, Some(true)));
+            macview::with_mac(|m| m.set_target(None, Some(mac::TARGET_PHONE)));
             LRESULT(0)
         }
         WM_KILLFOCUS => {
@@ -463,7 +463,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let px = (delta * 36 / 120).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
             macview::with_mac(|m| {
                 if m.connected() {
-                    m.set_target(Some(true), None);
+                    m.set_target(Some(mac::TARGET_PHONE), None);
                     m.send(if msg == WM_MOUSEWHEEL { mac::scroll(0, px) } else { mac::scroll(px, 0) });
                 }
             });

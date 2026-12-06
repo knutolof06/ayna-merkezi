@@ -74,8 +74,8 @@ devices prove their identity with a pairing key and connect automatically.
   (or the Desktop); drag a file out of the Mac window to drop it anywhere on Windows. The file icon and name
   follow the pointer on both sides.
 - **Shared clipboard:** text and images copied on either side are available on the other while connected.
-  Copied files are not shared (use drag and drop), nor is content password managers mark as hidden. Turn it
-  off in Settings › *Features*.
+  Copied files work too: Ctrl+C on one side, Ctrl+V on the other (up to 2 GB from the Mac; drag larger ones).
+  Content password managers mark as hidden is not shared. Turn it off in Settings › *Features*.
 - **One pointer:** the Mac cursor isn't drawn into the video; the Windows cursor stays lag-free but takes the
   Mac cursor's shape.
 - **Games (pointer lock):** when a game hides and captures the mouse, the Windows cursor is confined to the Mac
@@ -106,7 +106,15 @@ Settings › *Features* switches each of these on or off and shows the Mac's CPU
   [BlackHole](https://github.com/ExistentialAudio/BlackHole) driver, selected as the microphone in the Mac app.
 - **Full screen and mini window:** full screen shows frame rate and latency in the corner; the mini window stays on
   top at the bottom right.
-- **App launcher:** type to open a Mac app, a command or a web address on the Mac.
+- **App launcher:** type to open a Mac app, a command or a web address on the Mac. Three or more letters also search
+  the files in your Mac home folder: Enter opens, Ctrl+Enter downloads. Right-click an app to put a shortcut on the
+  Windows desktop or to open it in its own window.
+- **Mac app in its own window** (experimental): shows only that app, without its menu bar.
+- **Last 30 seconds:** kept in memory; Ctrl+Alt+B saves them as MP4.
+- **Text from screen:** select any area to copy its text. Uses Windows' own text recognition, offline.
+- **Clipboard history** (off by default): kept in memory only.
+- **Game mode:** full screen, 1080p stream, no notifications.
+- **Scheduled sleep:** puts the Mac to sleep nightly at the chosen time, or once when the current transfer ends.
 - **Screenshot and recording:** saved to Pictures / Videos › *Ayna Merkezi* (PNG and MP4). The pointer is not
   included; recordings have sound only while *Mac sound on this PC* is on.
 - **Power:** sleep, wake, lock, restart, shut down. Waking is reliable over Ethernet and varies on Wi-Fi. An Apple
@@ -121,7 +129,11 @@ Settings › *Features* switches each of these on or off and shows the Mac's CPU
 | Ctrl+Alt+K | Mini window |
 | Ctrl+Alt+P | Screenshot |
 | Ctrl+Alt+R | Start / stop recording |
-| Ctrl+Alt+L | App launcher |
+| Ctrl+Alt+L | App launcher and file search |
+| Ctrl+Alt+B | Save the last 30 seconds |
+| Ctrl+Alt+C | Copy text from the screen |
+| Ctrl+Alt+V | Clipboard history |
+| Ctrl+Alt+O | Game mode |
 
 **Security:** each session uses ephemeral ECDH P-256, HKDF-SHA256 and AES-256-GCM per direction; pairing needs
 confirmation on both screens. Protocol details are at the top of `src/mac.rs` and

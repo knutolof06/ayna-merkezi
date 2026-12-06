@@ -26,12 +26,15 @@ use windows::Win32::UI::Input::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::actions;
+use crate::appview;
+use crate::auto;
 use crate::clipboard;
 use crate::countdown;
 use crate::dragout;
 use crate::features::Feature;
 use crate::i18n::{t, tf};
 use crate::ghost;
+use crate::history;
 use crate::gst::{self, Player};
 use crate::toast;
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, slider, text, to_rect, Fonts};
@@ -181,39 +184,63 @@ fn with<R>(f: impl FnOnce(&mut View) -> R) -> Option<R> {
     STATE.with(|c| c.try_borrow_mut().ok().and_then(|mut o| o.as_mut().map(f)))
 }
 
-/// Windows'ta bir şey kopyalandı: bağlıysa Mac'e gider. Pano okuma mesaj pompalayabilir: durum ödünç
-/// alınmadan yapılır.
+/// Windows'ta bir şey kopyalandı: bağlıysa Mac'e gider, açıksa pano geçmişine girer. Pano okuma mesaj
+/// pompalayabilir: durum ödünç alınmadan yapılır.
 fn clipboard_changed(hwnd: HWND) {
-    if !clipboard::enabled() {
+    let share = clipboard::enabled();
+    if !share && !Feature::History.on() {
         return;
     }
     let seq = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
-    let Some(written) = with(|v| v.mac.connected().then_some(v.clip_written)).flatten() else { return };
+    let Some((written, connected)) = with(|v| (v.clip_written, v.mac.connected())) else { return };
     if seq == written {
         return;
     }
-    let clip = match clipboard::read() {
-        clipboard::Read::Clip(clip) => clip,
-        clipboard::Read::Busy => {
-            let retry = with(|v| {
-                let left = v.clip_retries;
-                v.clip_retries = left.saturating_sub(1);
-                left > 0
-            });
-            if retry.unwrap_or(false) {
-                unsafe {
-                    SetTimer(hwnd, TIMER_CLIP, 150, None);
-                }
+    let read = clipboard::read();
+    if matches!(read, clipboard::Read::Busy) {
+        let retry = with(|v| {
+            let left = v.clip_retries;
+            v.clip_retries = left.saturating_sub(1);
+            left > 0
+        });
+        if retry.unwrap_or(false) {
+            unsafe {
+                SetTimer(hwnd, TIMER_CLIP, 150, None);
             }
+        }
+        return;
+    }
+    // Daha yeni bir kopya var: Mac'te kopyalanan dosyalar artık beklenmez.
+    mac::keep_for_clipboard(None);
+    with(|v| v.mac.forget_copied());
+    let clip = match read {
+        clipboard::Read::Files(files) => {
+            history::add(history::Entry::Files(files.clone()), false);
+            with(|v| {
+                v.clip_digest = 0;
+                v.mac.offer_files(files);
+            });
             return;
         }
-        clipboard::Read::Nothing => return,
+        clipboard::Read::Clip(clip) => clip,
+        _ => {
+            with(|v| v.mac.offer_files(Vec::new()));
+            return;
+        }
     };
     let digest = clip.digest();
+    let echo = with(|v| {
+        v.mac.offer_files(Vec::new());
+        v.clip_digest == digest
+    });
+    if echo != Some(false) {
+        return;
+    }
+    history::add(history::Entry::Clip(clip.clone()), false);
+    if !share || !connected {
+        return;
+    }
     with(|v| {
-        if v.clip_digest == digest || !v.mac.connected() {
-            return;
-        }
         // Yeni bir şey kopyalandı: sonra Mac'teki içerik yeniden kopyalanırsa o da gönderilebilsin.
         v.clip_digest = 0;
         let kind = clip.kind();
@@ -233,10 +260,52 @@ fn clipboard_received(hwnd: HWND) {
     }
     let Some(clip) = clipboard::Clip::decode(kind, data) else { return };
     if let Some(seq) = clipboard::write(hwnd, &clip) {
+        mac::keep_for_clipboard(None);
         with(|v| {
             v.clip_written = seq;
             v.clip_digest = clip.digest();
+            v.mac.offer_files(Vec::new());
         });
+        history::add(history::Entry::Clip(clip), true);
+    }
+}
+
+/// Mac'te kopyalanan dosyalar geldi: Gezgin'de kopyalanmış gibi panoya girer.
+fn files_copied(hwnd: HWND, files: Vec<std::path::PathBuf>) {
+    let Some((_, bytes)) = with(|v| {
+        let wanted = v.mac.copied();
+        v.mac.forget_copied();
+        wanted
+    })
+    .flatten() else {
+        return;
+    };
+    if files.is_empty() {
+        say(t("Mac'te kopyalanan dosyalar alınamadı.", "Could not receive the files copied on the Mac."));
+        return;
+    }
+    if let Some(seq) = clipboard::write_files(hwnd, &files) {
+        mac::keep_for_clipboard(files[0].parent().map(|p| p.to_path_buf()));
+        with(|v| {
+            v.clip_written = seq;
+            v.clip_digest = 0;
+            v.mac.offer_files(Vec::new());
+        });
+        if bytes > mac::SMALL_COPY {
+            say(&tf("Mac'ten {} öğe hazır: Ctrl+V ile yapıştırın.", "{} items from the Mac are ready: press Ctrl+V.", &[&files.len()]));
+        }
+    }
+}
+
+/// Aranan dosya Mac'ten indi: İndirilenler'e kaydedilir.
+fn downloaded(files: Vec<std::path::PathBuf>) {
+    let dir = util::downloads_dir();
+    let saved = files.iter().filter(|f| f.file_name().is_some_and(|n| util::move_path(f, &util::unique_in(&dir, n)))).count();
+    let name = files.first().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if saved > 0 {
+        say(&tf("İndirilenler'e kaydedildi: {}", "Saved to Downloads: {}", &[&name]));
+    } else {
+        say(t("Mac'ten dosyalar alınamadı.", "Could not receive files from the Mac."));
     }
 }
 
@@ -263,7 +332,22 @@ pub fn set_feature(f: Feature, on: bool) {
     f.set(on);
     match f {
         Feature::Clipboard => {
-            with(|v| v.mac.set_clipboard_enabled(on));
+            with(|v| {
+                v.mac.set_clipboard_enabled(on);
+                v.mac.apply_features();
+                v.mac.refresh_offer();
+            });
+        }
+        Feature::ClipFiles => {
+            with(|v| {
+                v.mac.apply_features();
+                v.mac.refresh_offer();
+            });
+        }
+        Feature::History if !on => history::clear(),
+        Feature::Replay => {
+            with(|v| v.mac.reset_replay());
+            update_pause();
         }
         Feature::Hotkeys => apply_hotkeys(),
         Feature::Audio | Feature::MuteMac | Feature::Mic | Feature::Notify | Feature::Awake => {
@@ -297,13 +381,24 @@ pub fn recording() -> bool {
 }
 
 /// Mac'in bir penceresi açık ya da kayıt/aktarım sürüyor.
-fn in_use() -> bool {
+pub fn in_use() -> bool {
     let visible = |class: PCWSTR| unsafe { FindWindowW(class, PCWSTR::null()).is_ok_and(|h| IsWindowVisible(h).as_bool()) };
     let main = unsafe { IsWindowVisible(main_hwnd()).as_bool() };
     main
         || with(|v| v.mac.extra().recording().is_some() || v.mac.transferring()).unwrap_or(false)
         || macscreens::any_visible()
         || visible(phoneview::CLASS)
+        || visible(appview::CLASS)
+}
+
+/// Kayıt ya da dosya aktarımı sürüyor.
+pub fn working() -> bool {
+    with(|v| v.mac.extra().recording().is_some() || v.mac.transferring()).unwrap_or(false)
+}
+
+/// Mac'ten ses geliyor (pencere kapalıyken müzik dinleniyor olabilir).
+pub fn playing() -> bool {
+    with(|v| v.mac.extra().playing()).unwrap_or(false)
 }
 
 /// Uygulama kapanıyor: süren kayıt dosyası tamamlanır.
@@ -319,6 +414,7 @@ pub fn busy() -> bool {
     with(|v| v.mac.connected() && (v.still_playing() || v.mac.extra().recording().is_some() || v.mac.transferring())).unwrap_or(false)
         || macscreens::any_visible()
         || visible(phoneview::CLASS)
+        || visible(appview::CLASS)
 }
 
 /// Yeniden başlayan Mac'te oturum kendiliğinden açılıyor mu.
@@ -373,6 +469,30 @@ pub fn wake() {
     }
 }
 
+/// Bağlı değilse eşleşilmiş Mac'i uyandırıp bağlanmaya başlar; eşleşilmemişse false.
+pub fn connect_and_wake() -> bool {
+    if !saved_code().is_some_and(|c| Mac::paired(&c)) {
+        return false;
+    }
+    with(|v| {
+        if !v.mac.connected() {
+            v.start_connecting(true);
+        }
+    });
+    true
+}
+
+/// Son 30 saniyeyi MP4 olarak kaydeder.
+pub fn save_replay() {
+    if !Feature::Replay.on() {
+        say(t("Önce Özellikler'den \"Son 30 saniyeyi hazır tut\"u açın.", "Turn on \"Keep the last 30 seconds\" in Features first."));
+    } else if with(|v| v.mac.save_replay()) == Some(false) {
+        say(t("Kaydedilecek görüntü yok: Mac penceresi açık olmalı.", "Nothing to save yet: the Mac window has to be open."));
+    } else {
+        say(t("Son 30 saniye kaydediliyor…", "Saving the last 30 seconds…"));
+    }
+}
+
 /// Mac penceresini açar ya da gizler (kısayol).
 pub fn toggle() {
     if !enabled() {
@@ -398,7 +518,7 @@ pub fn bring() {
     unsafe { show(main_hwnd()) }
 }
 
-fn look() -> Look {
+pub fn look() -> Look {
     with(|v| v.look).unwrap_or(Look::Normal)
 }
 
@@ -478,7 +598,10 @@ unsafe fn extra_event(hwnd: HWND, what: usize) {
         macextra::EV_APPS => launcher::apps_changed(),
         macextra::EV_NOTICE => {
             while let Some((title, body)) = with(|v| v.mac.extra().take_notice()).flatten() {
-                tray::notify(&title, &body);
+                // Oyun kipinde bildirimler oyunun üstüne çıkmaz.
+                if !auto::game() {
+                    tray::notify(&title, &body);
+                }
             }
         }
         macextra::EV_SHOT => {
@@ -531,7 +654,7 @@ pub fn stop_phone() {
     phoneview::sync();
 }
 
-fn main_hwnd() -> HWND {
+pub fn main_hwnd() -> HWND {
     HWND(HWND_CELL.with(|c| c.get()) as _)
 }
 
@@ -568,8 +691,10 @@ pub fn disconnect() {
         v.user_closed = true;
         v.reconnect_at = None;
         v.mac.clear_phone();
+        v.mac.close_app_window();
         v.mac.disconnect();
     });
+    appview::sync();
     refresh(main_hwnd());
 }
 
@@ -1016,6 +1141,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             .unwrap_or(After::None);
             phoneview::sync();
             macscreens::sync();
+            appview::sync();
+            auto::tick();
             update_overlay(hwnd);
             after
         }
@@ -1028,6 +1155,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         macextra::WM_APP_EXTRA => {
             extra_event(hwnd, wp.0);
             return LRESULT(0);
+        }
+        WM_COPYDATA => {
+            // Masaüstündeki Mac uygulaması kısayolu (ikinci kopya iletir).
+            let Some((path, window)) = auto::received(lp) else { return LRESULT(0) };
+            auto::launch(&path, window);
+            return LRESULT(1);
         }
         WM_POWERBROADCAST => {
             power_event(wp.0 as u32);
@@ -1167,7 +1300,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if wp.0 & 0xFFFF != 0 {
                 with(|v| {
                     // Klavye yeniden Mac'e: iPhone Mirroring'den önceki uygulama öne gelir.
-                    v.mac.set_target(None, Some(false));
+                    v.mac.set_target(None, Some(mac::TARGET_MAC));
+                    v.mac.prepare_paste();
                     v.update_lock();
                 });
             }
@@ -1230,7 +1364,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with(|v| {
                 if v.mac.connected() {
                     // Tekerlek fare oynatılmadan da çevrilebilir: hedef bu pencere olsun.
-                    v.mac.set_target(Some(false), None);
+                    v.mac.set_target(Some(mac::TARGET_MAC), None);
                     v.mac.set_screen_target(0);
                     let m = if msg == WM_MOUSEWHEEL { mac::scroll(0, px) } else { mac::scroll(px, 0) };
                     v.mac.send(m);
@@ -1658,7 +1792,7 @@ impl View {
             let (x, y) = self.normalized(pt);
             self.last_pos = (x, y);
             // Fare iPhone penceresinden döndüyse olaylar yeniden Mac ekranına eşlensin.
-            self.mac.set_target(Some(false), None);
+            self.mac.set_target(Some(mac::TARGET_MAC), None);
             self.mac.set_screen_target(0);
             self.mac.send(mac::mouse_move(x, y));
             return After::None;
@@ -1707,7 +1841,7 @@ impl View {
             }
             let (x, y) = self.normalized(pt);
             self.last_pos = (x, y);
-            self.mac.set_target(Some(false), None);
+            self.mac.set_target(Some(mac::TARGET_MAC), None);
             self.mac.set_screen_target(0);
             unsafe {
                 if down {
@@ -1974,7 +2108,7 @@ pub fn drop_hover(x: i32, y: i32, count: usize, folder: bool, name: &str, enter:
             return false;
         }
         // OLE sürüklemesi fare iletisi üretmez: fare iPhone penceresinden geldiyse burada Mac'e dönülür.
-        v.mac.set_target(Some(false), None);
+        v.mac.set_target(Some(mac::TARGET_MAC), None);
         v.mac.set_screen_target(0);
         if enter {
             v.last_hover = None;
@@ -2012,7 +2146,7 @@ pub fn drop_files(x: i32, y: i32, paths: Vec<std::path::PathBuf>) -> bool {
             let _ = ScreenToClient(v.hwnd, &mut pt);
         }
         let (nx, ny) = v.normalized((pt.x, pt.y));
-        v.mac.set_target(Some(false), None);
+        v.mac.set_target(Some(mac::TARGET_MAC), None);
         v.mac.set_screen_target(0);
         v.mac.send_files(paths, nx, ny)
     })
@@ -2093,7 +2227,22 @@ fn make_cursor(img: &mac::CursorImage, k: f32) -> HCURSOR {
 // Mac'ten Windows'a sürüklenen dosyalar
 
 unsafe fn files_event(hwnd: HWND, what: usize) {
+    let purpose = with(|v| v.mac.incoming_purpose()).flatten().unwrap_or(mac::Purpose::Drag);
     match what {
+        mac::FILES_COPIED => auto::fetch_copied(),
+        mac::FILES_FOUND => launcher::files_found(),
+        mac::FILES_APPWIN => appview::sync(),
+        mac::FILES_LISTED if purpose != mac::Purpose::Drag => {
+            with(|v| v.mac.request_dragged());
+        }
+        mac::FILES_READY if purpose != mac::Purpose::Drag => {
+            let files = with(|v| v.mac.take_dragged()).unwrap_or_default();
+            if purpose == mac::Purpose::Clip {
+                files_copied(hwnd, files);
+            } else {
+                downloaded(files);
+            }
+        }
         mac::FILES_LISTED => {
             // Mac'teki sürükleme iptal edilir (Esc, sonra fare bırakılır): dosya orada bir yere
             // düşmesin. Windows'ta fare hâlâ basılı; dosyalar gelince sürükleme burada sürer.

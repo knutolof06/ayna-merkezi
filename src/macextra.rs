@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use crate::audio::{Mic, Output};
 use crate::features::Feature;
 use crate::i18n::{t, tf};
-use crate::record::Recorder;
+use crate::record::{Recorder, Replay};
 use crate::util;
 use crate::wol;
 
@@ -98,6 +98,8 @@ pub struct Extra {
     apps_asked: Mutex<Option<Instant>>,
     recorder: Mutex<Option<(Recorder, PathBuf)>>,
     recorded_size: Mutex<Option<(u16, u16)>>,
+    replay: Mutex<Replay>,
+    replay_on: AtomicBool,
     status: Mutex<Option<Status>>,
     apps: Mutex<Arc<Vec<App>>>,
     notices: Mutex<VecDeque<(String, String)>>,
@@ -120,6 +122,8 @@ impl Extra {
             apps_asked: Mutex::new(None),
             recorder: Mutex::new(None),
             recorded_size: Mutex::new(None),
+            replay: Mutex::default(),
+            replay_on: AtomicBool::new(Feature::Replay.on()),
             status: Mutex::new(None),
             apps: Mutex::new(Arc::new(Vec::new())),
             notices: Mutex::new(VecDeque::new()),
@@ -161,6 +165,7 @@ impl Extra {
     pub fn session_ended(self: &Arc<Self>, notify: isize) {
         self.apply(false, |_| {});
         self.stop_recording(notify);
+        self.replay.lock().unwrap().clear();
         *self.status.lock().unwrap() = None;
         *self.apps_asked.lock().unwrap() = None;
         self.shot_asked.store(false, Ordering::SeqCst);
@@ -260,6 +265,35 @@ impl Extra {
         if let Some((r, _)) = self.recorder.lock().unwrap().as_ref() {
             r.video(key, data);
         }
+        if self.replay_on.load(Ordering::Relaxed) {
+            self.replay.lock().unwrap().video(Instant::now(), key, data);
+        }
+    }
+
+    /// "Son 30 saniye" ayarı değişti.
+    pub fn reset_replay(&self) {
+        self.replay_on.store(Feature::Replay.on(), Ordering::Relaxed);
+        self.replay.lock().unwrap().clear();
+    }
+
+    /// Son 30 saniyeyi ayrı iş parçacığında dosyaya yazar; hiç görüntü yoksa false.
+    pub fn save_replay(self: &Arc<Self>, notify: isize) -> bool {
+        let Some(cut) = self.replay.lock().unwrap().cut(Instant::now()) else { return false };
+        let me = self.clone();
+        let busy = crate::transfer::Busy::new();
+        FINISHING.fetch_add(1, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            let path = capture_path(true);
+            let saved = cut.write(&path);
+            if let Err(e) = &saved {
+                util::log(&format!("Son 30 saniye kaydedilemedi: {e}"));
+                let _ = std::fs::remove_file(&path);
+            }
+            me.say(notify, saved_text(saved.is_ok(), &path, true));
+            drop(busy);
+            FINISHING.fetch_sub(1, Ordering::SeqCst);
+        });
+        true
     }
 
     /// Görüntünün boyutu değişti: MP4 tek boyutludur, kayıt burada biter.
@@ -267,6 +301,7 @@ impl Extra {
         if self.recording().is_some() && *self.recorded_size.lock().unwrap() != Some(size) {
             self.stop_recording(notify);
         }
+        self.replay.lock().unwrap().resize(size);
     }
 
     // --- Gelen iletiler
@@ -291,6 +326,9 @@ impl Extra {
                 }
                 if let Some((r, _)) = self.recorder.lock().unwrap().as_ref() {
                     r.audio(pcm);
+                }
+                if self.replay_on.load(Ordering::Relaxed) {
+                    self.replay.lock().unwrap().audio(Instant::now(), pcm);
                 }
             }
             MSG_STATUS => {

@@ -516,7 +516,7 @@ fn normalized(hwnd: HWND, x: i32, y: i32) -> (u16, u16) {
 
 /// Fare bu penceredeyken Mac'te hangi ekrana eşlensin (aynı ekran kipinde ana ekran).
 fn target(m: &mac::Mac, index: u8) {
-    m.set_target(Some(false), None);
+    m.set_target(Some(mac::TARGET_MAC), None);
     m.set_screen_target(if mode() == Mode::Extended { index } else { 0 });
 }
 
@@ -663,7 +663,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_SETFOCUS => {
-            macview::with_mac(|m| m.set_target(None, Some(false)));
+            macview::with_mac(|m| {
+                m.set_target(None, Some(mac::TARGET_MAC));
+                m.prepare_paste();
+            });
             LRESULT(0)
         }
         WM_KILLFOCUS => {

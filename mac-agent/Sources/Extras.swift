@@ -233,12 +233,10 @@ final class Extras {
             }
         case 1:
             // Yalnız listede sunulan klasörlerdeki uygulamalar.
-            let path = URL(fileURLWithPath: text).standardizedFileURL.path
-            guard path.hasSuffix(".app"), path == finderPath || appFolders.contains(where: { path.hasPrefix($0 + "/") }),
-                  FileManager.default.fileExists(atPath: path) else { return }
+            guard let url = allowedApp(text) else { return }
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
-            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: config) { _, _ in }
+            NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in }
         case 2:
             guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return }
             NSWorkspace.shared.open(url)
@@ -314,8 +312,8 @@ func lockScreen() {
     _ = unsafeBitCast(symbol, to: Lock.self)()
 }
 
-private let appFolders = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
-private let finderPath = "/System/Library/CoreServices/Finder.app"
+let appFolders = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
+let finderPath = "/System/Library/CoreServices/Finder.app"
 
 /// Kurulu uygulamalar: ad, yol ve 64×64 simge (0x3A iletisi).
 func appList() -> Data {
