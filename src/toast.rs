@@ -1,7 +1,7 @@
 //! Kısa süre görünen bildirim balonu ("3 dosya gönderildi" gibi).
 //!
 //! Yansıtma penceresi açıksa onun üst kenarında, kapalıysa görev çubuğu ikonunun üstünde
-//! belirir; odak çalmaz, birkaç saniye sonra kaybolur. Tıklamaları altındaki pencereye geçirir: oyun
+//! belirir; odak çalmaz, birkaç saniye sonra kaybolur. Tıklamaları altındaki pencereye geçirir. Oyun
 //! fareyi kilitliyken ileti kuyruğu ham fare iletileriyle dolar, Windows zamanlayıcı ve çizim iletilerini
 //! ancak kuyruk boşalınca üretir; balon o sırada gizlenemeyip ekranda görünmez bir engel olarak
 //! kalmasın diye süre fare iletileri arasında da denetlenir (`expire`).
@@ -18,7 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::taskbar;
 use crate::util::{self, height, rgb, width, wide};
 
-const CLASS: PCWSTR = w!("iPhoneAyna.Bildirim");
+/// Bildirim alanı penceresinin sınıfı ("iPhoneAyna.Bildirim") ile aynı olmamalı: aynı adla kaydedilince
+/// balon o pencerenin yordamını kullanıyor, ne yazısı çiziliyor ne de gizleniyordu.
+const CLASS: PCWSTR = w!("iPhoneAyna.Balon");
 const TIMER_HIDE: usize = 1;
 const VISIBLE_MS: u32 = 4000;
 
@@ -35,6 +37,10 @@ thread_local! {
 }
 
 pub fn show(owner: HWND, text: &str) {
+    // Boş metnin geçersiz adresi DrawTextW'yi çökertir.
+    if text.is_empty() {
+        return;
+    }
     unsafe {
         let hwnd = ensure_window(owner);
         if hwnd.0.is_null() {

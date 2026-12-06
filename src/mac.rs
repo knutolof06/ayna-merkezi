@@ -38,7 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::crypto::{self, ct_eq, hex, unhex, Aead, EcdhKey};
 use crate::gst::Player;
 use crate::i18n::{self, tf};
-use crate::util;
+use crate::macextra::{self, Extra};
+use crate::{features, util};
 
 /// Durum değişti (iş parçacığı → Mac penceresi).
 pub const WM_APP_MAC: u32 = WM_APP + 23;
@@ -237,7 +238,7 @@ struct Shared {
     /// yazıcı biterken sıfırlanır (bekleyen gönderici uyanır, kapanmış kanalı görüp durur).
     queued: Mutex<Arc<AtomicUsize>>,
     /// Mac'e gönderilen toplu işler: beklenen ve tamamlanan dosya sayısı.
-    batches: Mutex<HashMap<u32, (usize, usize)>>,
+    batches: Mutex<HashMap<u32, Batch>>,
     /// Mac'ten gelen (sürüklenen) dosyalar.
     incoming: Mutex<Option<DragIn>>,
     /// Mac'e "dosya sürükleniyor mu?" soruldu; Mac'in listesi yalnız o zaman kabul edilir.
@@ -281,6 +282,40 @@ struct Shared {
     /// Yeniden bağlanınca kendiliğinden yinelenen istek: yalnız hata bildirilir (bildirim yağmuru olmasın).
     phone_quiet: AtomicBool,
     note: Mutex<Option<String>>,
+    /// Ses, kayıt, durum, uygulamalar…
+    extra: Arc<Extra>,
+    in_use: AtomicBool,
+}
+
+/// Mac'e gönderilen toplu iş: beklenen, Mac'in bitirdiği ve yarıda okunamayan dosya sayısı.
+#[derive(Default)]
+struct Batch {
+    expected: usize,
+    done: usize,
+    broken: usize,
+}
+
+/// Oturum hatası. `retry`: ağdan kaynaklanabilir, eşleşilmiş Mac'e kendiliğinden yeniden denenir;
+/// ret ve kimlik hataları denenmez.
+struct Fail {
+    why: String,
+    retry: bool,
+}
+
+impl From<String> for Fail {
+    fn from(why: String) -> Fail {
+        Fail { why, retry: true }
+    }
+}
+
+impl From<&str> for Fail {
+    fn from(why: &str) -> Fail {
+        Fail { why: why.into(), retry: true }
+    }
+}
+
+fn refused(why: &str) -> Fail {
+    Fail { why: why.into(), retry: false }
 }
 
 /// Mac'ten sürüklenip alınan dosyalar.
@@ -294,6 +329,8 @@ struct DragIn {
     /// Sıra başına: bitti mi (bitiş iletisi yinelenirse bir kez sayılır).
     finished: Vec<bool>,
     done: usize,
+    /// Eksik gelen ya da diske yazılamayan dosya sayısı.
+    failed: usize,
 }
 
 /// Mac imlecinin resmi.
@@ -341,6 +378,8 @@ pub struct Mac {
 
 impl Mac {
     pub fn new(notify: HWND) -> Mac {
+        // Önceki çalıştırmalarda Mac'ten sürüklenenlerin geçici kopyaları.
+        std::thread::spawn(|| clean_old_drags(&drag_root(), Path::new("")));
         Mac {
             notify,
             shared: Arc::new(Shared {
@@ -380,8 +419,89 @@ impl Mac {
                 phone_asked: Mutex::new(None),
                 phone_quiet: AtomicBool::new(false),
                 note: Mutex::new(None),
+                extra: Arc::new(Extra::new()),
+                in_use: AtomicBool::new(false),
             }),
         }
+    }
+
+    // --- Ek özellikler
+
+    pub fn extra(&self) -> &Arc<Extra> {
+        &self.shared.extra
+    }
+
+    /// Özellik ayarları değişti: Mac'e bildirilir, ses ve mikrofon açılır/kapanır.
+    pub fn apply_features(&self) {
+        apply_features(&self.shared);
+    }
+
+    /// Mac şu an kullanılıyor mu (bir penceresi açık, kayıt ya da aktarım var). Yalnız o zaman uyanık
+    /// tutulur: arka plandaki bağlantı Mac'in uyumasını engellemez.
+    pub fn set_in_use(&self, on: bool) {
+        if self.shared.in_use.swap(on, Ordering::SeqCst) != on {
+            apply_features(&self.shared);
+        }
+    }
+
+    pub fn power(&self, what: macextra::Power) {
+        self.send(vec![macextra::MSG_POWER, what as u8]);
+    }
+
+    pub fn request_apps(&self) {
+        if self.connected() && self.shared.extra.may_ask_apps() {
+            self.send(vec![macextra::MSG_APP, 0]);
+        }
+    }
+
+    /// Mac'te uygulama (`url` false: yol) ya da web adresi açar.
+    pub fn open_on_mac(&self, target: &str, url: bool) {
+        let mut m = vec![macextra::MSG_APP, 1 + u8::from(url)];
+        m.extend_from_slice(target.as_bytes());
+        self.send(m);
+    }
+
+    pub fn screenshot(&self) {
+        self.shared.extra.ask_shot();
+        self.send(vec![macextra::MSG_SHOT_ASK]);
+    }
+
+    /// Ekran kaydını başlatır ya da bitirir; başladıysa true.
+    pub fn toggle_recording(&self) -> bool {
+        if self.shared.extra.recording().is_some() {
+            self.shared.extra.stop_recording(self.notify.0 as isize);
+            return false;
+        }
+        let Some(size) = self.screen().filter(|_| self.connected()) else { return false };
+        self.shared.extra.start_recording(size);
+        self.send(vec![MSG_KEYFRAME]);
+        true
+    }
+
+    /// Dosya alışverişi sürüyor mu.
+    pub fn transferring(&self) -> bool {
+        self.connected() && (!self.shared.batches.lock().unwrap().is_empty() || self.shared.incoming.lock().unwrap().is_some())
+    }
+
+    /// Hata verip duran görüntü hatları bırakılır (pencereler yenisini kurar); varsa true.
+    pub fn drop_failed_players(&self) -> bool {
+        let main = self.shared.player.lock().unwrap().as_ref().is_some_and(|p| p.failed());
+        let phone = self.shared.phone_player.lock().unwrap().as_ref().is_some_and(|p| p.failed());
+        let screens: Vec<u8> = self.shared.screen_players.lock().unwrap().iter().filter(|(_, p)| p.failed()).map(|(i, _)| *i).collect();
+        if main {
+            self.set_player(None);
+        }
+        if phone {
+            self.set_phone_player(None);
+        }
+        for &i in &screens {
+            self.set_screen_player(i, None);
+        }
+        let any = main || phone || !screens.is_empty();
+        if any {
+            util::log("Görüntü hattı hata verdi; yeniden kuruluyor.");
+        }
+        any
     }
 
     /// Dosya ve klasörleri Mac'e gönderir; (x, y) Mac penceresinde bırakılan nokta (0..65535).
@@ -401,7 +521,7 @@ impl Mac {
                 return;
             }
             let batch = crypto::random::<4>().map_or(1, u32::from_be_bytes);
-            shared.batches.lock().unwrap().insert(batch, (files.len(), 0));
+            shared.batches.lock().unwrap().insert(batch, Batch { expected: files.len(), ..Default::default() });
             for (path, rel) in files {
                 let id = NEXT_FILE_ID.fetch_add(1, Ordering::SeqCst);
                 match send_file(&tx, &queued, batch, id, &path, &rel, x, y) {
@@ -409,9 +529,18 @@ impl Mac {
                     Sent::Skipped => {
                         let mut batches = shared.batches.lock().unwrap();
                         if let Some(entry) = batches.get_mut(&batch) {
-                            entry.0 -= 1;
+                            entry.expected -= 1;
                         }
                         finish_batch(&shared, &mut batches, batch, None, notify);
+                    }
+                    Sent::Broken => {
+                        // Mac eksik gelen dosyayı yerine koymaz ama "bitti" sayar.
+                        if let Some(entry) = shared.batches.lock().unwrap().get_mut(&batch) {
+                            entry.broken += 1;
+                        }
+                        if tx.send(put_end(id)).is_err() {
+                            break;
+                        }
                     }
                     Sent::Closed => break,
                 }
@@ -712,9 +841,13 @@ impl Mac {
     /// Zamanlayıcıdan: istek birkaç saniyede yanıtlanmadıysa Mac'teki ajan bu kipi bilmiyordur.
     pub fn check_phone_answer(&self) {
         let mut asked = self.shared.phone_asked.lock().unwrap();
-        if asked.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) && self.connected() {
+        // Uykudan yeni uyanan Mac geç yanıtlayabilir.
+        if asked.is_some_and(|t| t.elapsed() > Duration::from_secs(15)) && self.connected() {
             *asked = None;
             self.shared.phone.store(false, Ordering::SeqCst);
+            // Mac kipi sonradan açarsa boşuna göndermesin.
+            self.shared.phone_offs.fetch_add(1, Ordering::SeqCst);
+            self.send(vec![MSG_MODE, 0]);
             *self.shared.note.lock().unwrap() =
                 Some(i18n::t("Mac'teki Ayna Ajan bu özelliği bilmiyor: Mac'te menüden \"Güncellemeleri denetle\".", "Ayna Ajan on the Mac does not support this yet: choose \"Check for updates\" in its menu.").into());
             post_files(self.notify.0 as isize, FILES_NOTE);
@@ -782,17 +915,20 @@ impl Mac {
             inner.attempt
         };
         let _ = util::write_text_setting(CODE_SETTING, code);
-        util::log(&format!("Mac aranıyor (kod {code}), yerel adresler: {:?}", local_ipv4()));
         let (shared, notify, code) = (self.shared.clone(), self.notify.0 as isize, code.to_string());
         std::thread::spawn(move || {
+            util::log(&format!("Mac aranıyor, yerel adresler: {:?}", local_ipv4()));
             let result = session(&code, &shared, attempt, notify);
             // Oturum bitti: Mac'teki fare kilidi de biter (imleç Windows'ta hapis kalmasın).
             if shared.pointer_lock.swap(false, Ordering::SeqCst) {
                 post_lock(notify);
             }
+            let mut opened = false;
             let applied = shared.publish(attempt, |inner| {
-                inner.tx = None;
-                inner.socket = None;
+                opened = inner.tx.take().is_some();
+                if let Some(s) = inner.socket.take() {
+                    let _ = s.shutdown(Shutdown::Both);
+                }
                 match &result {
                     // Mac'te bağlantı kesildi: kendiliğinden yeniden bağlanılmaz.
                     Ok(true) => {
@@ -804,14 +940,20 @@ impl Mac {
                         inner.dropped = true;
                         inner.state = State::Failed(i18n::t("Mac bağlantısı koptu; yeniden bağlanılıyor…", "Connection to the Mac was lost; reconnecting…").into());
                     }
-                    Err(why) => {
-                        util::log(&format!("Mac bağlantısı başarısız: {why}"));
+                    Err(fail) => {
+                        util::log(&format!("Mac bağlantısı başarısız: {}", fail.why));
                         // Mac uykuda/ağ geçici olarak yoksa eşleşilmiş Mac'e yeniden denenir.
-                        inner.dropped = transient(why) && Mac::paired(&code);
-                        inner.state = State::Failed(why.clone());
+                        inner.dropped = fail.retry && Mac::paired(&code);
+                        inner.state = State::Failed(fail.why.clone());
                     }
                 }
             });
+            if opened {
+                session_ended(&shared, notify);
+            } else {
+                // Tam açılırken vazgeçilmiş olabilir: oturum yokken mikrofon ve ses açık kalmasın.
+                apply_features(&shared);
+            }
             if applied {
                 post(notify);
             }
@@ -830,6 +972,7 @@ impl Mac {
         };
         if let Some(tx) = tx {
             let _ = tx.send(vec![MSG_LEAVE]);
+            session_ended(&self.shared, self.notify.0 as isize);
         }
         if let Some(s) = socket {
             // Yazıcı LEAVE'i gönderebilsin diye kısa bir an tanınır, sonra soket kapanır.
@@ -867,23 +1010,6 @@ impl Mac {
     }
 }
 
-/// Ağdan kaynaklanan, yeniden denemeye değer hatalar (ret ya da kimlik hatası değil).
-fn transient(why: &str) -> bool {
-    why.starts_with("Mac bulunamadı")
-        || why.starts_with("Mac not found")
-        || why.starts_with("Mac'teki Ayna Ajan'a bağlanılamadı")
-        || why.starts_with("Could not connect to Ayna Ajan")
-        || why.starts_with("Mac bağlantıyı kapattı")
-        || why.starts_with("The Mac closed the connection")
-        || why.starts_with("Mac'e şu an başka")
-        || why.starts_with("Another computer is connected to the Mac")
-        // Son bilinen adreste artık başka bir cihaz olabilir (Mac'in adresi değişti): yeniden denenir.
-        || why.starts_with("Mac'ten beklenmeyen yanıt")
-        || why.starts_with("Unexpected reply from the Mac")
-        || why.starts_with("Mac'ten geçersiz el sıkışma")
-        || why.starts_with("Invalid handshake from the Mac")
-}
-
 fn post(notify: isize) {
     unsafe {
         let _ = PostMessageW(HWND(notify as _), WM_APP_MAC, WPARAM(0), LPARAM(0));
@@ -895,6 +1021,8 @@ fn post(notify: isize) {
 
 enum Found {
     Signed(Peer),
+    /// Son bilinen adres doğrudan bağlantıyı kabul etti (kimlik el sıkışmada doğrulanır).
+    Direct(Peer, TcpStream),
     FirstTime(Peer),
     /// Eşleşilmiş Mac'ten yalnız imzasız (ya da yanlış imzalı) yanıt geldi.
     UnsignedOnly(Peer),
@@ -921,12 +1049,26 @@ fn discover(code: &str) -> Result<Found, String> {
         let _ = s.set_nonblocking(true);
         sockets.push(s);
     }
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), AGENT_PORT);
+    let last = key.as_ref().and_then(|_| last_address(code));
+    let mut targets = vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), AGENT_PORT)];
+    if let Some(p) = &last {
+        targets.push(SocketAddr::new(IpAddr::V4(p.ip), AGENT_PORT));
+    }
     let mut buf = [0u8; 512];
     let mut unsigned: Option<Peer> = None;
-    for _ in 0..4 {
+    for round in 0..4 {
+        // Mac UDP'ye yanıt veremiyorsa (macOS "Yerel Ağ" izni sıfırlanmış) kalan turlar beklenmez.
+        if round == 1 && unsigned.is_none() {
+            if let Some(p) = &last {
+                if let Ok(s) = TcpStream::connect_timeout(&SocketAddr::new(IpAddr::V4(p.ip), p.port), Duration::from_millis(700)) {
+                    return Ok(Found::Direct(p.clone(), s));
+                }
+            }
+        }
         for s in &sockets {
-            let _ = s.send_to(query.as_bytes(), target);
+            for t in &targets {
+                let _ = s.send_to(query.as_bytes(), t);
+            }
         }
         let until = Instant::now() + Duration::from_millis(900);
         while Instant::now() < until {
@@ -985,7 +1127,7 @@ pub(crate) fn clean_name(s: &str) -> String {
 }
 
 /// Bu bilgisayarın IPv4 adresleri (bağlantı-yerel ve geri döngü hariç).
-fn local_ipv4() -> Vec<Ipv4Addr> {
+pub(crate) fn local_ipv4() -> Vec<Ipv4Addr> {
     let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into());
     let mut out: Vec<Ipv4Addr> = (host.as_str(), 0)
         .to_socket_addrs()
@@ -1001,12 +1143,7 @@ fn local_ipv4() -> Vec<Ipv4Addr> {
     out
 }
 
-unsafe fn message_box(owner: isize, text: &str, flags: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
-    let text = util::wide(text);
-    MessageBoxW(HWND(owner as _), PCWSTR(text.as_ptr()), w!("Ayna Merkezi"), flags)
-}
-
-fn ask_repair(owner: isize, peer: &Peer) -> bool {
+fn ask_repair(peer: &Peer) -> bool {
     let text = tf(
         "“{}” ({}) yanıt verdi ama bu bilgisayarla yapılmış eşleşmeyi kanıtlayamadı.\n\n\
          Mac'te bu bilgisayarın güvenini kaldırdıysanız ya da Ayna Ajan'ı yeniden kurduysanız \
@@ -1020,7 +1157,10 @@ fn ask_repair(owner: isize, peer: &Peer) -> bool {
          Pair again?",
         &[&peer.name, &peer.ip],
     );
-    unsafe { message_box(owner, &text, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES }
+    let text = util::wide(&text);
+    // Sahipsiz: soru bu iş parçacığında, pencereler arayüzünkinde (girdi kuyrukları birbirine bağlanmasın).
+    let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
+    unsafe { MessageBoxW(HWND::default(), PCWSTR(text.as_ptr()), w!("Ayna Merkezi"), style) == IDYES }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1028,13 +1168,22 @@ fn ask_repair(owner: isize, peer: &Peer) -> bool {
 
 /// Bulur, el sıkışır ve oturum bitene dek görüntüyü alır. `Ok(true)`: Mac oturumu kapattı;
 /// `Ok(false)`: bağlantı koptu ya da vazgeçildi.
-fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Result<bool, String> {
+fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Result<bool, Fail> {
+    let mut open = None;
     let peer = match discover(code)? {
-        Found::Signed(peer) | Found::FirstTime(peer) => peer,
+        Found::Signed(peer) | Found::FirstTime(peer) => {
+            util::log(&format!("Mac bulundu: {} ({}:{})", peer.name, peer.ip, peer.port));
+            peer
+        }
+        Found::Direct(peer, stream) => {
+            util::log(&format!("Bulma yanıtı yok; son bilinen adres bağlantıyı kabul etti: {}:{}", peer.ip, peer.port));
+            open = Some(stream);
+            peer
+        }
         Found::UnsignedOnly(peer) => {
             // Soru açıkken vazgeçilmiş olabilir: eşleşme ancak deneme hâlâ geçerliyse silinir.
-            if !shared.alive(attempt) || !ask_repair(notify, &peer) || !shared.alive(attempt) {
-                return Err(i18n::t("Mac'in kimliği doğrulanamadı; eşleşme yenilenmedi.", "Could not verify the Mac's identity; pairing was not renewed.").into());
+            if !shared.alive(attempt) || !ask_repair(&peer) || !shared.alive(attempt) {
+                return Err(refused(i18n::t("Mac'in kimliği doğrulanamadı; eşleşme yenilenmedi.", "Could not verify the Mac's identity; pairing was not renewed.")));
             }
             Mac::forget(code);
             util::log(&format!("Mac kodu {code} için eşleşme kullanıcı onayıyla sıfırlandı."));
@@ -1051,21 +1200,25 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
             None => return Err(i18n::t("Mac bulunamadı. Mac'te Ayna Ajan açık mı, iki cihaz aynı ağda mı?", "Mac not found. Is Ayna Ajan running on the Mac, and are both devices on the same network?").into()),
         },
     };
-    util::log(&format!("Mac bulundu: {} ({}:{})", peer.name, peer.ip, peer.port));
     if !shared.publish(attempt, |i| i.state = State::Connecting(peer.name.clone())) {
-        return Err(String::new());
+        return Err("".into());
     }
     post(notify);
 
     let addr = SocketAddr::new(IpAddr::V4(peer.ip), peer.port);
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(4))
-        .map_err(|e| tf("Mac'teki Ayna Ajan'a bağlanılamadı ({}).", "Could not connect to Ayna Ajan on the Mac ({}).", &[&e]))?;
+    let stream = match open {
+        Some(s) => s,
+        None => TcpStream::connect_timeout(&addr, Duration::from_secs(4))
+            .map_err(|e| tf("Mac'teki Ayna Ajan'a bağlanılamadı ({}).", "Could not connect to Ayna Ajan on the Mac ({}).", &[&e]))?,
+    };
+    // Mac donup okumayı bırakırsa yazıcı (ve onu bekleyen dosya/pano gönderimi) sonsuza dek asılmasın.
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_nodelay(true);
     // Kısa okuma süresi: vazgeçme ve süre aşımı her saniye denetlenir.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let socket = stream.try_clone().map_err(|e| e.to_string())?;
     if !shared.publish(attempt, |i| i.socket = Some(socket)) {
-        return Err(String::new());
+        return Err("".into());
     }
     let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(stream);
@@ -1087,7 +1240,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     let (Some("AYNA2"), Some("HI"), Some(nonce), Some(mac_pub), None) =
         (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
     else {
-        return Err(tf("Mac'ten beklenmeyen yanıt: {}", "Unexpected reply from the Mac: {}", &[&clean_name(&first)]));
+        return Err(tf("Mac'ten beklenmeyen yanıt: {}", "Unexpected reply from the Mac: {}", &[&clean_name(&first)]).into());
     };
     if nonce.len() != 32 || !nonce.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(i18n::t("Mac'ten geçersiz el sıkışma.", "Invalid handshake from the Mac.").into());
@@ -1119,7 +1272,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
             ["AYNA2", "WAIT"] => {
                 let (n, s) = (peer.name.clone(), sas.clone());
                 if !shared.publish(attempt, |i| i.state = State::Waiting { name: n, sas: s }) {
-                    return Err(String::new());
+                    return Err("".into());
                 }
                 post(notify);
             }
@@ -1131,7 +1284,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                     (None, "NEW") => {
                         let token = derive("token", 32).ok_or(i18n::t("Anahtar türetilemedi.", "Could not derive the key."))?;
                         if !proof_matches(&token, &ok_msg, proof) {
-                            return Err(i18n::t("Mac'in onayı doğrulanamadı.", "Could not verify the Mac's approval.").into());
+                            return Err(refused(i18n::t("Mac'in onayı doğrulanamadı.", "Could not verify the Mac's approval.")));
                         }
                         // Sahte bir Mac de "OK" diyebilir: eşleşme, Windows kullanıcısı Mac'in
                         // ekranında aynı kodu gördüğünü onaylamadan kurulmaz.
@@ -1140,14 +1293,14 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                             util::log("Mac anahtarı kaydedilemedi; sonraki bağlantıda yeniden onay istenecek.");
                         }
                     }
-                    _ => return Err(i18n::t("Mac'in onayı doğrulanamadı.", "Could not verify the Mac's approval.").into()),
+                    _ => return Err(refused(i18n::t("Mac'in onayı doğrulanamadı.", "Could not verify the Mac's approval."))),
                 }
                 break;
             }
-            ["AYNA2", "DENY"] => return Err(i18n::t("Mac bu bilgisayarın bağlanmasını reddetti.", "The Mac refused this computer's connection.").into()),
-            ["AYNA2", "OFF"] => return Err(i18n::t("Mac'te Ayna Ajan bağlantılara kapalı.", "Ayna Ajan on the Mac is not accepting connections.").into()),
+            ["AYNA2", "DENY"] => return Err(refused(i18n::t("Mac bu bilgisayarın bağlanmasını reddetti.", "The Mac refused this computer's connection."))),
+            ["AYNA2", "OFF"] => return Err(refused(i18n::t("Mac'te Ayna Ajan bağlantılara kapalı.", "Ayna Ajan on the Mac is not accepting connections."))),
             ["AYNA2", "BUSY"] => return Err(i18n::t("Mac'e şu an başka bir bilgisayar bağlı.", "Another computer is connected to the Mac right now.").into()),
-            _ => return Err(tf("Mac'ten beklenmeyen yanıt: {}", "Unexpected reply from the Mac: {}", &[&clean_name(&line)])),
+            _ => return Err(tf("Mac'ten beklenmeyen yanıt: {}", "Unexpected reply from the Mac: {}", &[&clean_name(&line)]).into()),
         }
     }
 
@@ -1161,7 +1314,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
         i.dropped = false;
         i.state = State::Connected(pname);
     }) {
-        return Err(String::new());
+        return Err("".into());
     }
     util::log(&format!("Mac oturumu açıldı: {}", peer.name));
     *shared.cursor.lock().unwrap() = None;
@@ -1190,7 +1343,9 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
         let _ = tx.send(vec![MSG_SCREEN_PAUSE, index, u8::from(paused)]);
     }
     shared.screen_target.store(0, Ordering::SeqCst);
-    shared.agent_build.store(0, Ordering::SeqCst);
+    shared.screen_failed.lock().unwrap().clear();
+    shared.screen_sizes.lock().unwrap().clear();
+    apply_features(shared);
     if shared.phone.load(Ordering::SeqCst) {
         shared.phone_quiet.store(true, Ordering::SeqCst);
         *shared.phone_asked.lock().unwrap() = Some(Instant::now());
@@ -1207,7 +1362,10 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     *shared.queued.lock().unwrap() = queued.clone();
     shared.batches.lock().unwrap().clear();
     std::thread::spawn(move || {
-        write_loop(writer, tx_aead, out, epoch, &queued);
+        if let Some(w) = write_loop(writer, tx_aead, out, epoch, &queued) {
+            // Yazılamadı: okuyan taraf da hemen bitsin.
+            let _ = w.shutdown(Shutdown::Both);
+        }
         queued.store(0, Ordering::SeqCst);
     });
 
@@ -1228,10 +1386,11 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
             return Ok(false);
         }
         let plain = rx_aead.open(&frame).ok_or(i18n::t("Mac'ten gelen veri doğrulanamadı.", "Could not verify data from the Mac."))?;
-        stats.report(&peer.name);
+        stats.report(&peer.name, &shared.extra);
         match plain[0] {
             MSG_VIDEO if plain.len() > 2 => {
                 stats.frame(plain.len(), plain[1] & 1 == 1);
+                shared.extra.video(plain[1] & 1 == 1, &plain[2..]);
                 if let Some(p) = shared.player.lock().unwrap().as_ref() {
                     p.push(&plain[2..]);
                 }
@@ -1256,7 +1415,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                 }
             }
             MSG_LOG => {
-                let text: String = String::from_utf8_lossy(&plain[1..]).chars().take(300).collect();
+                let text = macextra::clean_text(&String::from_utf8_lossy(&plain[1..]), 300).replace('\n', " ");
                 util::log(&format!("Mac: {text}"));
             }
             MSG_AGENT if plain.len() >= 5 => {
@@ -1301,12 +1460,15 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                         util::log(&format!("Mac ekranı: {}×{}", size.0, size.1));
                     }
                     shared.publish(attempt, |i| i.screen = Some(size));
+                    shared.extra.video_size(size, notify);
                     post(notify);
                 }
             }
             MSG_PONG if plain.len() >= 9 => {
                 let sent = u64::from_be_bytes(plain[1..9].try_into().unwrap_or([0; 8]));
-                stats.rtt(epoch.elapsed().as_millis() as u64 - sent.min(epoch.elapsed().as_millis() as u64));
+                let ms = (epoch.elapsed().as_millis() as u64).saturating_sub(sent);
+                stats.rtt(ms);
+                shared.extra.rtt.store(ms.min(9999) as u32, Ordering::Relaxed);
             }
             MSG_BYE => return Ok(true),
             MSG_POINTER_LOCK if plain.len() >= 2 => {
@@ -1365,8 +1527,40 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                 }
             }
             MSG_DRAG_LIST..=MSG_PUT_DONE => receive_file_message(shared, &plain, notify),
-            _ => {}
+            _ => {
+                shared.extra.receive(&plain, notify);
+            }
         }
+    }
+}
+
+/// Özellik ayarlarını Mac'e bildirir; ses ve mikrofonu açar ya da kapatır.
+fn apply_features(shared: &Arc<Shared>) {
+    let connected = shared.inner.lock().unwrap().tx.is_some();
+    let mic = shared.clone();
+    shared.extra.apply(connected, move |pcm| {
+        if let Some(tx) = &mic.inner.lock().unwrap().tx {
+            let mut m = Vec::with_capacity(1 + pcm.len());
+            m.push(macextra::MSG_MIC);
+            m.extend_from_slice(&pcm);
+            let _ = tx.send(m);
+        }
+    });
+    if let Some(tx) = &shared.inner.lock().unwrap().tx {
+        let _ = tx.send(vec![macextra::MSG_FEATURES, features::bits(shared.in_use.load(Ordering::SeqCst))]);
+    }
+}
+
+/// Açık oturum bitti: ses, kayıt ve yarım kalan dosyalar toplanır.
+fn session_ended(shared: &Arc<Shared>, notify: isize) {
+    shared.extra.session_ended(notify);
+    shared.batches.lock().unwrap().clear();
+    shared.drag_asked.store(false, Ordering::SeqCst);
+    let mut incoming = shared.incoming.lock().unwrap();
+    // Hepsi inmişse pencere birazdan alır.
+    if let Some(d) = incoming.take_if(|d| d.done < d.names.len()) {
+        drop(d.files);
+        let _ = std::fs::remove_dir_all(&d.dir);
     }
 }
 
@@ -1378,28 +1572,28 @@ fn wait_for_decision(
     name: &str,
     sas: &str,
     alive: &dyn Fn() -> bool,
-) -> Result<(), String> {
+) -> Result<(), Fail> {
     let (n, s) = (name.to_string(), sas.to_string());
     if !shared.publish(attempt, |i| {
         if i.decision.is_none() {
             i.state = State::Confirm { name: n, sas: s };
         }
     }) {
-        return Err(String::new());
+        return Err("".into());
     }
     post(notify);
     let started = Instant::now();
     loop {
         if !alive() {
-            return Err(String::new());
+            return Err("".into());
         }
         match shared.inner.lock().unwrap().decision {
             Some(true) => return Ok(()),
-            Some(false) => return Err(i18n::t("Doğrulama kodu onaylanmadı; eşleşme kurulmadı.", "The verification code was not confirmed; pairing was not set up.").into()),
+            Some(false) => return Err(refused(i18n::t("Doğrulama kodu onaylanmadı; eşleşme kurulmadı.", "The verification code was not confirmed; pairing was not set up."))),
             None => {}
         }
         if started.elapsed() > APPROVAL_TIMEOUT {
-            return Err(i18n::t("Doğrulama kodu onaylanmadı (süre doldu).", "The verification code was not confirmed (timed out).").into());
+            return Err(refused(i18n::t("Doğrulama kodu onaylanmadı (süre doldu).", "The verification code was not confirmed (timed out).")));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1432,8 +1626,16 @@ enum Sent {
     Done,
     /// Açılamadı (kilitli, silinmiş): Mac'e hiç gitmedi.
     Skipped,
+    /// Yarıda okunamadı (ağ sürücüsü koptu); bitiş iletisi gönderilmedi.
+    Broken,
     /// Bağlantı kapandı.
     Closed,
+}
+
+fn put_end(id: u32) -> Vec<u8> {
+    let mut e = vec![MSG_PUT_END];
+    e.extend_from_slice(&id.to_be_bytes());
+    e
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1458,7 +1660,7 @@ fn send_file(tx: &Sender<Vec<u8>>, queued: &AtomicUsize, batch: u32, id: u32, pa
         let n = match f.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
-            Err(_) => break,
+            Err(_) => return Sent::Broken,
         };
         // Geri basınç: yazıcı yetişene dek beklenir (bellek şişmez, görüntü ve fare de akar).
         while queued.load(Ordering::SeqCst) > QUEUE_LIMIT {
@@ -1473,18 +1675,21 @@ fn send_file(tx: &Sender<Vec<u8>>, queued: &AtomicUsize, batch: u32, id: u32, pa
             return Sent::Closed;
         }
     }
-    let mut e = vec![MSG_PUT_END];
-    e.extend_from_slice(&id.to_be_bytes());
-    if tx.send(e).is_ok() { Sent::Done } else { Sent::Closed }
+    if tx.send(put_end(id)).is_ok() { Sent::Done } else { Sent::Closed }
 }
 
 /// Toplu işte beklenen dosyaların hepsi Mac'e ulaştıysa bildirim yazılır.
-fn finish_batch(shared: &Shared, batches: &mut HashMap<u32, (usize, usize)>, batch: u32, dest: Option<&str>, notify: isize) {
-    let Some(&(expected, done)) = batches.get(&batch) else { return };
-    if done < expected && expected > 0 {
+fn finish_batch(shared: &Shared, batches: &mut HashMap<u32, Batch>, batch: u32, dest: Option<&str>, notify: isize) {
+    if batches.get(&batch).is_none_or(|b| b.done < b.expected && b.expected > 0) {
         return;
     }
-    batches.remove(&batch);
+    let Some(Batch { done, broken, .. }) = batches.remove(&batch) else { return };
+    if broken > 0 {
+        *shared.note.lock().unwrap() =
+            Some(tf("Mac'e kopyalanan: {}, okunamayan: {} dosya", "Copied to Mac: {}, unreadable: {} files", &[&done.saturating_sub(broken), &broken]));
+        post_files(notify, FILES_NOTE);
+        return;
+    }
     if done == 0 {
         return;
     }
@@ -1496,23 +1701,47 @@ fn finish_batch(shared: &Shared, batches: &mut HashMap<u32, (usize, usize)>, bat
     post_files(notify, FILES_NOTE);
 }
 
-/// Mac'ten gelen göreli adı güvenli bir Windows yoluna çevirir (`..`, mutlak yol, sürücü yok).
+/// Mac'ten gelen göreli adı güvenli bir Windows yoluna çevirir (`..`, mutlak yol, sürücü yok). Mac'te
+/// geçerli olup Windows'ta olmayan karakterler `_` olur.
 fn safe_relative(name: &str) -> Option<PathBuf> {
     let mut p = PathBuf::new();
     for part in name.split('/') {
-        if part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':', '<', '>', '"', '|', '?', '*']) || part.chars().any(|c| c.is_control()) {
+        if part.is_empty() || part == "." || part == ".." {
             return None;
         }
+        let mut part: String =
+            part.chars().map(|c| if c.is_control() || matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*') { '_' } else { c }).collect();
         // CON, NUL, COM1… ve sonda nokta/boşluk Windows'ta başka bir şeye (aygıta, kırpılmış ada) gider.
+        if part.ends_with(['.', ' ']) {
+            part.push('_');
+        }
         let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
-        if reserved || part.ends_with(['.', ' ']) {
-            return None;
+        let port = stem.strip_prefix("COM").or(stem.strip_prefix("LPT"));
+        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || port.is_some_and(|n| matches!(n, "¹" | "²" | "³") || (n.len() == 1 && n.as_bytes()[0].is_ascii_digit()))
+        {
+            part.insert(0, '_');
         }
         p.push(part);
     }
     (!p.as_os_str().is_empty()).then_some(p)
+}
+
+/// Windows büyük/küçük harf ayırmaz: aynı yere düşen ikinci ad "ad (2)" olur.
+fn distinct(path: PathBuf, seen: &mut std::collections::HashSet<String>) -> PathBuf {
+    let mut p = path.clone();
+    let mut n = 2;
+    while !seen.insert(p.to_string_lossy().to_lowercase()) {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        p = path.with_file_name(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    p
+}
+
+fn drag_root() -> PathBuf {
+    std::env::temp_dir().join("AynaMerkezi-Mac")
 }
 
 /// Önceki sürüklemelerin bir saatten eski geçici klasörleri (bu sürüklemeninki hariç).
@@ -1564,18 +1793,20 @@ fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
             let count = m.get(1..3).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as usize);
             let mut names = Vec::new();
             let mut left = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             let mut at = 3;
             for _ in 0..count.min(MAX_ITEMS) {
                 let (Some(size), Some(len)) = (be64(m, at), m.get(at + 8..at + 10)) else { break };
                 let len = u16::from_be_bytes([len[0], len[1]]) as usize;
                 let Some(name) = m.get(at + 10..at + 10 + len) else { break };
-                // Uygunsuz bir ad (mutlak yol, "..", sürücü, ağ yolu) varsa liste bütünüyle reddedilir.
+                // Uygunsuz bir ad (mutlak yol, "..") varsa liste bütünüyle reddedilir.
                 let Some(rel) = std::str::from_utf8(name).ok().and_then(safe_relative) else {
                     util::log("Mac'ten gelen sürükleme listesinde uygunsuz ad: reddedildi.");
-                    post_files(notify, FILES_NONE);
+                    *shared.note.lock().unwrap() = Some(i18n::t("Mac'ten dosyalar alınamadı.", "Could not receive files from the Mac.").into());
+                    post_files(notify, FILES_NOTE);
                     return;
                 };
-                names.push(rel);
+                names.push(distinct(rel, &mut seen));
                 left.push(size);
                 at += 10 + len;
             }
@@ -1585,7 +1816,7 @@ fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
             }
             // Her sürükleme kendi geçici klasörüne. Kabuk bırakmadan sonra da arka planda
             // kopyalayabildiği için önceki klasörler hemen silinmez; bir saatten eskiler temizlenir.
-            let root = std::env::temp_dir().join("AynaMerkezi-Mac");
+            let root = drag_root();
             let n = NEXT_DRAG_DIR.fetch_add(1, Ordering::SeqCst);
             let dir = root.join(format!("{}-{n}", std::process::id()));
             let _ = std::fs::create_dir_all(&dir);
@@ -1593,7 +1824,7 @@ fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
             std::thread::spawn(move || clean_old_drags(&root, &keep));
             let files = names.iter().map(|_| None).collect();
             let finished = vec![false; names.len()];
-            *shared.incoming.lock().unwrap() = Some(DragIn { dir, names, left, files, finished, done: 0 });
+            *shared.incoming.lock().unwrap() = Some(DragIn { dir, names, left, files, finished, done: 0, failed: 0 });
             post_files(notify, FILES_LISTED);
         }
         MSG_GET_BEGIN | MSG_GET_DATA | MSG_GET_END | MSG_GET_ERROR => {
@@ -1617,19 +1848,32 @@ fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
                     let data = &m[5..];
                     let n = (data.len() as u64).min(d.left[index]) as usize;
                     d.left[index] -= n as u64;
-                    if let Some(f) = d.files[index].as_mut() {
-                        let _ = f.write_all(&data[..n]);
+                    // Disk doldu: dosya bırakılır, sonda alınamadı sayılır.
+                    if d.files[index].as_mut().is_some_and(|f| f.write_all(&data[..n]).is_err()) {
+                        d.files[index] = None;
+                        d.left[index] = u64::MAX;
                     }
                 }
                 _ => {
-                    d.files[index] = None;
+                    let opened = d.files[index].take().is_some();
                     if std::mem::replace(&mut d.finished[index], true) {
                         return;
                     }
                     d.done += 1;
+                    // Mac hata bildirdi ya da dosya eksik: yarım kopya bırakılmaz.
+                    if m[0] == MSG_GET_ERROR || !opened || d.left[index] > 0 {
+                        d.failed += 1;
+                        let _ = std::fs::remove_file(d.dir.join(&d.names[index]));
+                    }
                     if d.done == d.names.len() {
+                        let failed = d.failed;
+                        let all = failed == d.names.len();
                         drop(guard);
                         post_files(notify, FILES_READY);
+                        if failed > 0 && !all {
+                            *shared.note.lock().unwrap() = Some(tf("Mac'ten alınamayan dosya: {}", "Files that could not be received from the Mac: {}", &[&failed]));
+                            post_files(notify, FILES_NOTE);
+                        }
                     }
                 }
             }
@@ -1640,7 +1884,7 @@ fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
             let dest = String::from_utf8_lossy(m.get(7..).unwrap_or_default()).to_string();
             let mut batches = shared.batches.lock().unwrap();
             if let Some(entry) = batches.get_mut(&batch) {
-                entry.1 = count;
+                entry.done = count;
                 finish_batch(shared, &mut batches, batch, Some(&dest), notify);
             }
         }
@@ -1657,15 +1901,19 @@ struct Stats {
     rtts: Vec<u64>,
     /// Ek ekran başına gelen kare.
     screens: std::collections::BTreeMap<u8, u32>,
+    /// Göstergedeki anlık kare hızı: son saniyenin başı ve o ana dek gelen kare.
+    second: (Instant, u32),
 }
 
 impl Stats {
     fn new() -> Stats {
-        Stats { since: Instant::now(), frames: 0, keys: 0, bytes: 0, rtts: Vec::new(), screens: Default::default() }
+        let now = Instant::now();
+        Stats { since: now, frames: 0, keys: 0, bytes: 0, rtts: Vec::new(), screens: Default::default(), second: (now, 0) }
     }
 
     fn frame(&mut self, len: usize, key: bool) {
         self.frames += 1;
+        self.second.1 += 1;
         self.keys += u32::from(key);
         self.bytes += len;
     }
@@ -1678,7 +1926,12 @@ impl Stats {
         self.rtts.push(ms);
     }
 
-    fn report(&mut self, name: &str) {
+    fn report(&mut self, name: &str, extra: &Extra) {
+        let second = self.second.0.elapsed().as_secs_f32();
+        if second >= 1.0 {
+            extra.fps.store((self.second.1 as f32 / second).round() as u32, Ordering::Relaxed);
+            self.second = (Instant::now(), 0);
+        }
         let secs = self.since.elapsed().as_secs_f32();
         if secs < 10.0 {
             return;
@@ -1695,12 +1948,12 @@ impl Stats {
             let parts: Vec<String> = self.screens.iter().map(|(i, n)| format!("{i}: {:.0}", *n as f32 / secs)).collect();
             util::log(&format!("Mac ek ekranlar (kare/sn): {}", parts.join(", ")));
         }
-        *self = Stats::new();
+        *self = Stats { second: self.second, ..Stats::new() };
     }
 }
 
-/// Giden mesajları şifreleyip yazar; arada bir canlılık yoklaması gönderir.
-fn write_loop(mut writer: TcpStream, mut aead: Aead, out: Receiver<Vec<u8>>, started: Instant, queued: &AtomicUsize) {
+/// Giden mesajları şifreleyip yazar; arada bir canlılık yoklaması gönderir. Yazılamadıysa soketi döndürür.
+fn write_loop(mut writer: TcpStream, mut aead: Aead, out: Receiver<Vec<u8>>, started: Instant, queued: &AtomicUsize) -> Option<TcpStream> {
     let mut last_ping = Instant::now();
     let mut last_move = Instant::now();
     loop {
@@ -1708,7 +1961,7 @@ fn write_loop(mut writer: TcpStream, mut aead: Aead, out: Receiver<Vec<u8>>, sta
         match out.recv_timeout(PING_EVERY) {
             Ok(m) => batch.push(m),
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => return None,
         }
         // Fare hareketi çok sık geliyorsa (1000 Hz fareler) kısa beklenir; arada gelenler birleşir.
         if matches!(batch.first().and_then(|m| m.first()), Some(&MSG_MOUSE_MOVE) | Some(&MSG_REL_MOVE)) {
@@ -1744,12 +1997,12 @@ fn write_loop(mut writer: TcpStream, mut aead: Aead, out: Receiver<Vec<u8>>, sta
         }
         let mut bytes = Vec::new();
         for m in &batch {
-            let Some(sealed) = aead.seal(m) else { return };
+            let Some(sealed) = aead.seal(m) else { return Some(writer) };
             bytes.extend_from_slice(&(sealed.len() as u32).to_be_bytes());
             bytes.extend_from_slice(&sealed);
         }
         if writer.write_all(&bytes).is_err() {
-            return;
+            return Some(writer);
         }
         if batch.iter().any(|m| matches!(m.first(), Some(&MSG_MOUSE_MOVE) | Some(&MSG_REL_MOVE))) {
             last_move = Instant::now();
@@ -1759,7 +2012,7 @@ fn write_loop(mut writer: TcpStream, mut aead: Aead, out: Receiver<Vec<u8>>, sta
             queued.fetch_sub(sent.min(queued.load(Ordering::SeqCst)), Ordering::SeqCst);
         }
         if batch.iter().any(|m| m.first() == Some(&MSG_LEAVE)) {
-            return;
+            return None;
         }
     }
 }
@@ -1796,14 +2049,14 @@ fn read_line_limited(
     pending: &mut String,
     started: Instant,
     alive: &dyn Fn() -> bool,
-) -> Result<String, String> {
+) -> Result<String, Fail> {
     use std::io::ErrorKind::{TimedOut, WouldBlock};
     loop {
         if !alive() {
-            return Err(String::new());
+            return Err("".into());
         }
         if started.elapsed() > APPROVAL_TIMEOUT {
-            return Err(i18n::t("Mac'te onay verilmedi (süre doldu).", "Approval was not given on the Mac (timed out).").into());
+            return Err(refused(i18n::t("Mac'te onay verilmedi (süre doldu).", "Approval was not given on the Mac (timed out).")));
         }
         let room = 512u64.saturating_sub(pending.len() as u64);
         if room == 0 {
@@ -1842,6 +2095,11 @@ fn last_address(code: &str) -> Option<Peer> {
         return None;
     }
     Some(Peer { ip, port: port.parse().ok()?, name: clean_name(name) })
+}
+
+/// Mac'in son bilinen adresi (uyandırma paketi için).
+pub fn last_ip(code: &str) -> Option<Ipv4Addr> {
+    last_address(code).map(|p| p.ip)
 }
 
 /// Bu Mac'le eşleşmenin anahtarı (yoksa daha önce eşleşilmemiştir).
@@ -2027,6 +2285,22 @@ mod tests {
         assert_eq!(here.peer.name, "Ev Mac mini");
         assert!(parse_here("AYNA1 HERE 999 21130 - x", "123456789", ip).is_none());
         assert_eq!(clean_name("a\u{202E}b\u{200B}c"), "abc");
+    }
+
+    #[test]
+    fn mac_file_names_become_valid_windows_names() {
+        let ok = |s: &str| safe_relative(s).map(|p| p.to_string_lossy().replace('\\', "/"));
+        assert_eq!(ok("Klasör/not 1:2?.txt").as_deref(), Some("Klasör/not 1_2_.txt"));
+        assert_eq!(ok("C:/x").as_deref(), Some("C_/x"));
+        assert_eq!(ok("a\\..\\b").as_deref(), Some("a_.._b"));
+        assert_eq!(ok("con.txt").as_deref(), Some("_con.txt"));
+        assert_eq!(ok("son. ").as_deref(), Some("son. _"));
+        for bad in ["", "/etc/passwd", "../x", "a/../b", "a//b", "a/."] {
+            assert_eq!(ok(bad), None, "{bad}");
+        }
+        let mut seen = std::collections::HashSet::new();
+        assert_eq!(distinct("A.txt".into(), &mut seen), PathBuf::from("A.txt"));
+        assert_eq!(distinct("a.txt".into(), &mut seen), PathBuf::from("a (2).txt"));
     }
 
     #[test]

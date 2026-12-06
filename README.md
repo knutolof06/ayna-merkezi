@@ -75,7 +75,7 @@ devices prove their identity with a pairing key and connect automatically.
   follow the pointer on both sides.
 - **Shared clipboard:** text and images copied on either side are available on the other while connected.
   Copied files are not shared (use drag and drop), nor is content password managers mark as hidden. Turn it
-  off in Settings › *Share clipboard with Mac*.
+  off in Settings › *Features*.
 - **One pointer:** the Mac cursor isn't drawn into the video; the Windows cursor stays lag-free but takes the
   Mac cursor's shape.
 - **Games (pointer lock):** when a game hides and captures the mouse, the Windows cursor is confined to the Mac
@@ -83,7 +83,7 @@ devices prove their identity with a pairing key and connect automatically.
   **hold Ctrl for 10 seconds** (a countdown appears; nothing is sent to the game besides Ctrl). Click the window
   to capture again; Alt+Tab also releases it.
 - **Mac icon right-click:** Mac screen size, *Show iPhone via Mac*, *Disconnect*, *Settings*, *Quit*.
-- **Several monitors:** Settings › Mac › *Screens*: *Single window* (default), *Same screen* (the Mac icon on each
+- **Several monitors:** Settings › *Features* › *Screens*: *Single window* (default), *Same screen* (the Mac icon on each
   extra monitor opens a window with the same Mac screen) or *Separate screens* (each extra monitor becomes its own
   Mac display, arranged like the Windows monitors; the Mac desktop spans them). Windows open only from that
   monitor's Mac icon; its right-click menu can remove the monitor from the Mac or add it back. Separate screens
@@ -96,6 +96,32 @@ devices prove their identity with a pairing key and connect automatically.
   ends it. The Mac never shows it on its own screen: Ayna Ajan opens it on a hidden virtual
   display. Requires macOS 15 on Apple silicon, iOS 18, the same Apple Account, and iPhone Mirroring set to
   authenticate automatically.
+
+### Features window
+
+Settings › *Features* switches each of these on or off and shows the Mac's CPU, memory, disk and temperature.
+
+- **Sound:** the Mac's audio plays on this PC; its own speaker can be muted meanwhile.
+- **Microphone** (off by default): sends this PC's microphone to the Mac. Needs the free
+  [BlackHole](https://github.com/ExistentialAudio/BlackHole) driver, selected as the microphone in the Mac app.
+- **Full screen and mini window:** full screen shows frame rate and latency in the corner; the mini window stays on
+  top at the bottom right.
+- **App launcher:** type to open a Mac app, a command or a web address on the Mac.
+- **Screenshot and recording:** saved to Pictures / Videos › *Ayna Merkezi* (PNG and MP4). The pointer is not
+  included; recordings have sound only while *Mac sound on this PC* is on.
+- **Power:** sleep, wake, lock, restart, shut down. Waking is reliable over Ethernet and varies on Wi-Fi. An Apple
+  silicon Mac that is shut down cannot be turned on over the network; use *Sleep*.
+- **Lock together / sleep together** (off by default): the Mac follows this PC.
+- **Mac notifications** (experimental, off by default).
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+Alt+M | Show / hide the Mac window |
+| Ctrl+Alt+F | Full screen |
+| Ctrl+Alt+K | Mini window |
+| Ctrl+Alt+P | Screenshot |
+| Ctrl+Alt+R | Start / stop recording |
+| Ctrl+Alt+L | App launcher |
 
 **Security:** each session uses ephemeral ECDH P-256, HKDF-SHA256 and AES-256-GCM per direction; pairing needs
 confirmation on both screens. Protocol details are at the top of `src/mac.rs` and
@@ -115,7 +141,7 @@ macOS language.
 
 ## Known limitations
 
-- AirPlay compresses with H.264; not lossless. Audio is not forwarded from the Mac.
+- AirPlay compresses with H.264; not lossless.
 - The Bluetooth adapter must support the *peripheral* role.
 - Logs: `%TEMP%\iPhoneAyna.log`, `%TEMP%\iPhoneAyna-uxplay.log`.
 

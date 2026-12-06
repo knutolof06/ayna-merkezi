@@ -11,11 +11,13 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
+    UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTDEVICE_FLAGS,
@@ -23,20 +25,27 @@ use windows::Win32::UI::Input::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::actions;
 use crate::clipboard;
 use crate::countdown;
 use crate::dragout;
+use crate::features::Feature;
 use crate::i18n::{t, tf};
 use crate::ghost;
 use crate::gst::{self, Player};
 use crate::toast;
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, slider, text, to_rect, Fonts};
+use crate::launcher;
 use crate::mac::{self, Mac, State};
+use crate::macextra::{self, Power};
 use crate::mirror::{self, WM_APP_PLACE, WM_APP_SHOW, WM_APP_TOGGLE};
 use crate::macscreens;
+use crate::overlay;
 use crate::phoneview;
 use crate::taskbar::{self, draw_mac, Canvas, Device, WM_APP_DISCONNECT};
+use crate::tray;
 use crate::util::{self, height, width};
+use crate::wol;
 
 pub const CLASS: PCWSTR = w!("iPhoneAyna.Mac");
 pub const VIDEO_CLASS: PCWSTR = w!("iPhoneAyna.MacGoruntu");
@@ -68,6 +77,23 @@ const SIZE_MAX: u32 = 100;
 const DEFAULT_ASPECT: f32 = 16.0 / 10.0;
 /// Çalışma alanı kenar boşluğu (96 DPI'da piksel).
 const MARGIN: f32 = 10.0;
+
+/// Pencerenin görünüşü.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// Görev çubuğu ikonunun üstünde.
+    Normal,
+    /// Monitörün tamamı.
+    Full,
+    /// Sağ altta küçük, hep üstte.
+    Mini,
+}
+
+/// Mini pencerenin eni (96 DPI'da piksel).
+const MINI_W: f32 = 440.0;
+
+/// Uykudan uyandırma: bu süre boyunca her bağlanma denemesinde uyandırma paketi de gider.
+const WAKE_FOR: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ctl {
@@ -131,6 +157,16 @@ struct View {
     clip_retries: u8,
     /// Mac'e en son bildirilen ana görüntü duraklatma durumu (bağlantı başına).
     stream_paused: Option<bool>,
+    look: Look,
+    /// Tam ekranın açıldığı monitör.
+    full_on: RECT,
+    /// Bu ana dek uyuyan Mac uyandırılmaya çalışılır.
+    wake_until: Option<Instant>,
+    /// Bu bilgisayar uyurken Mac'i de biz uyuttuk: uyanınca o da uyandırılır.
+    slept_together: bool,
+    /// Görüntü hattının hata denetimi (art arda kurulup durmasın).
+    players_checked: Instant,
+    playing_since: Option<Instant>,
 }
 
 thread_local! {
@@ -212,7 +248,8 @@ pub fn mac_cursor() -> HCURSOR {
 /// Ana görüntü yalnız onu gösteren bir pencere açıkken akar: Mac penceresi ya da (aynı ekran kipinde)
 /// bir ek pencere.
 pub fn update_pause() {
-    let needed = unsafe { IsWindowVisible(main_hwnd()).as_bool() } || macscreens::mirror_visible();
+    // Kayıt sürerken pencere gizli olsa da görüntü akar.
+    let needed = unsafe { IsWindowVisible(main_hwnd()).as_bool() } || macscreens::mirror_visible() || recording();
     with(|v| {
         if v.mac.connected() && v.stream_paused != Some(!needed) {
             v.stream_paused = Some(!needed);
@@ -221,10 +258,259 @@ pub fn update_pause() {
     });
 }
 
-/// Ayarlardaki pano paylaşımı anahtarı.
-pub fn set_clipboard_enabled(on: bool) {
-    clipboard::set_enabled(on);
-    with(|v| v.mac.set_clipboard_enabled(on));
+/// Özellikler penceresindeki anahtar: kaydedilir ve hemen uygulanır.
+pub fn set_feature(f: Feature, on: bool) {
+    f.set(on);
+    match f {
+        Feature::Clipboard => {
+            with(|v| v.mac.set_clipboard_enabled(on));
+        }
+        Feature::Hotkeys => apply_hotkeys(),
+        Feature::Audio | Feature::MuteMac | Feature::Mic | Feature::Notify | Feature::Awake => {
+            with(|v| v.mac.apply_features());
+        }
+        _ => {}
+    }
+}
+
+/// Ctrl+Alt kısayolları (her uygulamada çalışır).
+fn apply_hotkeys() {
+    let hwnd = main_hwnd();
+    let on = Feature::Hotkeys.on();
+    for (i, (action, key)) in actions::HOTKEYS.iter().enumerate() {
+        unsafe {
+            let _ = UnregisterHotKey(hwnd, i as i32 + 1);
+            if on && RegisterHotKey(hwnd, i as i32 + 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, *key).is_err() {
+                util::log(&format!("Kısayol başka bir uygulamada: {}", action.shortcut()));
+            }
+        }
+    }
+}
+
+/// Mac penceresinin yanında (gizliyse ikonun üstünde) kısa bildirim.
+pub fn say(note: &str) {
+    toast::show(main_hwnd(), note);
+}
+
+pub fn recording() -> bool {
+    with(|v| v.mac.extra().recording().is_some()).unwrap_or(false)
+}
+
+/// Mac'in bir penceresi açık ya da kayıt/aktarım sürüyor.
+fn in_use() -> bool {
+    let visible = |class: PCWSTR| unsafe { FindWindowW(class, PCWSTR::null()).is_ok_and(|h| IsWindowVisible(h).as_bool()) };
+    let main = unsafe { IsWindowVisible(main_hwnd()).as_bool() };
+    main
+        || with(|v| v.mac.extra().recording().is_some() || v.mac.transferring()).unwrap_or(false)
+        || macscreens::any_visible()
+        || visible(phoneview::CLASS)
+}
+
+/// Uygulama kapanıyor: süren kayıt dosyası tamamlanır.
+pub fn shutdown() {
+    if let Some(extra) = with(|v| v.mac.extra().clone()) {
+        extra.shutdown();
+    }
+}
+
+/// Pencere gizliyken de sürüp uygulamanın kendini güncellemesini bekleten işler.
+pub fn busy() -> bool {
+    let visible = |class: PCWSTR| unsafe { FindWindowW(class, PCWSTR::null()).is_ok_and(|h| IsWindowVisible(h).as_bool()) };
+    with(|v| v.mac.connected() && (v.still_playing() || v.mac.extra().recording().is_some() || v.mac.transferring())).unwrap_or(false)
+        || macscreens::any_visible()
+        || visible(phoneview::CLASS)
+}
+
+/// Yeniden başlayan Mac'te oturum kendiliğinden açılıyor mu.
+pub fn auto_login() -> bool {
+    with(|v| v.mac.extra().status()).flatten().is_some_and(|s| s.auto_login)
+}
+
+pub fn screenshot() {
+    with(|v| v.mac.screenshot());
+}
+
+pub fn toggle_recording() {
+    let stopping = recording();
+    let started = with(|v| v.mac.toggle_recording()).unwrap_or(false);
+    update_pause();
+    if !started && !stopping {
+        say(t("Mac'in görüntüsü henüz hazır değil.", "The Mac's picture is not ready yet."));
+    }
+    if started {
+        say(t("Kayıt başladı. Bitirmek için Ctrl+Alt+R.", "Recording. Press Ctrl+Alt+R to stop."));
+    }
+}
+
+/// Güç komutu. Uyuyan ya da kapanan Mac'e kendiliğinden yeniden bağlanılmaz (bağlanma onu uyandırırdı).
+pub fn power(what: Power) {
+    let sent = with(|v| {
+        let on = v.mac.connected();
+        v.mac.power(what);
+        on
+    })
+    .unwrap_or(false);
+    if !sent {
+        say(t("Mac bağlı değil; komut gönderilemedi.", "The Mac is not connected; the command was not sent."));
+    }
+    if sent && matches!(what, Power::Sleep | Power::ShutDown) {
+        disconnect();
+        let sleeping = what == Power::Sleep;
+        with(|v| v.mac.fail(if sleeping { t("Mac uyutuldu.", "The Mac was put to sleep.") } else { t("Mac kapatılıyor.", "The Mac is shutting down.") }));
+        refresh(main_hwnd());
+    }
+}
+
+/// Uyuyan Mac'i uyandırır ve bağlanır.
+pub fn wake() {
+    if connected() {
+        say(t("Mac zaten bağlı.", "The Mac is already connected."));
+    } else if wol::known().is_empty() || !saved_code().is_some_and(|c| Mac::paired(&c)) {
+        say(t("Uyandırmak için Mac'e önce bir kez bağlanılmış olmalı.", "Connect to the Mac once before it can be woken."));
+    } else {
+        with(|v| v.start_connecting(true));
+        say(t("Mac uyandırılıyor…", "Waking the Mac…"));
+    }
+}
+
+/// Mac penceresini açar ya da gizler (kısayol).
+pub fn toggle() {
+    if !enabled() {
+        open();
+        return;
+    }
+    unsafe {
+        let hwnd = main_hwnd();
+        if IsWindowVisible(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+            hide(hwnd);
+        } else {
+            show(hwnd);
+        }
+    }
+}
+
+/// Mac görünmüyorsa penceresini açar, görünüyorsa öne getirir.
+pub fn bring() {
+    if !enabled() {
+        open();
+        return;
+    }
+    unsafe { show(main_hwnd()) }
+}
+
+fn look() -> Look {
+    with(|v| v.look).unwrap_or(Look::Normal)
+}
+
+/// Tam ekran ya da mini görünüm; zaten öyleyse olağan görünüme döner.
+pub fn toggle_look(want: Look) {
+    if !enabled() {
+        set_enabled(true);
+    }
+    unsafe {
+        let hwnd = main_hwnd();
+        let visible = IsWindowVisible(hwnd).as_bool();
+        let next = if visible && look() == want { Look::Normal } else { want };
+        if next == Look::Full {
+            // Pencere neredeyse o monitörde; gizliyse imlecin olduğu monitörde.
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let mon = if visible { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) } else { MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY) };
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(mon, &mut info);
+            with(|v| v.full_on = info.rcMonitor);
+        }
+        set_look(hwnd, next);
+        if next == Look::Mini {
+            prepare();
+            place(hwnd);
+            // Çalışılan pencerenin odağı alınmaz.
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            update_mode(hwnd);
+            taskbar::refresh();
+        } else {
+            show(hwnd);
+        }
+        if next == Look::Full {
+            say(t("Tam ekrandan çıkmak için Ctrl+Alt+F.", "Press Ctrl+Alt+F to leave full screen."));
+        }
+    }
+}
+
+unsafe fn set_look(hwnd: HWND, next: Look) {
+    if with(|v| std::mem::replace(&mut v.look, next)) == Some(next) {
+        return;
+    }
+    let corner = if next == Look::Full { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
+    let level = if next == Look::Mini { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let _ = SetWindowPos(hwnd, level, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+/// Köşedeki gösterge: tam ekranda kare hızı ve gecikme, kayıtta süre.
+fn update_overlay(hwnd: HWND) {
+    let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+    let (text, recording) = with(|v| {
+        let extra = v.mac.extra();
+        let rec = extra.recording();
+        let mut parts: Vec<String> = Vec::new();
+        // Başka bir pencere öndeyken onun üstünde asılı kalmasın (mini pencere hep üsttedir).
+        let front = v.look == Look::Mini || unsafe { GetForegroundWindow() } == hwnd;
+        if !visible || !front || !v.mac.connected() {
+            return (String::new(), false);
+        }
+        if let Some(d) = rec {
+            parts.push(format!("{:02}:{:02}", d.as_secs() / 60, d.as_secs() % 60));
+        }
+        if v.look == Look::Full && Feature::Overlay.on() {
+            use std::sync::atomic::Ordering::Relaxed;
+            parts.push(format!("{} FPS", extra.fps.load(Relaxed)));
+            parts.push(format!("{} ms", extra.rtt.load(Relaxed)));
+        }
+        (parts.join("  ·  "), rec.is_some())
+    })
+    .unwrap_or_default();
+    overlay::update(hwnd, &text, recording);
+}
+
+unsafe fn extra_event(hwnd: HWND, what: usize) {
+    match what {
+        macextra::EV_APPS => launcher::apps_changed(),
+        macextra::EV_NOTICE => {
+            while let Some((title, body)) = with(|v| v.mac.extra().take_notice()).flatten() {
+                tray::notify(&title, &body);
+            }
+        }
+        macextra::EV_SHOT => {
+            let Some(shot) = with(|v| v.mac.extra().take_shot()).flatten() else { return };
+            if let Some(seq) = shot.bmp.and_then(|b| clipboard::write(hwnd, &clipboard::Clip::Image(b))) {
+                // Mac'in kendi görüntüsü Mac panosuna geri gönderilmez.
+                with(|v| v.clip_written = seq);
+            }
+            toast::show(hwnd, &macextra::saved_text(true, &shot.file, false));
+        }
+        macextra::EV_MESSAGE => {
+            while let Some(m) = with(|v| v.mac.extra().take_message()).flatten() {
+                toast::show(hwnd, &m);
+            }
+            // Kayıt bitmiş olabilir: pencere gizliyse görüntü durur.
+            update_pause();
+        }
+        _ => {}
+    }
+}
+
+/// Bu bilgisayar uyuyor ya da uyandı (Birlikte uyu).
+unsafe fn power_event(event: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{PBT_APMRESUMESUSPEND, PBT_APMSUSPEND};
+    if event == PBT_APMSUSPEND && Feature::SyncSleep.on() && connected() {
+        power(Power::Sleep);
+        with(|v| v.slept_together = true);
+        // Komut ağ kapanmadan gitsin.
+        std::thread::sleep(Duration::from_millis(150));
+    } else if event == PBT_APMRESUMESUSPEND && with(|v| std::mem::take(&mut v.slept_together)) == Some(true) && Feature::SyncSleep.on() {
+        with(|v| v.start_connecting(true));
+    }
 }
 
 /// Bağlantıya erişim (iPhone penceresi için).
@@ -260,9 +546,7 @@ pub fn set_enabled(on: bool) {
     if !on {
         with(|v| v.unlock_pointer());
         disconnect();
-        unsafe {
-            let _ = ShowWindow(main_hwnd(), SW_HIDE);
-        }
+        unsafe { hide(main_hwnd()) }
         hide_sizer();
     }
 }
@@ -433,6 +717,12 @@ pub fn create() -> Option<HWND> {
             clip_written: 0,
             clip_retries: 0,
             stream_paused: None,
+            look: Look::Normal,
+            full_on: RECT::default(),
+            wake_until: None,
+            slept_together: false,
+            players_checked: Instant::now(),
+            playing_since: None,
             was_connected: false,
             decided: false,
             last_pos: (u16::MAX / 2, u16::MAX / 2),
@@ -459,6 +749,9 @@ pub fn create() -> Option<HWND> {
         taskbar::set_view(Device::Mac, hwnd);
         taskbar::set_enabled(Device::Mac, enabled());
         SetTimer(hwnd, TIMER_TICK, 200, None);
+        apply_hotkeys();
+        // Bu bilgisayar kilitlenince haber gelsin (Birlikte kilitle).
+        let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
 
         // Eşleşilmiş Mac'e açılışta arka planda bağlanılır: ikona tıklayınca ekran hemen gelsin.
         if enabled() {
@@ -497,19 +790,23 @@ fn refresh(hwnd: HWND) {
     }
 }
 
-unsafe fn show(hwnd: HWND) {
+/// Pencere açılmadan: eşleşilmiş bir Mac varsa ve bağlı değilse hemen bağlanılır, görüntü başlar.
+unsafe fn prepare() {
     hide_sizer();
     with(|v| {
-        // Kod girilmiş ve eşleşilmiş bir Mac varsa, bağlı değilken açılış bağlanmayı da başlatır.
-        if matches!(v.mac.state(), State::Idle | State::Failed(_)) && !v.mac.dropped() {
-            if let Some(code) = saved_code().filter(|c| Mac::paired(c)) {
-                v.user_closed = false;
-                v.mac.connect(&code);
-            }
+        if matches!(v.mac.state(), State::Idle | State::Failed(_)) {
+            v.start_connecting(Feature::AutoWake.on());
         }
         v.mac.pause(false);
         v.stream_paused = Some(false);
     });
+}
+
+unsafe fn show(hwnd: HWND) {
+    if look() == Look::Mini {
+        set_look(hwnd, Look::Normal);
+    }
+    prepare();
     place(hwnd);
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = SetForegroundWindow(hwnd);
@@ -520,14 +817,38 @@ unsafe fn show(hwnd: HWND) {
 unsafe fn hide(hwnd: HWND) {
     with(|v| v.release_input());
     let _ = ShowWindow(hwnd, SW_HIDE);
+    set_look(hwnd, Look::Normal);
     update_pause();
+    update_overlay(hwnd);
     taskbar::refresh();
 }
 
 /// Pencereyi Mac ikonunun üstüne koyar: sol kenarı ikonda, sağa doğru açılır; boyu çalışma alanı
 /// yüksekliğinin ayarlanan yüzdesi, eni Mac ekranının oranında.
 unsafe fn place(hwnd: HWND) {
-    let aspect = with(|v| v.mac.screen()).flatten().map_or(DEFAULT_ASPECT, |(w, h)| w as f32 / h as f32);
+    let aspect = with(|v| v.aspect()).unwrap_or(DEFAULT_ASPECT);
+    match with(|v| (v.look, v.full_on)) {
+        Some((Look::Full, on)) => {
+            // Monitör çıkarıldıysa en yakındaki.
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromRect(&on, MONITOR_DEFAULTTONEAREST), &mut info);
+            let r = info.rcMonitor;
+            let _ = SetWindowPos(hwnd, HWND_TOP, r.left, r.top, width(&r), height(&r), SWP_NOACTIVATE);
+            layout(hwnd);
+            return;
+        }
+        Some((Look::Mini, _)) => {
+            let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mut info);
+            let (r, s) = (info.rcWork, util::scale(hwnd));
+            let (w, m) = ((MINI_W * s) as i32, (MARGIN * s) as i32);
+            let h = (w as f32 / aspect) as i32;
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, r.right - m - w, r.bottom - m - h, w, h, SWP_NOACTIVATE);
+            layout(hwnd);
+            return;
+        }
+        _ => {}
+    }
     let anchor = taskbar::icon_rect_for(Device::Mac);
     let mon = match anchor {
         Some(a) => MonitorFromRect(&a, MONITOR_DEFAULTTOPRIMARY),
@@ -565,7 +886,8 @@ unsafe fn layout(hwnd: HWND) {
     let mut c = RECT::default();
     let _ = GetClientRect(hwnd, &mut c);
     with(|v| {
-        let _ = SetWindowPos(v.video, HWND::default(), 0, 0, width(&c), height(&c), SWP_NOZORDER | SWP_NOACTIVATE);
+        let r = v.video_rect();
+        let _ = SetWindowPos(v.video, HWND::default(), r.left, r.top, width(&r), height(&r), SWP_NOZORDER | SWP_NOACTIVATE);
         let f = to_rect(&form_layout(&c, v.scale).field);
         let inset = (12.0 * v.scale) as i32;
         let text_h = (26.0 * v.scale) as i32;
@@ -685,10 +1007,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_TIMER => {
-            let after = with(|v| v.tick()).unwrap_or(After::None);
+            let in_use = in_use();
+            let after = with(|v| {
+                v.mac.set_in_use(in_use);
+                v.mac.extra().check_recording(hwnd.0 as isize);
+                v.tick()
+            })
+            .unwrap_or(After::None);
             phoneview::sync();
             macscreens::sync();
+            update_overlay(hwnd);
             after
+        }
+        WM_HOTKEY => {
+            if let Some((action, _)) = actions::HOTKEYS.get(wp.0.wrapping_sub(1)) {
+                actions::run(*action);
+            }
+            return LRESULT(0);
+        }
+        macextra::WM_APP_EXTRA => {
+            extra_event(hwnd, wp.0);
+            return LRESULT(0);
+        }
+        WM_POWERBROADCAST => {
+            power_event(wp.0 as u32);
+            return LRESULT(1);
+        }
+        WM_WTSSESSION_CHANGE => {
+            if wp.0 as u32 == WTS_SESSION_LOCK && Feature::SyncLock.on() && connected() {
+                power(Power::Lock);
+            }
+            return LRESULT(0);
         }
         mac::WM_APP_SCREENS => {
             macscreens::sync();
@@ -747,6 +1096,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DESTROY | WM_ENDSESSION => {
             with(|v| v.unlock_pointer());
+            if msg == WM_ENDSESSION && wp.0 != 0 {
+                shutdown();
+            }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         WM_INPUT => {
@@ -877,6 +1229,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let px = (delta * 36 / 120).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
             with(|v| {
                 if v.mac.connected() {
+                    // Tekerlek fare oynatılmadan da çevrilebilir: hedef bu pencere olsun.
+                    v.mac.set_target(Some(false), None);
+                    v.mac.set_screen_target(0);
                     let m = if msg == WM_MOUSEWHEEL { mac::scroll(0, px) } else { mac::scroll(px, 0) };
                     v.mac.send(m);
                 }
@@ -885,6 +1240,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            // Kısayollar kapalı olsa da tam ekrandan çıkılabilsin.
+            if down && wp.0 == 0x46 && look() == Look::Full && GetKeyState(0x11) < 0 && GetKeyState(0x12) < 0 {
+                toggle_look(Look::Full);
+                return LRESULT(0);
+            }
             // Fare kilitliyken Ctrl basılı tutulursa sayaç başlar; 10 sn'de fare serbest kalır. Ctrl oyuna
             // da gider (oyuna Esc ya da Alt gönderilmez: oyunun menüsü açılmaz).
             if wp.0 == 0x11 {
@@ -1000,14 +1360,65 @@ fn form_layout(c: &RECT, s: f32) -> Form {
 }
 
 impl View {
+    /// Mac'in sesi çalıyor. Gün boyu süren müzik güncellemeyi sonsuza dek ertelemesin: 3 saat sonra sayılmaz.
+    fn still_playing(&mut self) -> bool {
+        if !self.mac.extra().playing() {
+            self.playing_since = None;
+            return false;
+        }
+        self.playing_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(3 * 3600)
+    }
+
+    /// Görüntünün oranı.
+    fn aspect(&self) -> f32 {
+        self.mac.screen().map_or(DEFAULT_ASPECT, |(w, h)| w as f32 / h as f32)
+    }
+
+    /// Görüntünün pencere içindeki yeri: tam ekranda oranı bozulmadan ortada, yoksa tüm alan.
+    fn video_rect(&self) -> RECT {
+        let mut c = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut c);
+        }
+        if self.look == Look::Full { fit(&c, self.aspect()) } else { c }
+    }
+
+    /// Kullanıcı Mac'i istiyor: eşleşilmiş Mac'e hemen bağlanılır; `wake` ise uyuyorsa uyandırılır.
+    fn start_connecting(&mut self, wake: bool) {
+        let Some(code) = saved_code().filter(|c| Mac::paired(c)) else { return };
+        self.user_closed = false;
+        self.reconnect_at = None;
+        self.backoff = Duration::from_secs(3);
+        self.wake_until = (wake && !wol::known().is_empty()).then(|| Instant::now() + WAKE_FOR);
+        self.connect_now(&code);
+    }
+
+    fn connect_now(&mut self, code: &str) {
+        if self.wake_until.is_some_and(|t| Instant::now() < t) {
+            // Uyanana dek sık denenir.
+            self.backoff = Duration::from_secs(3);
+            let code = code.to_string();
+            std::thread::spawn(move || wol::wake(mac::last_ip(&code)));
+        }
+        self.mac.connect(code);
+    }
+
     fn tick(&mut self) -> After {
         self.mac.check_phone_answer();
+        // Ekran kartı sıfırlandıysa görüntü hattı durur: yenisi kurulur.
+        if self.players_checked.elapsed() > Duration::from_secs(2) {
+            self.players_checked = Instant::now();
+            if self.mac.drop_failed_players() {
+                return After::Mode;
+            }
+        }
         // Kendiliğinden yeniden bağlanma: koptuysa (kullanıcı kesmediyse) artan aralıkla.
         let state = self.mac.state();
         let connected = matches!(state, State::Connected(_));
         if connected {
             if !self.was_connected {
                 self.backoff = Duration::from_secs(3);
+                self.wake_until = None;
                 // Pencere kapalıyken bağlandı (açılışta ya da yeniden bağlanınca): görüntü bekler.
                 self.stream_paused = None;
                 if unsafe { !IsWindowVisible(self.hwnd).as_bool() } && !macscreens::mirror_visible() {
@@ -1025,7 +1436,7 @@ impl View {
                     self.reconnect_at = None;
                     self.backoff = (self.backoff * 2).min(Duration::from_secs(30));
                     if let Some(code) = saved_code() {
-                        self.mac.connect(&code);
+                        self.connect_now(&code);
                     }
                 }
                 Some(_) => {}
@@ -1202,12 +1613,9 @@ impl View {
     }
 
     fn normalized(&self, (x, y): (i32, i32)) -> (u16, u16) {
-        let mut c = RECT::default();
-        unsafe {
-            let _ = GetClientRect(self.hwnd, &mut c);
-        }
-        let nx = (x as f32 / width(&c).max(1) as f32).clamp(0.0, 1.0);
-        let ny = (y as f32 / height(&c).max(1) as f32).clamp(0.0, 1.0);
+        let c = self.video_rect();
+        let nx = ((x - c.left) as f32 / width(&c).max(1) as f32).clamp(0.0, 1.0);
+        let ny = ((y - c.top) as f32 / height(&c).max(1) as f32).clamp(0.0, 1.0);
         ((nx * 65535.0) as u16, (ny * 65535.0) as u16)
     }
 
@@ -1512,6 +1920,16 @@ impl View {
     }
 }
 
+/// `c` içine `aspect` oranıyla sığan, ortalanmış alan. Birkaç piksellik fark için şerit bırakılmaz.
+fn fit(c: &RECT, aspect: f32) -> RECT {
+    let (w, h) = (width(c), height(c));
+    let fw = ((h as f32 * aspect).round() as i32).min(w);
+    let fh = ((w as f32 / aspect).round() as i32).min(h);
+    let (fw, fh) = (if w - fw <= 4 { w } else { fw }, if h - fh <= 4 { h } else { fh });
+    let (x, y) = (c.left + (w - fw) / 2, c.top + (h - fh) / 2);
+    RECT { left: x, top: y, right: x + fw, bottom: y + fh }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Fare kilidinden çıkış: Ctrl basılı tutma sayacı
 
@@ -1786,12 +2204,14 @@ struct Sizer {
 }
 
 const SIZER_W: f32 = 300.0;
-const SIZER_H: f32 = 238.0;
+const SIZER_H: f32 = 282.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SizerButton {
     Phone,
     Connection,
+    Full,
+    Mini,
     /// Çoklu ekran kipinde, ek monitördeki ikondan: bu monitörü Mac'e ekle/kaldır.
     Screen,
     Settings,
@@ -1819,8 +2239,11 @@ fn sizer_layout(s: f32) -> ([f32; 4], Vec<(SizerButton, [f32; 4])>) {
     let row = |top: f32| [16.0 * s, top * s, (SIZER_W - 16.0) * s, (top + 34.0) * s];
     let mut buttons = vec![(SizerButton::Phone, row(102.0)), (SizerButton::Connection, row(146.0))];
     let mut y = 190.0;
+    buttons.push((SizerButton::Full, [16.0 * s, y * s, (mid - 5.0) * s, (y + 34.0) * s]));
+    buttons.push((SizerButton::Mini, [(mid + 5.0) * s, y * s, (SIZER_W - 16.0) * s, (y + 34.0) * s]));
+    y += 44.0;
     if sizer_screen_row() {
-        buttons.push((SizerButton::Screen, row(190.0)));
+        buttons.push((SizerButton::Screen, row(y)));
         y += 44.0;
     }
     buttons.push((SizerButton::Settings, [16.0 * s, y * s, (mid - 5.0) * s, (y + 34.0) * s]));
@@ -1854,11 +2277,8 @@ fn toggle_phone() {
             set_enabled(true);
         }
         with(|v| {
-            if matches!(v.mac.state(), State::Idle | State::Failed(_)) && !v.mac.dropped() {
-                if let Some(code) = saved_code() {
-                    v.user_closed = false;
-                    v.mac.connect(&code);
-                }
+            if matches!(v.mac.state(), State::Idle | State::Failed(_)) {
+                v.start_connecting(Feature::AutoWake.on());
             }
         });
         // iPhone ikonu kapalıysa görüntü başka türlü açılamaz.
@@ -2015,6 +2435,8 @@ unsafe extern "system" fn sizer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                         macscreens::set_monitor_enabled(&m.name, !macscreens::monitor_enabled(&m.name));
                     }
                 }
+                SizerButton::Full => toggle_look(Look::Full),
+                SizerButton::Mini => toggle_look(Look::Mini),
                 SizerButton::Settings => taskbar::open_hub(),
                 SizerButton::Exit => taskbar::quit(),
             }
@@ -2083,6 +2505,8 @@ unsafe fn paint_sizer(hwnd: HWND, s: f32) {
                 if is_connected { t("Bağlantıyı kes", "Disconnect") } else { t("Mac ekranını aç", "Open Mac screen") },
                 [1.0, 1.0, 1.0],
             ),
+            SizerButton::Full => (p.field, actions::Action::Full.title(), p.text),
+            SizerButton::Mini => (p.field, actions::Action::Mini.title(), p.text),
             SizerButton::Settings => (p.field, t("Ayarları aç", "Settings"), p.text),
             SizerButton::Exit => (p.field, t("Çık", "Quit"), p.text),
             SizerButton::Screen => (
@@ -2110,4 +2534,18 @@ unsafe fn paint_sizer(hwnd: HWND, s: f32) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_screen_picture_keeps_its_shape() {
+        let c = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        assert_eq!(fit(&c, 16.0 / 9.0), c);
+        assert_eq!(fit(&c, 1.6), RECT { left: 96, top: 0, right: 1824, bottom: 1080 });
+        let tall = RECT { left: 0, top: 0, right: 1200, bottom: 1920 };
+        assert_eq!(fit(&tall, 1.6), RECT { left: 0, top: 585, right: 1200, bottom: 1335 });
+    }
 }

@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod actions;
+mod audio;
 mod ble;
 mod buttons;
 mod clipboard;
@@ -7,17 +9,23 @@ mod corners;
 mod crypto;
 mod countdown;
 mod dragout;
+mod features;
+mod featview;
 mod ghost;
 mod i18n;
 mod install;
+mod launcher;
 mod gst;
 mod hid;
 mod hub;
 mod mac;
+mod macextra;
 mod macscreens;
 mod macview;
 mod mirror;
+mod overlay;
 mod phoneview;
+mod record;
 mod taskbar;
 mod toast;
 mod transfer;
@@ -25,6 +33,7 @@ mod tray;
 mod util;
 mod update;
 mod uxplay;
+mod wol;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, WPARAM};
@@ -92,5 +101,6 @@ fn main() {
         // Mac penceresi fareyi hapsetmişse çıkışta kesin bırakılır; bildirim simgesi kalkar.
         let _ = ClipCursor(None);
         tray::remove();
+        macview::shutdown();
     }
 }

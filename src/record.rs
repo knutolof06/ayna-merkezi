@@ -1,0 +1,319 @@
+//! Mac ekranını MP4 olarak kaydetme. Gelen H.264 yeniden kodlanmadan dosyaya yazılır (kalite kaybı ve
+//! işlemci yükü yok), ses AAC'ye kodlanır. Windows'un Media Foundation bileşenini kullanır; Windows "N"
+//! sürümlerinde Medya Özellik Paketi gerekir.
+//!
+//! Mac yalnız ekran değişince kare gönderir: her karenin süresi bir sonraki kareye kadardır. Ses yokken
+//! Mac veri göndermez: boşluk sessizlikle doldurulur, yoksa ses görüntünün önüne geçerdi.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::time::{Duration, Instant};
+
+use windows::core::{Result, HSTRING};
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+use crate::util;
+
+const RATE: i64 = 48_000;
+/// 100 ns birimleri.
+const SECOND: i64 = 10_000_000;
+
+enum Item {
+    Video { at: Duration, key: bool, data: Vec<u8> },
+    Audio { at: Duration, pcm: Vec<u8> },
+    End { at: Duration },
+}
+
+/// Süren kayıt; bırakılınca dosya tamamlanır.
+pub struct Recorder {
+    tx: Option<Sender<Item>>,
+    started: Instant,
+    thread: Option<std::thread::JoinHandle<bool>>,
+}
+
+impl Recorder {
+    /// `size`: görüntünün boyutu. Dosya ilk anahtar kareyle başlar.
+    pub fn start(path: PathBuf, size: (u16, u16)) -> Recorder {
+        let (tx, rx) = mpsc::channel::<Item>();
+        let file = path.clone();
+        let thread = std::thread::spawn(move || {
+            let mut writer: Option<Writer> = None;
+            let mut ok = false;
+            let mut end = None;
+            for item in rx {
+                match item {
+                    Item::End { at } => end = Some(at),
+                    Item::Video { at, key, data } => {
+                        if writer.is_none() && key {
+                            match Writer::open(&file, size, &data, at) {
+                                Ok(w) => writer = Some(w),
+                                Err(e) => {
+                                    util::log(&format!("Kayıt başlatılamadı: {e}"));
+                                    return false;
+                                }
+                            }
+                        }
+                        if let Some(w) = writer.as_mut() {
+                            if let Err(e) = w.video(at, key, data) {
+                                util::log(&format!("Kayıt yazılamadı: {e}"));
+                                break;
+                            }
+                        }
+                    }
+                    Item::Audio { at, pcm } => {
+                        if let Some(w) = writer.as_mut() {
+                            let _ = w.audio(at, &pcm);
+                        }
+                    }
+                }
+            }
+            if let Some(w) = writer {
+                match w.finish(end) {
+                    Ok(()) => ok = true,
+                    Err(e) => util::log(&format!("Kayıt tamamlanamadı: {e}")),
+                }
+            }
+            ok
+        });
+        Recorder { tx: Some(tx), started: Instant::now(), thread: Some(thread) }
+    }
+
+    pub fn video(&self, key: bool, data: &[u8]) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Item::Video { at: self.started.elapsed(), key, data: data.to_vec() });
+        }
+    }
+
+    pub fn audio(&self, pcm: &[u8]) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Item::Audio { at: self.started.elapsed(), pcm: pcm.to_vec() });
+        }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Yazma sürüyor mu (disk dolduysa ya da dosya açılamadıysa yazıcı durmuştur).
+    pub fn alive(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// Dosyayı tamamlar; kayıt oluştuysa true. Bekletir (arayüz iş parçacığında çağrılmaz).
+    pub fn finish(mut self) -> bool {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Item::End { at: self.started.elapsed() });
+        }
+        self.thread.take().is_some_and(|t| t.join().unwrap_or(false))
+    }
+}
+
+/// Anahtar karenin başındaki SPS ve PPS (Annex-B, başlangıç kodlarıyla).
+fn sequence_header(frame: &[u8]) -> Vec<u8> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 < frame.len() && starts.len() < 16 {
+        if frame[i] == 0 && frame[i + 1] == 0 && frame[i + 2] == 1 {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for (k, &s) in starts.iter().enumerate() {
+        let kind = frame[s] & 0x1F;
+        if kind != 7 && kind != 8 {
+            continue;
+        }
+        let mut end = starts.get(k + 1).map_or(frame.len(), |n| n - 3);
+        while end > s && frame[end - 1] == 0 {
+            end -= 1;
+        }
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(&frame[s..end]);
+    }
+    out
+}
+
+struct Writer {
+    sink: IMFSinkWriter,
+    video: u32,
+    audio: u32,
+    base: Duration,
+    pending: Option<(i64, bool, Vec<u8>)>,
+    /// Yazılan ses (kare).
+    sound: i64,
+}
+
+fn ticks(d: Duration) -> i64 {
+    (d.as_nanos() / 100) as i64
+}
+
+unsafe fn sample(data: &[u8], time: i64, duration: i64) -> Result<IMFSample> {
+    let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
+    let mut p = std::ptr::null_mut();
+    buffer.Lock(&mut p, None, None)?;
+    std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+    buffer.Unlock()?;
+    buffer.SetCurrentLength(data.len() as u32)?;
+    let s = MFCreateSample()?;
+    s.AddBuffer(&buffer)?;
+    s.SetSampleTime(time)?;
+    s.SetSampleDuration(duration)?;
+    Ok(s)
+}
+
+impl Writer {
+    fn open(path: &Path, (w, h): (u16, u16), key: &[u8], base: Duration) -> Result<Writer> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
+            // Ekran uzun süre değişmeyip ses sürerse yazıcı ses hattını bekletirdi (parça başına 1 sn).
+            let mut options = None;
+            MFCreateAttributes(&mut options, 1)?;
+            if let Some(o) = &options {
+                o.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+            }
+            let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, options.as_ref())?;
+            let v = MFCreateMediaType()?;
+            v.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            v.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            v.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64)?;
+            v.SetUINT64(&MF_MT_FRAME_RATE, 60u64 << 32 | 1)?;
+            v.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1u64 << 32 | 1)?;
+            v.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            v.SetUINT32(&MF_MT_AVG_BITRATE, 15_000_000)?;
+            v.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &sequence_header(key))?;
+            let video = sink.AddStream(&v)?;
+            // Aynı tür giriş olarak verilince yazıcı kodlamaz, olduğu gibi yazar.
+            sink.SetInputMediaType(video, &v, None)?;
+
+            let audio_type = |subtype: &windows::core::GUID, rate: u32, align: u32| -> Result<IMFMediaType> {
+                let a = MFCreateMediaType()?;
+                a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                a.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+                a.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE as u32)?;
+                a.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                a.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                a.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate)?;
+                a.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, align)?;
+                Ok(a)
+            };
+            let audio = sink.AddStream(&audio_type(&MFAudioFormat_AAC, 24_000, 1)?)?;
+            sink.SetInputMediaType(audio, &audio_type(&MFAudioFormat_PCM, RATE as u32 * 4, 4)?, None)?;
+            sink.BeginWriting()?;
+            Ok(Writer { sink, video, audio, base, pending: None, sound: 0 })
+        }
+    }
+
+    fn video(&mut self, at: Duration, key: bool, data: Vec<u8>) -> Result<()> {
+        let t = ticks(at.saturating_sub(self.base));
+        self.flush(t)?;
+        self.pending = Some((t, key, data));
+        // Ses yokken de ses hattı görüntüyle ilerler (yazıcı iki hattı birlikte harmanlar).
+        self.silence_until(t - SECOND / 2)
+    }
+
+    /// Bekleyen kareyi, süresi `now`'a dek olacak biçimde yazar.
+    fn flush(&mut self, now: i64) -> Result<()> {
+        if let Some((t, key, data)) = self.pending.take() {
+            unsafe {
+                let s = sample(&data, t, (now - t).max(SECOND / 1000))?;
+                if key {
+                    s.SetUINT32(&MFSampleExtension_CleanPoint, 1)?;
+                }
+                self.sink.WriteSample(self.video, &s)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn silence_until(&mut self, t: i64) -> Result<()> {
+        let want = t.max(0) * RATE / SECOND;
+        while want - self.sound >= RATE / 100 {
+            let n = (want - self.sound).min(RATE / 2);
+            self.pcm(&vec![0u8; n as usize * 4])?;
+        }
+        Ok(())
+    }
+
+    fn audio(&mut self, at: Duration, pcm: &[u8]) -> Result<()> {
+        let t = ticks(at.saturating_sub(self.base));
+        // Küçük düzensizlik (ağ) boşluk sayılmaz.
+        if t * RATE / SECOND - self.sound > RATE / 5 {
+            self.silence_until(t)?;
+        }
+        self.pcm(&pcm[..pcm.len() & !3])
+    }
+
+    fn pcm(&mut self, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let frames = (data.len() / 4) as i64;
+        unsafe {
+            let s = sample(data, self.sound * SECOND / RATE, frames * SECOND / RATE)?;
+            self.sink.WriteSample(self.audio, &s)?;
+        }
+        self.sound += frames;
+        Ok(())
+    }
+
+    /// Son kare `stopped` anına dek sürer. Son parça yazılamasa da dosya kapatılır ki öncesi oynatılabilsin.
+    fn finish(mut self, stopped: Option<Duration>) -> Result<()> {
+        let last = self.pending.as_ref().map_or(0, |p| p.0 + SECOND / 30);
+        let end = stopped.map_or(last, |d| ticks(d.saturating_sub(self.base)).max(last));
+        if let Err(e) = self.flush(end).and_then(|_| self.silence_until(end)) {
+            util::log(&format!("Kaydın son parçası yazılamadı: {e}"));
+        }
+        unsafe { self.sink.Finalize() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_sps_and_pps() {
+        let frame = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9, 9];
+        assert_eq!(sequence_header(&frame), vec![0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3]);
+        assert!(sequence_header(&[0, 0, 1, 0x41, 1]).is_empty());
+        assert!(sequence_header(&[]).is_empty());
+    }
+
+    /// Elle: `AYNA_H264` (Annex-B dosyası, 640×360) → `AYNA_MP4`. Dosya dışarıda doğrulanır.
+    #[test]
+    #[ignore]
+    fn writes_an_mp4() {
+        let src = std::fs::read(std::env::var("AYNA_H264").unwrap()).unwrap();
+        let out = PathBuf::from(std::env::var("AYNA_MP4").unwrap());
+        // Erişim birimlerine böl: her VCL (1 ya da 5) diliminde bir kare.
+        let mut cuts = Vec::new();
+        let mut i = 0;
+        while i + 4 < src.len() {
+            if src[i..i + 3] == [0, 0, 1] {
+                cuts.push(if i > 0 && src[i - 1] == 0 { (i - 1, i + 3) } else { (i, i + 3) });
+                i += 3;
+            }
+            i += 1;
+        }
+        let rec = Recorder::start(out, (640, 360));
+        let mut begin = 0;
+        for (k, &(_, nal)) in cuts.iter().enumerate() {
+            let kind = src[nal] & 0x1F;
+            if kind == 1 || kind == 5 {
+                let end = cuts.get(k + 1).map_or(src.len(), |c| c.0);
+                rec.video(kind == 5, &src[begin..end]);
+                begin = end;
+                if k % 2 == 0 {
+                    rec.audio(&[0u8; 960 * 4]);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert!(rec.finish());
+    }
+}

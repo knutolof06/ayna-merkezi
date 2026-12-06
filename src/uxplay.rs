@@ -189,7 +189,18 @@ impl Engine {
         self.last_start = Some(Instant::now());
         self.geometry = None;
         if self.original_args.is_none() {
-            self.original_args = Some(std::fs::read(arguments_path()).ok());
+            // Zorla kapatılan bir önceki çalıştırma kendi ayarlarını dosyada bırakmış olabilir: asıl içerik
+            // diskteki yedektedir (boş yedek: dosya hiç yoktu).
+            let backup = arguments_path().with_extension("ayna-yedek");
+            let original = match std::fs::read(&backup) {
+                Ok(b) => (!b.is_empty()).then_some(b),
+                Err(_) => {
+                    let current = std::fs::read(arguments_path()).ok();
+                    let _ = std::fs::write(&backup, current.as_deref().unwrap_or_default());
+                    current
+                }
+            };
+            self.original_args = Some(original);
         }
         write_arguments();
 
@@ -251,8 +262,9 @@ impl Engine {
             Some(None) => {
                 let _ = std::fs::remove_file(arguments_path());
             }
-            None => {}
+            None => return,
         }
+        let _ = std::fs::remove_file(arguments_path().with_extension("ayna-yedek"));
     }
 
     /// UxPlay'in henüz gömülmemiş, görünür üst düzey video penceresi.

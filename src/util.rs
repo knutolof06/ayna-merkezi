@@ -34,6 +34,10 @@ pub fn contains(r: &RECT, x: i32, y: i32) -> bool {
 pub fn log(msg: &str) {
     use std::io::Write;
     let path = std::env::temp_dir().join("iPhoneAyna.log");
+    // 4 MB'ı geçen günlük kenara alınır (bir önceki silinir): dosya sınırsız büyümesin.
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 4 << 20) {
+        let _ = std::fs::rename(&path, path.with_extension("eski.log"));
+    }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let _ = writeln!(f, "[{}] {msg}", t.as_secs());
@@ -168,10 +172,20 @@ pub fn set_autostart(on: bool) {
 
 /// Kullanıcının Masaüstü klasörü (OneDrive'a yönlendirilmiş olabilir).
 pub fn desktop_dir() -> PathBuf {
+    known_dir(&windows::Win32::UI::Shell::FOLDERID_Desktop, "Desktop")
+}
+
+/// Videolar ya da Resimler klasörü.
+pub fn media_dir(video: bool) -> PathBuf {
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, FOLDERID_Videos};
+    if video { known_dir(&FOLDERID_Videos, "Videos") } else { known_dir(&FOLDERID_Pictures, "Pictures") }
+}
+
+fn known_dir(id: &windows::core::GUID, fallback: &str) -> PathBuf {
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
     unsafe {
-        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Desktop, KNOWN_FOLDER_FLAG(0), None) {
+        if let Ok(p) = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None) {
             let s = p.to_string().unwrap_or_default();
             CoTaskMemFree(Some(p.0 as *const _));
             if !s.is_empty() {
@@ -179,7 +193,7 @@ pub fn desktop_dir() -> PathBuf {
             }
         }
     }
-    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Desktop")
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(fallback)
 }
 
 /// Taşır; başka birime taşınamıyorsa (OneDrive'a yönlendirilmiş Masaüstü gibi) kopyalayıp siler.

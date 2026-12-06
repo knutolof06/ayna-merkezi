@@ -134,8 +134,9 @@ pub fn start(notify: HWND) {
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_CHECK);
         loop {
-            if matches!(status(), Status::Ready(_)) || run_check(notify) {
-                return;
+            // Hazır bekleyen sürüm varken de sürer: kurulamazsa ya da daha yenisi çıkarsa yeniden bakılır.
+            if !matches!(status(), Status::Ready(_)) {
+                run_check(notify);
             }
             std::thread::sleep(CHECK_EVERY);
         }
@@ -193,12 +194,14 @@ fn download(json: &str, name: &str) -> Result<Vec<u8>, String> {
 /// İndirilmiş güncellemeyi uygular: dosyaları değiştirir ve yeni sürümü başlatır. `true` dönerse
 /// çağıran uygulamayı kapatmalıdır.
 pub fn apply() -> bool {
-    let Some((version, new, expected)) = READY.lock().unwrap().take() else { return false };
+    // Kayıt başarısızlıkta durur: dosya o an kilitliyse (virüs taraması) az sonra yeniden denenebilsin.
+    let Some((version, new, expected)) = READY.lock().unwrap().clone() else { return false };
     // İndirmeyle kurulum arasında dosya değiştirilmiş olmasın: hemen önce yeniden doğrulanır.
     let intact = std::fs::read(&new).ok().and_then(|b| crypto::sha256(&b)).is_some_and(|d| hex(&d) == expected);
     if !intact {
         util::log("Güncelleme dosyası değişmiş; kurulmadı.");
         let _ = std::fs::remove_file(&new);
+        *READY.lock().unwrap() = None;
         return false;
     }
     let exe = util::exe_path();

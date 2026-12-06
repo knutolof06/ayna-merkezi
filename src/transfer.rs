@@ -195,6 +195,29 @@ fn copy_entry(src: &Path, dest: &Path, depth: usize, report: &mut Report) {
     }
 }
 
+/// Süren kopyalama sayısı (güncelleme yarım dosya bırakmasın).
+static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn active() -> bool {
+    ACTIVE.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// Kopyalama sürdükçe tutulur.
+pub struct Busy;
+
+impl Busy {
+    pub fn new() -> Busy {
+        ACTIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Busy
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Hedef dosya `create_new` ile açılır: aynı anda yapılan iki bırakma aynı adı seçerse biri
 /// diğerinin üzerine yazmaz, bir sonraki boş adı alır.
 fn copy_file(src: &Path, dest: &Path, report: &mut Report) {

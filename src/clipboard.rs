@@ -23,10 +23,6 @@ pub fn enabled() -> bool {
     crate::util::read_setting(SETTING) != Some(0)
 }
 
-pub fn set_enabled(on: bool) {
-    crate::util::write_setting(SETTING, u32::from(on));
-}
-
 pub const KIND_TEXT: u8 = 1;
 pub const KIND_BMP: u8 = 2;
 const MAX_TEXT: usize = 4 << 20;

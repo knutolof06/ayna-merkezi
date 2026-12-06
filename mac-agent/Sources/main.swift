@@ -245,6 +245,8 @@ final class Discovery {
         guard fd >= 0 else { return nil }
         var yes: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        // Yeniden kurulurken eskisi birazdan kapanır: ikisi kısa süre birlikte durabilsin.
+        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
@@ -258,9 +260,13 @@ final class Discovery {
         guard bound == 0 else { close(fd); return nil }
         let s = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         s.setEventHandler { [weak self] in self?.receive() }
+        let opened = fd
+        s.setCancelHandler { Darwin.close(opened) }
         s.resume()
         source = s
     }
+
+    deinit { source?.cancel() }
 
     private func receive() {
         let capacity = 512
@@ -341,6 +347,10 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, _ in
             guard let self else { return }
+            if let content, content.displays.isEmpty, CGPreflightScreenCaptureAccess() {
+                self.report(L("Ekran şu an yakalanamıyor (uykuda ya da kilitli).", "The screen can't be captured right now (asleep or locked)."))
+                return
+            }
             guard let content, !content.displays.isEmpty else {
                 self.report(L("Ekran Kaydı izni gerekli (Sistem Ayarları > Gizlilik ve Güvenlik > Ekran Kaydı).", "Screen Recording permission is required (System Settings > Privacy & Security > Screen Recording)."))
                 return
@@ -491,6 +501,16 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
                                         duration: .invalid, frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, sbuf in
             guard let self, !self.isDead, status == noErr, let sbuf, let frame = Capturer.annexB(sbuf) else { return }
             self.onFrame(frame.0, frame.1)
+        }
+    }
+
+    /// Son karenin PNG'si (Windows'un 16 MB çerçeve sınırını aşarsa ya da kare yoksa nil).
+    func snapshot(_ done: @escaping (Data?) -> Void) {
+        queue.async {
+            let buffer = self.lastBuffer
+            DispatchQueue.global(qos: .userInitiated).async {
+                done(buffer.flatMap(pngData).flatMap { $0.count < 15 << 20 ? $0 : nil })
+            }
         }
     }
 
@@ -1088,9 +1108,23 @@ enum MainKeeper {
     /// Bizim sanal ekranlarımızın üretici numarası ("AY").
     static let vendor: UInt32 = 0x4159
 
+    /// Son kullanıcı bıraktıktan sonra yedeğin kalkması (kısa süre beklenir: kopan bağlantı geri gelince
+    /// masaüstü iki kez yer değiştirmesin, çözünürlük korunsun).
+    private static var removal: DispatchWorkItem?
+
     static func acquire() {
         users += 1
         guard users == 1 else { return }
+        if removal != nil, standIn != nil {
+            // Az önce bırakılan yedek hâlâ duruyor: olduğu gibi sürer.
+            removal?.cancel()
+            removal = nil
+            // Yeni oturum kalite istemezse eski oturumun kipi kalmasın.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                if users > 0, standIn != nil, !modeIsRight { applyMode() }
+            }
+            return
+        }
         since = Date()
         settled = false
         pending = true
@@ -1100,7 +1134,7 @@ enum MainKeeper {
     /// ekran onlardan biri görünebilir: kalkmaları beklenir (en çok 3 sn).
     private static func begin() -> Bool {
         let main = CGMainDisplayID()
-        if CGDisplayVendorNumber(main) == vendor && Date().timeIntervalSince(since) < 3 { return false }
+        if CGDisplayVendorNumber(main) == vendor && Date().timeIntervalSince(since) < 10 { return false }
         pending = false
         original = main
         since = Date()
@@ -1128,21 +1162,58 @@ enum MainKeeper {
         let settings = CGVirtualDisplaySettings()
         settings.hiDPI = mode.hiDPI ? 1 : 0
         settings.modes = [CGVirtualDisplayMode(width: UInt32(mode.pixels.0), height: UInt32(mode.pixels.1), refreshRate: 60)]
-        return standIn.apply(settings)
+        let ok = standIn.apply(settings)
+        // Kip listesi yenilenince istenen kip açıkça seçilir.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { selectMode() }
+        return ok
     }
 
-    /// Yedeği bırakan son kullanıcı değilse (başkası da tutuyorsa) true.
-    static var shared: Bool { users > 1 }
+    /// macOS bir ekran için en son kullanılan çözünürlüğü hatırlayıp geri yükler (2K istense de 1920×1080
+    /// açılıyordu): istenen kip listeden bulunup açıkça seçilir.
+    static func selectMode() {
+        guard let id = standIn?.displayID, CGDisplayIsActive(id) != 0, !modeIsRight else { return }
+        let options = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
+        guard let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode],
+              let mode = modes.first(where: { isWanted($0) }) else { return }
+        CGDisplaySetDisplayMode(id, mode, nil)
+    }
+
+    private static func isWanted(_ m: CGDisplayMode) -> Bool {
+        let want: Mode = preferred ?? (pixels: originalSize, hiDPI: false)
+        let scale = want.hiDPI ? 2 : 1
+        return m.width == want.pixels.0 / scale && m.height == want.pixels.1 / scale && m.pixelWidth == want.pixels.0
+    }
+
+    private static var modeIsRight: Bool {
+        guard let id = standIn?.displayID, let current = CGDisplayCopyDisplayMode(id) else { return false }
+        return isWanted(current)
+    }
+
+    /// Ana ekranın şu anki gerçek piksel boyutu (günlük için).
+    static var currentPixels: String {
+        CGDisplayCopyDisplayMode(CGMainDisplayID()).map { "\($0.pixelWidth)×\($0.pixelHeight)" } ?? "?"
+    }
 
     static func release() {
         guard users > 0 else { return }
         users -= 1
         guard users == 0 else { return }
-        standIn = nil
-        settled = true
-        pending = false
         origins = [:]
         hidden = []
+        pending = false
+        guard standIn != nil, settled else {
+            standIn = nil
+            settled = true
+            return
+        }
+        removal?.cancel()
+        let work = DispatchWorkItem {
+            removal = nil
+            guard users == 0 else { return }
+            standIn = nil
+        }
+        removal = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: work)
     }
 
     /// Yedek ekranın sonucu belli mi (true: başka sanal ekran eklenebilir).
@@ -1156,9 +1227,11 @@ enum MainKeeper {
         let waited = Date().timeIntervalSince(since)
         if !activeDisplays().contains(original) {
             settled = CGDisplayIsActive(standIn.displayID) != 0 || waited > 5
+            if settled { selectMode() }
             return settled
         }
-        guard waited > 2 else { return false }
+        // "Özgün" ekran kalkmakta olan eski sanal ekranımızsa Mac'te monitör var demek değildir.
+        guard waited > (CGDisplayVendorNumber(original) == vendor ? 15 : 2) else { return false }
         self.standIn = nil
         settled = true
         return true
@@ -1559,6 +1632,7 @@ final class ExtraScreen {
     let height: Int
     var capturer: Capturer?
     var lookingUp = false
+    var misses = 0
     /// Etkinleşmesi bu andan sayılır.
     let created = Date()
 
@@ -1596,6 +1670,9 @@ final class Session {
     private var screenObserver: NSObjectProtocol?
     private var lastLayout = ""
     private var restartWork: DispatchWorkItem?
+    private var wakeObservers: [NSObjectProtocol] = []
+    /// Ses, bildirim, güç ve benzeri ek özellikler (Extras.swift).
+    private var extras: Extras?
     /// Ek ekranlar (Windows'taki ek monitörler). Windows'un istediği düzen, açılan ekranlar, duraklatılanlar.
     private var wantedScreens: [(index: UInt8, width: Int, height: Int, x: Int, y: Int)] = []
     private var screens: [UInt8: ExtraScreen] = [:]
@@ -1633,6 +1710,7 @@ final class Session {
     private var clipEnabled = true
     /// Son yeniden başlatmalar: üst üste başarısız olursa kullanıcıya bildirilir.
     private var captureRestarts: [Date] = []
+    private var captureWarned = false
     private var phoneRestarts: [Date] = []
     /// iPhone kipindeyken görünmez ekrandaki iPhone Mirroring.
     private var phone: PhoneMirror?
@@ -1963,6 +2041,13 @@ final class Session {
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.screensChanged() }
+        // Uyku, ekran uykusu ya da kilit sonrası akış sessizce durmuş olabilir: yeniden kurulur.
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            wakeObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.restartCapture()
+            })
+        }
+        extras = Extras(send: { [weak self] data in self?.sendExtra(data) }, log: { [weak self] text in self?.remoteLog(text) })
         diagLastTick = Date()
         diagWindowStart = Date()
         // Ortak kip: menü açıkken de ölçülsün (yoksa menü süresi takılma sanılır).
@@ -2254,11 +2339,15 @@ final class Session {
     /// Uyarı yalnız üst üste başarısız olursa açılır (örneğin Ekran Kaydı izni yoksa).
     private func captureFailed(_ message: String) {
         guard stage == .streaming else { return }
-        guard allowRestart(&captureRestarts) else {
+        // Pes edilmez (monitörsüz Mac'te uyarıyı kimse göremez, görüntü bir daha gelmezdi): sık
+        // başarısızlıkta aralık uzar, neden Windows günlüğüne yazılır.
+        let calm = allowRestart(&captureRestarts)
+        if !calm { remoteLog("Yakalama: \(message)") }
+        if !calm && !CGPreflightScreenCaptureAccess() && !captureWarned {
+            captureWarned = true
             app?.show(error: message)
-            return
         }
-        restartCapture()
+        restartCapture(after: calm ? 1 : 10)
     }
 
     /// iPhone görüntüsü durdu: yeniden kurulur; olmazsa Mac ekranında uyarı açılmaz, Windows'ta bildirim çıkar.
@@ -2281,15 +2370,26 @@ final class Session {
     }
 
     /// Son değişiklikten 1 sn sonra başlar: ekran düzeni oturmadan başlatılan akış yanlış ekrana gitmesin.
-    private func restartCapture() {
+    private func restartCapture(after delay: TimeInterval = 1) {
         restartWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.stage == .streaming else { return }
             self.startCapture()
             self.restartScreens()
+            self.extras?.displaysChanged()
         }
         restartWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Ek özelliklerin verisi; ses ve resimler görüntü sınırını doldurmasın diye dosya verisi gibi sayılır.
+    private func sendExtra(_ data: Data) {
+        sendQueue.async { [weak self] in
+            guard let self else { return }
+            // Ağ tıkandıysa ses biriktirilmez (gecikmesi büyürdü).
+            if data.first == 0x37 && self.inFlight > 1_500_000 { return }
+            self.sendNow(data, file: true)
+        }
     }
 
     /// Görünmez ekrandaki iPhone Mirroring penceresini yakalamaya başlar (pencere yer ya da boyut
@@ -2362,10 +2462,7 @@ final class Session {
         case 2: MainKeeper.preferred = (pixels: (3840, 2160), hiDPI: true)
         default: MainKeeper.preferred = nil
         }
-        // Yedek yalnız bu ayar için açıksa ve normale dönülüyorsa birazdan kalkacak: kipi değiştirmeye gerek yok.
-        if q != 0 || MainKeeper.shared || !qualityAcquired {
-            if !MainKeeper.applyMode() { remoteLog("Görüntü kalitesi: ana ekran kipi değiştirilemedi") }
-        }
+        if !MainKeeper.applyMode() { remoteLog("Görüntü kalitesi: ana ekran kipi değiştirilemedi") }
         remoteLog("Görüntü kalitesi: \(["normal", "2K", "4K"][Int(q)])")
         if q == 0 {
             qualityTimer?.invalidate()
@@ -2374,11 +2471,11 @@ final class Session {
                 qualityAcquired = false
                 MainKeeper.release()
             }
-            restartCapture()
+            qualitySettled()
             return
         }
         guard !qualityAcquired else {
-            restartCapture()
+            qualitySettled()
             return
         }
         qualityAcquired = true
@@ -2389,11 +2486,22 @@ final class Session {
             guard MainKeeper.ready() else { return }
             timer.invalidate()
             self?.qualityTimer = nil
-            if MainKeeper.standIn == nil { self?.remoteLog("Görüntü kalitesi: Mac'te monitör var, ana ekran çözünürlüğü değişmedi") }
-            self?.restartCapture()
+            if MainKeeper.standIn == nil { self?.remoteLog("Görüntü kalitesi: yedek ekran yok (Mac'te monitör var ya da sanal ekran açılamadı), çözünürlük değişmedi") }
+            MainKeeper.applyMode()
+            self?.qualitySettled()
         }
         RunLoop.main.add(t, forMode: .common)
         qualityTimer = t
+    }
+
+    /// Ana ekranın çözünürlüğü değişti: ek ekranların yeri ana ekranın yeni boyutuna göre düzeltilir.
+    private func qualitySettled() {
+        restartCapture(after: 1.5)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.stage == .streaming else { return }
+            self.remoteLog("Ana ekran: \(MainKeeper.currentPixels)")
+            if !self.wantedScreens.isEmpty { self.applyScreens() }
+        }
     }
 
     /// Windows günlüğüne bir satır (ek ekranlar gibi Mac'te görünmeyen adımlar izlenebilsin).
@@ -2547,9 +2655,14 @@ final class Session {
                 s.lookingUp = false
                 guard self.stage == .streaming, self.screens[s.index] === s else { return }
                 guard let found else {
-                    self.remoteLog("Ek ekran \(s.index): ekran yakalama listesinde yok (yeniden denenecek)")
+                    s.misses += 1
+                    if s.misses == 1 { self.remoteLog("Ek ekran \(s.index): ekran yakalama listesinde yok (yeniden denenecek)") }
+                    // Liste geç yenilenebilir: arada beklenir.
+                    s.lookingUp = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + min(5, 0.2 * Double(s.misses))) { [weak s] in s?.lookingUp = false }
                     return
                 }
+                s.misses = 0
                 let index = s.index
                 let bounds = CGDisplayBounds(id)
                 self.remoteLog("Ek ekran \(index): yakalanıyor \(Int(bounds.width))×\(Int(bounds.height)) @\(Int(bounds.minX)),\(Int(bounds.minY))")
@@ -2804,8 +2917,12 @@ final class Session {
             let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.sendCursor() }
             RunLoop.main.add(timer, forMode: .common)
             cursorTimer = timer
+        case 0x40:
+            let send: (Data) -> Void = { [weak self] data in self?.sendExtra(data) }
+            guard let capturer else { send(Data([0x3C])); break }
+            capturer.snapshot { png in send(Data([0x3C]) + (png ?? Data())) }
         default:
-            break
+            _ = extras?.handle(type, m)
         }
     }
 
@@ -2965,6 +3082,10 @@ final class Session {
         clipBuffer = Data()
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
+        wakeObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        wakeObservers = []
+        extras?.stop()
+        extras = nil
         dragPreview?.hide()
         capturer?.stop()
         capturer = nil
@@ -2974,11 +3095,14 @@ final class Session {
         applyScreens()
         qualityTimer?.invalidate()
         qualityTimer = nil
-        MainKeeper.preferred = nil
-        maxVideoSide = 1920
+        // Yalnız bu oturum değiştirdiyse: yarım kalmış bir bağlantının kapanışı süren oturumun çözünürlüğünü
+        // bozmasın.
+        if quality != 0 {
+            MainKeeper.preferred = nil
+            maxVideoSide = 1920
+        }
         if qualityAcquired {
             qualityAcquired = false
-            if MainKeeper.shared { MainKeeper.applyMode() }
             MainKeeper.release()
         }
         injector.releaseAll()
@@ -3178,6 +3302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var handshakes: [(Date, String)] = []
     /// İndirilmiş, uygulanmayı bekleyen güncelleme (oturum yokken uygulanır).
     private var pendingUpdate: (Int, URL)?
+    private var activity: NSObjectProtocol?
     private var updateNote: String?
     /// Bilgisayar adı bir kez okunur (her bulma isteğinde ağ adı çözümlemesi yapılmasın).
     private lazy var macName = cleanName(Host.current().localizedName ?? "Mac")
@@ -3188,7 +3313,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
+        Extras.restoreSpeaker()
+        // Menü çubuğu uygulamaları boştayken macOS zamanlayıcılarını ve ağını yavaşlatır (App Nap): takılmaların
+        // ve yanıtsız kalan bulma sorgularının bir nedeni. Mac'in uykuya geçmesini engellemez.
+        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                                                         reason: "Windows bağlantısı")
         startNetwork()
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            // Uyanınca ağ birkaç saniyede gelir.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self?.startDiscovery() }
+        }
         requestPermissions()
         // Güncelleme: açılıştan 1 dk sonra, sonra 6 saatte bir; indirilen sürüm oturum yokken kurulur.
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.checkForUpdate() }
@@ -3268,6 +3402,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Ağ
 
     private func startNetwork() {
+        startDiscovery()
+        startListener()
+    }
+
+    /// Bulma yanıtlayıcısını (yeniden) kurar; bağlantı noktası o an açılamazsa 5 sn'de bir dener.
+    private func startDiscovery() {
+        discovery = nil
         discovery = Discovery(port: agentPort) { [weak self] message, _ in
             guard let self, Store.accepting else { return nil }
             let code = Store.code
@@ -3280,6 +3421,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 .map { hmacHex(key: $0, message: signed) } ?? "-"
             return "AYNA1 HERE \(code) \(agentPort) \(proof) \(name)"
         }
+        if discovery == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                if let self, self.discovery == nil { self.startDiscovery() }
+            }
+        }
+    }
+
+    private func startListener() {
         do {
             // Nagle kapalı: küçük paketler (fare, yoklama yanıtı) bekletilmeden gider.
             let tcp = NWProtocolTCP.Options()
@@ -3288,6 +3437,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             params.allowLocalEndpointReuse = true
             let l = try NWListener(using: params, on: NWEndpoint.Port(rawValue: agentPort)!)
             l.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
+            // Dinleyici düşerse (ağ değişimi, uyku) yeniden kurulur; yoksa Mac'e bir daha bağlanılamazdı.
+            l.stateUpdateHandler = { [weak self, weak l] state in
+                guard case .failed = state else { return }
+                l?.cancel()
+                guard let self, let l, self.listener === l else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.startListener() }
+            }
             l.start(queue: .main)
             listener = l
         } catch {
@@ -3312,6 +3468,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func sessionStarted(_ s: Session) {
         pending.removeAll { $0 === s }
+        // Başarılı bağlantı deneme sınırına sayılmaz (Wi-Fi kopup duran bilgisayar "meşgul" yanıtı almasın).
+        if let i = handshakes.lastIndex(where: { $0.1 == s.ip }) { handshakes.remove(at: i) }
         active?.close()
         active = s
         updateIcon()
@@ -3515,6 +3673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         PhoneMirror.shutdown()
+        Extras.restoreSpeaker()
     }
 
     /// Uyarı, GCD ana kuyruğunun dışında açılır (açıkken oturumun ağ olayları durmasın).

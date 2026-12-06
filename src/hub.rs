@@ -31,8 +31,8 @@ const W: f32 = 400.0;
 const PAD: f32 = 16.0;
 const TITLE_H: f32 = 56.0;
 const IPHONE_H: f32 = 142.0;
-const MAC_H: f32 = 242.0;
-const GENERAL_H: f32 = 270.0;
+const MAC_H: f32 = 196.0;
+const GENERAL_H: f32 = 216.0;
 const GAP: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,11 +42,9 @@ enum Ctl {
     Slider,
     MacSwitch,
     MacButton,
-    Screens,
-    Quality,
+    Features,
     AutostartSwitch,
     ZoomSwitch,
-    ClipSwitch,
     Language,
     Update,
 }
@@ -245,7 +243,7 @@ pub fn show(hwnd: HWND) {
                 let s = util::scale(hwnd);
                 let (w, h) = ((W * s).round() as i32, (total_height() * s).round() as i32);
                 let x = work.left + (width(&work) - w) / 2;
-                let y = work.top + (height(&work) - h) / 2;
+                let y = (work.top + (height(&work) - h) / 2).max(work.top);
                 let _ = SetWindowPos(hwnd, HWND::default(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
@@ -268,12 +266,10 @@ struct Layout {
     mac: [f32; 4],
     mac_switch: [f32; 4],
     mac_button: [f32; 4],
-    screens: [f32; 4],
-    quality: [f32; 4],
+    features: [f32; 4],
     general: [f32; 4],
     autostart_switch: [f32; 4],
     zoom_switch: [f32; 4],
-    clip_switch: [f32; 4],
     language: [f32; 4],
     update: [f32; 4],
 }
@@ -293,12 +289,10 @@ fn layout(s: f32) -> Layout {
         mac: [x0, my, x1, my + MAC_H * s],
         mac_switch: sw(my + 18.0 * s),
         mac_button: [x0 + 16.0 * s, my + 78.0 * s, x1 - 16.0 * s, my + 112.0 * s],
-        screens: [x1 - (16.0 + 140.0) * s, my + 154.0 * s, x1 - 16.0 * s, my + 182.0 * s],
-        quality: [x1 - (16.0 + 140.0) * s, my + 200.0 * s, x1 - 16.0 * s, my + 228.0 * s],
+        features: [x0 + 16.0 * s, my + 146.0 * s, x1 - 16.0 * s, my + 180.0 * s],
         general: [x0, gy, x1, gy + GENERAL_H * s],
         autostart_switch: sw(gy + 13.0 * s),
         zoom_switch: sw(gy + 67.0 * s),
-        clip_switch: sw(gy + 229.0 * s),
         language: [x1 - (16.0 + 110.0) * s, gy + 121.0 * s, x1 - 16.0 * s, gy + 149.0 * s],
         update: [x1 - (16.0 + 110.0) * s, gy + 175.0 * s, x1 - 16.0 * s, gy + 203.0 * s],
     }
@@ -320,11 +314,9 @@ enum Action {
     Size(u32),
     ToggleMac,
     MacButton,
-    Screens,
-    Quality,
+    Features,
     Autostart,
     Zoom,
-    Clip,
     Language,
     Update,
     Paint,
@@ -438,14 +430,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             invalidate(hwnd);
         }
-        Action::Quality => {
-            macview::with_mac(|m| m.cycle_quality());
-            invalidate(hwnd);
-        }
-        Action::Screens => {
-            crate::macscreens::cycle_mode();
-            invalidate(hwnd);
-        }
+        Action::Features => crate::featview::show(),
         Action::Autostart => {
             util::set_autostart(!util::autostart_enabled());
             invalidate(hwnd);
@@ -453,10 +438,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         Action::Zoom => {
             let on = util::read_setting(ZOOM_SETTING) != Some(0);
             util::write_setting(ZOOM_SETTING, u32::from(!on));
-            invalidate(hwnd);
-        }
-        Action::Clip => {
-            macview::set_clipboard_enabled(!crate::clipboard::enabled());
             invalidate(hwnd);
         }
         Action::Language => {
@@ -480,6 +461,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 thread_local! {
     /// Bir güncelleme indirildi; uygulama kullanılmıyorken uygulanacak.
     static UPDATE_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Başarısız kurulum denemesi sayısı ve sonuncusunun anı.
+    static UPDATE_RETRY: std::cell::Cell<(u32, Option<std::time::Instant>)> = const { std::cell::Cell::new((0, None)) };
 }
 
 /// Ayarlar penceresinden ya da menüden: hemen denetler.
@@ -521,8 +504,28 @@ fn apply_update_when_idle() {
         if visible(mirror::CLASS) || visible(crate::macview::CLASS) || visible(CLASS) {
             return;
         }
-        UPDATE_PENDING.with(|p| p.set(false));
-        if update::apply() {
+        // Pencere gizli olsa da süren iş kesilmez: yansıtma, ses, kayıt, dosya aktarımı.
+        if mirror::streaming() || macview::busy() || crate::transfer::active() {
+            return;
+        }
+        // Başarısız deneme bir dakika sonra yinelenir; üçüncüden sonra yeniden denetlenir.
+        if UPDATE_RETRY.with(|r| r.get().1.is_some_and(|t: std::time::Instant| t.elapsed().as_secs() < 60)) {
+            return;
+        }
+        let tries = UPDATE_RETRY.with(|r| {
+            let n = r.get().0 + 1;
+            r.set((n, Some(std::time::Instant::now())));
+            n
+        });
+        let done = update::apply();
+        if done || tries >= 3 {
+            UPDATE_PENDING.with(|p| p.set(false));
+            UPDATE_RETRY.with(|r| r.set((0, None)));
+        }
+        if !done && tries >= 3 {
+            update::mark_failed();
+        }
+        if done {
             // Yeni sürüm bu süreç kapanınca açılır.
             match FindWindowW(mirror::CLASS, PCWSTR::null()) {
                 Ok(m) => {
@@ -561,11 +564,9 @@ impl Hub {
             (Ctl::Slider, [l.slider[0] - 8.0 * self.scale, l.slider[1] - 6.0 * self.scale, l.slider[2] + 8.0 * self.scale, l.slider[3] + 6.0 * self.scale]),
             (Ctl::MacSwitch, l.mac_switch),
             (Ctl::MacButton, l.mac_button),
-            (Ctl::Screens, l.screens),
-            (Ctl::Quality, l.quality),
+            (Ctl::Features, l.features),
             (Ctl::AutostartSwitch, l.autostart_switch),
             (Ctl::ZoomSwitch, l.zoom_switch),
-            (Ctl::ClipSwitch, l.clip_switch),
             (Ctl::Language, l.language),
             (Ctl::Update, if update::build() > 0 { l.update } else { [0.0; 4] }),
         ]
@@ -637,11 +638,9 @@ impl Hub {
             Some(Ctl::IPhoneSwitch) => Action::ToggleIPhone,
             Some(Ctl::MacSwitch) => Action::ToggleMac,
             Some(Ctl::MacButton) => Action::MacButton,
-            Some(Ctl::Screens) => Action::Screens,
-            Some(Ctl::Quality) => Action::Quality,
+            Some(Ctl::Features) => Action::Features,
             Some(Ctl::AutostartSwitch) => Action::Autostart,
             Some(Ctl::ZoomSwitch) => Action::Zoom,
-            Some(Ctl::ClipSwitch) => Action::Clip,
             Some(Ctl::Language) => Action::Language,
             Some(Ctl::Update) => Action::Update,
             _ => Action::Paint,
@@ -713,8 +712,7 @@ impl Hub {
             separator(&mut c, gb[0] + 16.0 * s, gb[2], gb[1] + 54.0 * s, p.separator, s);
             separator(&mut c, gb[0] + 16.0 * s, gb[2], gb[1] + 108.0 * s, p.separator, s);
             separator(&mut c, gb[0] + 16.0 * s, gb[2], gb[1] + 162.0 * s, p.separator, s);
-            separator(&mut c, gb[0] + 16.0 * s, gb[2], gb[1] + 216.0 * s, p.separator, s);
-            let mut buttons = vec![(Ctl::Language, l.language), (Ctl::Screens, l.screens), (Ctl::Quality, l.quality)];
+            let mut buttons = vec![(Ctl::Language, l.language), (Ctl::Features, l.features)];
             if update::build() > 0 {
                 buttons.push((Ctl::Update, l.update));
             }
@@ -725,7 +723,6 @@ impl Hub {
             }
             switch(&mut c, l.autostart_switch, util::autostart_enabled(), p.accent, p.switch_off, s);
             switch(&mut c, l.zoom_switch, util::read_setting(ZOOM_SETTING) != Some(0), p.accent, p.switch_off, s);
-            switch(&mut c, l.clip_switch, crate::clipboard::enabled(), p.accent, p.switch_off, s);
 
             blit(self.hwnd, w, h, &c, |mem| {
                 // Metinler.
@@ -756,13 +753,9 @@ impl Hub {
                     DT_LEFT,
                 );
 
-                text(mem, f.body, p.text, t("Ekranlar", "Screens"), [mb[0] + 16.0 * s, mb[1] + 155.0 * s, mb[2] - 160.0 * s, mb[1] + 181.0 * s], DT_LEFT);
-                text(mem, f.body, p.text, crate::macscreens::mode_label(crate::macscreens::mode()), l.screens, DT_CENTER);
-                text(mem, f.body, p.text, t("Görüntü kalitesi", "Picture quality"), [mb[0] + 16.0 * s, mb[1] + 201.0 * s, mb[2] - 160.0 * s, mb[1] + 227.0 * s], DT_LEFT);
-                text(mem, f.body, p.text, crate::mac::quality_label(crate::mac::quality()), l.quality, DT_CENTER);
+                text(mem, f.body, p.text, t("Özellikler: ses, kalite, güç, kısayollar…", "Features: sound, quality, power, shortcuts…"), l.features, DT_CENTER);
                 text(mem, f.body, p.text, t("Windows ile başlat", "Start with Windows"), [gb[0] + 16.0 * s, gb[1] + 14.0 * s, gb[2] - 80.0 * s, gb[1] + 40.0 * s], DT_LEFT);
                 text(mem, f.body, p.text, t("Dil", "Language"), [gb[0] + 16.0 * s, gb[1] + 122.0 * s, gb[2] - 140.0 * s, gb[1] + 148.0 * s], DT_LEFT);
-                text(mem, f.body, p.text, t("Mac ile pano paylaşımı", "Share clipboard with Mac"), [gb[0] + 16.0 * s, gb[1] + 230.0 * s, gb[2] - 80.0 * s, gb[1] + 256.0 * s], DT_LEFT);
                 text(mem, f.body, p.text, if crate::i18n::english() { "English" } else { "Türkçe" }, l.language, DT_CENTER);
                 let (update_line, button) = match &update_status {
                     update::Status::Idle if update::build() == 0 => (t("Geliştirme sürümü", "Development build").to_string(), t("Denetle", "Check")),
@@ -817,6 +810,10 @@ pub(crate) unsafe fn blit(hwnd: HWND, w: i32, h: i32, c: &Canvas, texts: impl Fn
 }
 
 pub(crate) unsafe fn text(dc: HDC, font: HFONT, color: [f32; 3], s: &str, b: [f32; 4], align: DRAW_TEXT_FORMAT) {
+    // Boş metnin geçersiz adresi DrawTextW'yi çökertir.
+    if s.is_empty() {
+        return;
+    }
     let old = SelectObject(dc, font);
     SetTextColor(dc, colorref(color));
     let mut r = to_rect(&b);
@@ -888,4 +885,18 @@ pub(crate) fn close_glyph(c: &mut Canvas, b: [f32; 4], rgb: [f32; 3], s: f32) {
         let d2 = ((dx + dy).abs() / std::f32::consts::SQRT_2 - t).max((dx - dy).abs() / std::f32::consts::SQRT_2 - len);
         fill(d1.min(d2))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_text_is_safe() {
+        unsafe {
+            let dc = CreateCompatibleDC(HDC::default());
+            text(dc, HFONT::default(), [0.0; 3], "", [0.0, 0.0, 10.0, 10.0], DT_LEFT);
+            let _ = DeleteDC(dc);
+        }
+    }
 }

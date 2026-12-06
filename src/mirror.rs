@@ -280,6 +280,11 @@ fn mirror_hwnd() -> HWND {
     HWND(MIRROR.with(|c| c.get()) as _)
 }
 
+/// iPhone şu an yansıtılıyor mu (pencere gizli olsa da).
+pub fn streaming() -> bool {
+    with(|m| m.video.is_some()).unwrap_or(false)
+}
+
 /// iPhone görüntüsü bundan sonra Mac üzerinden gelecek: açık pencere gizlenir. Açıktıysa true.
 pub fn hide_for_mac() -> bool {
     let hwnd = mirror_hwnd();
@@ -524,7 +529,9 @@ unsafe fn send_files(hwnd: HWND, paths: Vec<PathBuf>) {
                 let _ = PostMessageW(HWND(target as _), WM_APP_SENT, WPARAM(0), LPARAM(0));
             }
         };
+        let busy = transfer::Busy::new();
         let report = transfer::copy_all(&paths, &dest);
+        drop(busy);
         notify(summary(&report));
         if !report.files.is_empty() {
             watch_upload(&report.files, notify);

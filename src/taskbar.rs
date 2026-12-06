@@ -894,8 +894,27 @@ fn render_taskbar_icon(
 /// Uygulama logosu (assets/icon.ico gömülü): pencere başlığı, Alt+Tab, bildirim alanı.
 static APP_ICO: &[u8] = include_bytes!("../assets/icon.ico");
 
-/// Logodan `size` piksellik simge: istenen boyuta en yakın büyük görüntü kullanılır.
+thread_local! {
+    /// Boyut başına bir simge: pencereler yeniden kuruldukça simge tutamacı birikmesin.
+    static APP_ICONS: RefCell<Vec<(i32, isize)>> = const { RefCell::new(Vec::new()) };
+}
+
 pub fn app_icon(size: i32) -> HICON {
+    APP_ICONS.with(|c| {
+        let mut icons = c.borrow_mut();
+        if let Some((_, h)) = icons.iter().find(|i| i.0 == size) {
+            return HICON(*h as _);
+        }
+        let icon = load_icon(size);
+        if !icon.is_invalid() {
+            icons.push((size, icon.0 as isize));
+        }
+        icon
+    })
+}
+
+/// Logodan `size` piksellik simge: istenen boyuta en yakın büyük görüntü kullanılır.
+fn load_icon(size: i32) -> HICON {
     let ico = APP_ICO;
     let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
     let mut best: Option<(i32, usize, usize)> = None;

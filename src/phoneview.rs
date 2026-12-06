@@ -18,7 +18,7 @@ use crate::i18n::t;
 use crate::taskbar::{self, Device};
 use crate::{mac, macview, mirror, util};
 
-const CLASS: PCWSTR = w!("iPhoneAyna.MacIphone");
+pub const CLASS: PCWSTR = w!("iPhoneAyna.MacIphone");
 /// Görüntü boyutu gelene dek kullanılan oran (iPhone dikey).
 const DEFAULT_ASPECT: f32 = 9.0 / 19.5;
 

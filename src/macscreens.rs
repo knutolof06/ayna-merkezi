@@ -240,7 +240,12 @@ pub fn handle_click(show_only: bool) -> bool {
 
 /// Aynı ekran kipinde ana görüntüyü gösteren bir ek pencere açık mı (ana akış durmasın).
 pub fn mirror_visible() -> bool {
-    mode() == Mode::Mirror && with_all(|list| list.iter().any(|s| unsafe { IsWindowVisible(s.hwnd).as_bool() }))
+    mode() == Mode::Mirror && any_visible()
+}
+
+/// Açık bir ek ekran penceresi var mı.
+pub fn any_visible() -> bool {
+    with_all(|list| list.iter().any(|s| unsafe { IsWindowVisible(s.hwnd).as_bool() }))
 }
 
 struct Screen {

@@ -10,7 +10,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_NONE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW,
     NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -80,6 +80,36 @@ unsafe fn add(hwnd: HWND) {
     let _ = Shell_NotifyIconW(NIM_ADD, &d);
     d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
     let _ = Shell_NotifyIconW(NIM_SETVERSION, &d);
+}
+
+/// Windows bildirimi (Mac'ten gelen bildirimler).
+pub fn notify(title: &str, body: &str) {
+    let hwnd = WINDOW.with(|w| w.get());
+    if hwnd.is_invalid() {
+        return;
+    }
+    fn put<const N: usize>(dst: &mut [u16; N], s: &str) {
+        // Vekil çift ortasından kesilmesin diye karakter karakter.
+        let mut at = 0;
+        for c in s.chars() {
+            let mut b = [0u16; 2];
+            let u = c.encode_utf16(&mut b);
+            if at + u.len() >= N {
+                break;
+            }
+            dst[at..at + u.len()].copy_from_slice(u);
+            at += u.len();
+        }
+    }
+    let mut d = data(hwnd);
+    d.uFlags = NIF_INFO;
+    d.dwInfoFlags = NIIF_NONE;
+    put(&mut d.szInfoTitle, title);
+    // Boş metinli bildirim gösterilmez.
+    put(&mut d.szInfo, if body.is_empty() { " " } else { body });
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+    }
 }
 
 /// Çıkışta simge kaldırılır (Windows'ta artık simge kalmasın).

@@ -38,7 +38,7 @@ pub fn show(name: &str, folder: bool, count: usize) {
         if hwnd.is_invalid() {
             return;
         }
-        let label = if count > 1 { tf("{} öğe", "{} items", &[&count]) } else { name.to_string() };
+        let label = if count > 1 { tf("{} öğe", "{} items", &[&count]) } else if name.is_empty() { "?".to_string() } else { name.to_string() };
         // Önce imlecin olduğu monitöre taşınır: ölçek o monitörün DPI'ından alınsın.
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);

@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# One run at a time: releases must be published in version order ("latest" is what the apps install).
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 env:
   AYNA_BUILD: ${{ github.run_number }}
 

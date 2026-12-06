@@ -144,7 +144,7 @@ dosyalar inene dek simgesi ve adı Windows'ta imleci izler, sonra Windows'un sü
 
 **Ortak pano:** Bağlıyken bir tarafta kopyalanan metin ve resim öbür tarafta yapıştırılabilir. Kopyalanan
 dosyalar (onlar için sürükle-bırak) ve parola yöneticilerinin gizli işaretlediği içerik paylaşılmaz. Ayarlar ›
-"Mac ile pano paylaşımı" ile kapatılabilir.
+"Özellikler" penceresinden kapatılabilir.
 
 **Tek imleç:** Mac imleci görüntüye çizilmez; Windows imleci gecikmesiz kalır ama Mac'teki şeklini alır
 (yazı imleci, el, boyutlandırma okları).
@@ -154,7 +154,7 @@ penceresine hapsedilir ve gizlenir; farenin ham hareketi Mac'e göreli gider, ka
 bırakmak için **Ctrl'yi 10 saniye basılı tutun** (ekranda sayaç çıkar; oyuna Ctrl dışında hiçbir şey gitmez);
 yeniden kilitlemek için pencereye tıklayın. Pencereden çıkınca (Alt+Tab) kilit kendiliğinden açılır.
 
-**Birden çok monitör:** Ayarlar › Mac › "Ekranlar": "Tek pencere" (varsayılan), "Aynı ekran" (her ek monitördeki
+**Birden çok monitör:** Ayarlar › "Özellikler" › "Ekranlar": "Tek pencere" (varsayılan), "Aynı ekran" (her ek monitördeki
 Mac ikonu aynı Mac ekranını gösteren bir pencere açar) ya da "Ayrı ekranlar" (her ek monitör Mac'in ayrı bir
 ekranı olur, Windows'taki gibi dizilir; Mac masaüstü monitörlere yayılır). Pencereler yalnız o monitördeki Mac
 ikonuyla açılır; ikonun sağ tık menüsünden monitör Mac'ten kaldırılıp geri eklenebilir. Ayrı ekranlar güncel
@@ -184,8 +184,35 @@ kilitli. iPhone Mirroring ayarlarında kimlik doğrulama "otomatik" olmalı (yok
 parola sorar). Sanal ekran macOS'un belgelenmemiş bir özelliğidir; açılamazsa iPhone penceresi kapanır, bir
 bildirim gösterilir.
 
+### Özellikler penceresi
+
+Ayarlar › "Özellikler" aşağıdakilerin her birini açıp kapatır; Mac'in işlemci, bellek, disk ve ısı durumunu gösterir.
+
+- **Ses:** Mac'in sesi bu bilgisayarda çalar; istenirse Mac'in kendi hoparlörü bu sırada susar.
+- **Mikrofon** (varsayılan kapalı): Bu bilgisayarın mikrofonu Mac'e gider. Mac'te ücretsiz
+  [BlackHole](https://github.com/ExistentialAudio/BlackHole) sürücüsü kurulu olmalı ve Mac uygulamasında mikrofon
+  olarak seçilmelidir.
+- **Tam ekran ve mini pencere:** Tam ekranda köşede kare hızı ve gecikme görünür. Mini pencere sağ altta hep üstte
+  durur.
+- **Uygulama başlatıcısı:** Yazarak Mac'te uygulama, komut ya da web adresi açılır.
+- **Ekran görüntüsü ve kayıt:** Resimler / Videolar › "Ayna Merkezi" klasörüne PNG ve MP4 olarak kaydedilir. Fare
+  imleci yer almaz; kayıtta ses yalnız "Mac sesi bu bilgisayarda" açıkken olur.
+- **Güç:** Uyut, uyandır, kilitle, yeniden başlat, kapat. Uyandırma kablolu ağda güvenilirdir, Wi-Fi'de değişir.
+  Tamamen kapalı Apple çipli Mac ağdan açılamaz; bunun yerine "Mac'i uyut" kullanın.
+- **Birlikte kilitle / birlikte uyu** (varsayılan kapalı): Mac bu bilgisayarı izler.
+- **Mac bildirimleri** (deneysel, varsayılan kapalı).
+
+| Kısayol | İş |
+|---|---|
+| Ctrl+Alt+M | Mac penceresini aç / gizle |
+| Ctrl+Alt+F | Tam ekran |
+| Ctrl+Alt+K | Mini pencere |
+| Ctrl+Alt+P | Ekran görüntüsü |
+| Ctrl+Alt+R | Kaydı başlat / bitir |
+| Ctrl+Alt+L | Uygulama başlatıcısı |
+
 **Teknik:** Görüntü Mac'te ScreenCaptureKit ile yakalanıp VideoToolbox ile donanımda H.264'e kodlanır (en uzun
-kenar 1920 piksel, 60 kare/sn'ye kadar, ~12 Mbit/sn), Windows'ta GStreamer ile donanımda çözülür (UxPlay'in
+kenar kalite ayarına göre 1920, 2560 ya da 3840 piksel, 60 kare/sn'ye kadar), Windows'ta GStreamer ile donanımda çözülür (UxPlay'in
 `bin\uxplay` paketindeki kütüphaneler). Bağlantı şifrelidir: her oturumda geçici ECDH P-256 anahtar değişimi,
 HKDF-SHA256 ve yön başına AES-256-GCM. Ayrıntılı protokol `src/mac.rs` ve `mac-agent/Sources/main.swift`
 başındadır.
@@ -211,7 +238,6 @@ Güvenilen bilgisayarlar ve "Bağlantılara izin ver" anahtarı Ayna Ajan menüs
   sözde konsolda çalışır, çıktısı satır satır ve anında günlüğe düşer.
 - Mac bağlantısı yalnız aynı yerel ağda (aynı alt ağda) çalışır. Bilgisayarın IP adresi değişirse Mac'te
   "yeni bir adresten bağlanıyor" sorusu yeniden çıkar.
-- Mac'te yalnız ana ekran gösterilir; ses aktarılmaz.
 - Ayna Ajan imzasız (ad-hoc) olduğundan her yeni sürümde macOS Ekran Kaydı ve Erişilebilirlik izinlerini
   yeniden isteyebilir.
 - iOS 27+ için alternatif (henüz uygulanmadı): Apple'ın geliştirici kanalı (CoreDevice) Bluetooth ve Büyütme
@@ -230,7 +256,9 @@ girdi), `macview.rs` (Mac penceresi, kod ekranı, boyut penceresi), `gst.rs` (GS
 `crypto.rs` (CNG: ECDH, HKDF, AES-GCM), `mirror.rs` (iPhone penceresi, video gömme, girdi), `ble.rs` (HID over GATT), `hid.rs` (dokunmatik
 ekran + klavye + tüketici rapor tanımı), `taskbar.rs` (tüm görev çubuklarında cihaz ikonları), `buttons.rs`
 (kenar tuşları), `uxplay.rs` (AirPlay motoru), `transfer.rs` (iCloud Drive'a dosya gönderme), `toast.rs`
-(bildirim balonu), `corners.rs` (yumuşak köşe katmanı).
+(bildirim balonu), `corners.rs` (yumuşak köşe katmanı), `macextra.rs` (ses, kayıt, durum, bildirim iletileri),
+`features.rs` / `featview.rs` (özellik anahtarları ve penceresi), `actions.rs` (kısayol eylemleri), `launcher.rs`
+(uygulama başlatıcısı), `overlay.rs` (FPS göstergesi), `audio.rs` (WASAPI), `record.rs` (MP4), `wol.rs` (uyandırma).
 
 Mac yardımcısı: `mac-agent/` (Swift, AppKit + Network; `build.sh` evrensel .app ve .dmg üretir). Her `main`
 gönderiminde GitHub Actions Windows exe'sini ve Mac .dmg'sini derleyip artefakt olarak yükler

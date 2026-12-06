@@ -27,6 +27,9 @@ struct Api {
     buffer_fill: unsafe extern "C" fn(Ptr, usize, *const c_void, usize) -> usize,
     push_buffer: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
     set_window_handle: unsafe extern "C" fn(Ptr, usize),
+    get_bus: unsafe extern "C" fn(Ptr) -> Ptr,
+    pop_filtered: unsafe extern "C" fn(Ptr, c_int) -> Ptr,
+    message_unref: unsafe extern "C" fn(Ptr),
 }
 
 // İşlev işaretçileri iş parçacığından bağımsızdır.
@@ -38,6 +41,7 @@ static API: OnceLock<Option<Api>> = OnceLock::new();
 const GST_STATE_NULL: c_int = 1;
 const GST_STATE_PLAYING: c_int = 4;
 const GST_FLOW_OK: c_int = 0;
+const GST_MESSAGE_ERROR: c_int = 2;
 
 fn api() -> Option<&'static Api> {
     API.get_or_init(|| unsafe { load() }).as_ref()
@@ -84,6 +88,9 @@ unsafe fn load() -> Option<Api> {
         buffer_fill: f!(core, "gst_buffer_fill"),
         push_buffer: f!(app, "gst_app_src_push_buffer"),
         set_window_handle: f!(video, "gst_video_overlay_set_window_handle"),
+        get_bus: f!(core, "gst_element_get_bus"),
+        pop_filtered: f!(core, "gst_bus_pop_filtered"),
+        message_unref: f!(core, "gst_mini_object_unref"),
     };
     init(std::ptr::null_mut(), std::ptr::null_mut());
     // Kütüphaneler süreç boyunca açık kalır (GStreamer kapanışta boşaltılmayı desteklemiyor).
@@ -127,6 +134,24 @@ impl Player {
             (api.unref)(sink);
             (api.set_state)(pipeline, GST_STATE_PLAYING);
             Some(Player { pipeline, src })
+        }
+    }
+
+    /// Hat hata verip durdu mu (ekran kartı sıfırlandı, sürücü güncellendi): yenisi kurulmalı.
+    pub fn failed(&self) -> bool {
+        let Some(api) = api() else { return false };
+        unsafe {
+            let bus = (api.get_bus)(self.pipeline);
+            if bus.is_null() {
+                return false;
+            }
+            let message = (api.pop_filtered)(bus, GST_MESSAGE_ERROR);
+            (api.unref)(bus);
+            if message.is_null() {
+                return false;
+            }
+            (api.message_unref)(message);
+            true
         }
     }
 
