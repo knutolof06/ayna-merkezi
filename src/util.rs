@@ -4,6 +4,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, HWND, RECT};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    IsWindowVisible, SetForegroundWindow, SetWindowPos, HWND_TOP, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+};
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -11,6 +14,23 @@ pub fn wide(s: &str) -> Vec<u16> {
 
 pub fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)
+}
+
+/// Pencere yerleştirme bayrakları: açık pencere boyutu değişince öndeki pencerelerin üstüne çıkmaz.
+pub fn place_flags(hwnd: HWND) -> SET_WINDOW_POS_FLAGS {
+    if unsafe { IsWindowVisible(hwnd).as_bool() } {
+        SWP_NOACTIVATE | SWP_NOZORDER
+    } else {
+        SWP_NOACTIVATE
+    }
+}
+
+/// Kullanıcı pencereyi istedi: öne alır ve odağı verir.
+pub fn bring_front(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = SetForegroundWindow(hwnd);
+    }
 }
 
 pub fn scale(hwnd: HWND) -> f32 {
@@ -40,7 +60,8 @@ pub fn log(msg: &str) {
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        let _ = writeln!(f, "[{}] {msg}", t.as_secs());
+        // Tek yazışta: aynı anda yazan iş parçacıklarının satırları karışmasın.
+        let _ = f.write_all(format!("[{}] {msg}\n", t.as_secs()).as_bytes());
     }
 }
 

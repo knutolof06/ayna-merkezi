@@ -49,6 +49,10 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     STATE.with(|c| c.try_borrow_mut().ok().and_then(|mut o| o.as_mut().map(f)))
 }
 
+pub fn is_window(hwnd: HWND) -> bool {
+    with(|a| a.hwnd == hwnd).unwrap_or(false)
+}
+
 fn create() -> Option<HWND> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None).ok()?.into();

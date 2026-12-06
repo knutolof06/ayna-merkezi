@@ -156,7 +156,7 @@ unsafe fn place(hwnd: HWND) {
     let aspect = screen.map_or(DEFAULT_ASPECT, |s| s.0 as f32 / s.1.max(1) as f32);
     let Some((rect, radius)) = mirror::frame(hwnd, aspect) else { return };
     let (w, h) = (util::width(&rect), util::height(&rect));
-    let _ = SetWindowPos(hwnd, HWND_TOP, rect.left, rect.top, w, h, SWP_NOACTIVATE);
+    let _ = SetWindowPos(hwnd, HWND_TOP, rect.left, rect.top, w, h, util::place_flags(hwnd));
     let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
     // Başarılı olursa bölgenin sahibi sistemdir; başarısızsa biz sileriz.
     if SetWindowRgn(hwnd, rgn, true) == 0 {
@@ -174,7 +174,7 @@ pub fn show() {
     unsafe {
         place(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        util::bring_front(hwnd);
     }
     taskbar::set_view(Device::IPhone, hwnd);
     macview::with_mac(|m| m.set_phone_paused(false));

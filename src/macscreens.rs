@@ -270,6 +270,10 @@ fn with<R>(index: u8, f: impl FnOnce(&mut Screen) -> R) -> Option<R> {
     SCREENS.with(|c| c.try_borrow_mut().ok().and_then(|mut v| v.iter_mut().find(|s| s.index == index).map(f)))
 }
 
+pub fn is_window(hwnd: HWND) -> bool {
+    with_hwnd(hwnd, |_| ()).is_some()
+}
+
 fn with_hwnd<R>(hwnd: HWND, f: impl FnOnce(&mut Screen) -> R) -> Option<R> {
     SCREENS.with(|c| c.try_borrow_mut().ok().and_then(|mut v| v.iter_mut().find(|s| s.hwnd == hwnd).map(f)))
 }
@@ -391,7 +395,7 @@ unsafe fn place(hwnd: HWND, index: u8) {
     let hi = (work.right - margin - w).max(lo);
     let x = anchor.map_or(work.left + (util::width(&work) - w) / 2, |a| a.left).clamp(lo, hi);
     let y = work.bottom - margin - h;
-    let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOACTIVATE);
+    let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
     layout_video(hwnd);
 }
 
@@ -409,7 +413,7 @@ fn show(index: u8, monitor: &Monitor) {
     unsafe {
         place(hwnd, index);
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        util::bring_front(hwnd);
     }
     if mode() == Mode::Extended {
         macview::with_mac(|m| m.set_screen_paused(index, false));

@@ -113,7 +113,7 @@ impl Feature {
 
     pub fn detail(self) -> &'static str {
         match self {
-            Feature::Audio => t("Oyun, video ve müzik buradan duyulur", "Games, video and music play here"),
+            Feature::Audio => t("Kapalıyken kayıtlar da sessiz olur", "When off, recordings are silent too"),
             Feature::MuteMac => t("Ses iki yerden birden gelmesin", "So the sound isn't heard twice"),
             Feature::Mic => t("Mac'te ücretsiz BlackHole sürücüsü gerekir", "Needs the free BlackHole driver on the Mac"),
             Feature::Notify => t("Mac'e gelen bildirim sağ altta çıkar", "Shown at the bottom right"),

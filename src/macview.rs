@@ -189,6 +189,8 @@ fn with<R>(f: impl FnOnce(&mut View) -> R) -> Option<R> {
 fn clipboard_changed(hwnd: HWND) {
     let share = clipboard::enabled();
     if !share && !Feature::History.on() {
+        // Paylaşım yeniden açılınca eski dosyalar önerilmesin.
+        with(|v| v.mac.offer_files(Vec::new()));
         return;
     }
     let seq = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
@@ -349,7 +351,12 @@ pub fn set_feature(f: Feature, on: bool) {
             with(|v| v.mac.reset_replay());
             update_pause();
         }
-        Feature::Hotkeys => apply_hotkeys(),
+        Feature::Hotkeys => {
+            let taken = apply_hotkeys();
+            if !taken.is_empty() {
+                say(&tf("Başka bir uygulama kullanıyor: {}", "In use by another app: {}", &[&taken.join(", ")]));
+            }
+        }
         Feature::Audio | Feature::MuteMac | Feature::Mic | Feature::Notify | Feature::Awake => {
             with(|v| v.mac.apply_features());
         }
@@ -358,17 +365,21 @@ pub fn set_feature(f: Feature, on: bool) {
 }
 
 /// Ctrl+Alt kısayolları (her uygulamada çalışır).
-fn apply_hotkeys() {
+/// Başka bir uygulamanın tuttuğu kısayolları verir.
+fn apply_hotkeys() -> Vec<&'static str> {
     let hwnd = main_hwnd();
     let on = Feature::Hotkeys.on();
+    let mut taken = Vec::new();
     for (i, (action, key)) in actions::HOTKEYS.iter().enumerate() {
         unsafe {
             let _ = UnregisterHotKey(hwnd, i as i32 + 1);
             if on && RegisterHotKey(hwnd, i as i32 + 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, *key).is_err() {
                 util::log(&format!("Kısayol başka bir uygulamada: {}", action.shortcut()));
+                taken.push(action.shortcut());
             }
         }
     }
+    taken
 }
 
 /// Mac penceresinin yanında (gizliyse ikonun üstünde) kısa bildirim.
@@ -434,7 +445,11 @@ pub fn toggle_recording() {
         say(t("Mac'in görüntüsü henüz hazır değil.", "The Mac's picture is not ready yet."));
     }
     if started {
-        say(t("Kayıt başladı. Bitirmek için Ctrl+Alt+R.", "Recording. Press Ctrl+Alt+R to stop."));
+        say(if Feature::Hotkeys.on() {
+            t("Kayıt başladı. Bitirmek için Ctrl+Alt+R.", "Recording. Press Ctrl+Alt+R to stop.")
+        } else {
+            t("Kayıt başladı. Özellikler'den bitirilir.", "Recording. Stop it from Features.")
+        });
     }
 }
 
@@ -501,7 +516,7 @@ pub fn toggle() {
     }
     unsafe {
         let hwnd = main_hwnd();
-        if IsWindowVisible(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+        if IsWindowVisible(hwnd).as_bool() && (GetForegroundWindow() == hwnd || look() == Look::Mini) {
             hide(hwnd);
         } else {
             show(hwnd);
@@ -515,7 +530,13 @@ pub fn bring() {
         open();
         return;
     }
-    unsafe { show(main_hwnd()) }
+    unsafe {
+        let hwnd = main_hwnd();
+        // Mini pencere zaten üstte: büyütülmez.
+        if look() != Look::Mini || !IsWindowVisible(hwnd).as_bool() {
+            show(hwnd);
+        }
+    }
 }
 
 pub fn look() -> Look {
@@ -934,7 +955,7 @@ unsafe fn show(hwnd: HWND) {
     prepare();
     place(hwnd);
     let _ = ShowWindow(hwnd, SW_SHOW);
-    let _ = SetForegroundWindow(hwnd);
+    util::bring_front(hwnd);
     update_mode(hwnd);
     taskbar::refresh();
 }
@@ -958,7 +979,7 @@ unsafe fn place(hwnd: HWND) {
             let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromRect(&on, MONITOR_DEFAULTTONEAREST), &mut info);
             let r = info.rcMonitor;
-            let _ = SetWindowPos(hwnd, HWND_TOP, r.left, r.top, width(&r), height(&r), SWP_NOACTIVATE);
+            let _ = SetWindowPos(hwnd, HWND_TOP, r.left, r.top, width(&r), height(&r), util::place_flags(hwnd));
             layout(hwnd);
             return;
         }
@@ -1002,7 +1023,7 @@ unsafe fn place(hwnd: HWND) {
     let hi = (work.right - m - w).max(lo);
     let x = anchor.map_or(work.left + (width(&work) - w) / 2, |a| a.left).clamp(lo, hi);
     let y = work.bottom - m - h;
-    let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOACTIVATE);
+    let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
     layout(hwnd);
 }
 
@@ -1739,6 +1760,12 @@ impl View {
             let lp = LPARAM(((pt.y as u16 as isize) << 16) | (pt.x as u16 as isize));
             if over && SendMessageW(self.hwnd, WM_NCHITTEST, WPARAM(0), lp).0 == HTCLIENT as isize {
                 SetCursor(if new.is_invalid() { LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default() } else { new });
+            } else if !over {
+                // Ek ekran ya da uygulama penceresindeyse şekli o pencere uygular.
+                let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+                if macscreens::is_window(root) || appview::is_window(root) {
+                    let _ = PostMessageW(root, WM_SETCURSOR, WPARAM(root.0 as usize), LPARAM(((WM_MOUSEMOVE << 16) | HTCLIENT) as isize));
+                }
             }
             if !old.is_invalid() {
                 let _ = DestroyCursor(old);

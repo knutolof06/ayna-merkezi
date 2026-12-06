@@ -181,10 +181,11 @@ impl Extra {
         self.apps.lock().unwrap().clone()
     }
 
-    /// Liste büyüktür (simgeler): en çok 30 saniyede bir istenir.
+    /// Liste büyüktür (simgeler, birkaç MB): eldeyse en çok 5 dakikada bir yenilenir.
     pub fn may_ask_apps(&self) -> bool {
+        let wait = if self.apps().is_empty() { 30 } else { 300 };
         let mut asked = self.apps_asked.lock().unwrap();
-        let may = asked.map_or(true, |t| t.elapsed() > Duration::from_secs(30));
+        let may = asked.map_or(true, |t| t.elapsed() > Duration::from_secs(wait));
         if may {
             *asked = Some(Instant::now());
         }

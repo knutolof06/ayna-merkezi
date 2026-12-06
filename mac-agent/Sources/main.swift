@@ -1069,8 +1069,9 @@ enum Files {
         proc.standardOutput = pipe
         proc.standardError = FileHandle.nullDevice
         guard (try? proc.run()) != nil else { return desktop }
-        // İzin sorusu yanıtsız kalırsa beklemek sonsuza dek sürmesin.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 30) { if proc.isRunning { proc.terminate() } }
+        // İzin sorusu yanıtsız kalırsa dosyalar Masaüstü'ne gider. Uzun beklenmez: gelen veri birikince
+        // Windows 15 sn'de bağlantıyı koparır.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 8) { if proc.isRunning { proc.terminate() } }
         let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         proc.waitUntilExit()
         // Finder pencereleri önden arkaya sıralı gelir; noktayı içeren ilk pencere.
@@ -1197,6 +1198,7 @@ enum MainKeeper {
         let ok = standIn.apply(settings)
         // Kip listesi yenilenince istenen kip açıkça seçilir.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { selectMode() }
+        watchMode()
         return ok
     }
 
@@ -1207,7 +1209,48 @@ enum MainKeeper {
         let options = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
         guard let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode],
               let mode = modes.first(where: { isWanted($0) }) else { return }
-        CGDisplaySetDisplayMode(id, mode, nil)
+        // Kalıcı seçilir: macOS'un bu ekran için hatırladığı kip de bu olsun, eskisini geri yüklemesin.
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else { return }
+        _ = CGConfigureDisplayWithDisplayMode(config, id, mode, nil)
+        if CGCompleteDisplayConfiguration(config, .permanently) != .success { CGDisplaySetDisplayMode(id, mode, nil) }
+    }
+
+    /// macOS hatırladığı kipi birkaç saniye sonra da geri yükleyebilir (2K istenip 1920×1080'de kalıyordu): bir
+    /// dakika boyunca denetlenir, en çok 4 kez düzeltilir (ekran sürekli titremesin).
+    private static var modeTimer: Timer?
+    private static var modeTicks = 0
+    private static var modeFixes = 0
+    private static func watchMode() {
+        modeTimer?.invalidate()
+        modeTicks = 0
+        modeFixes = 0
+        let t = Timer(timeInterval: 3, repeats: true) { timer in
+            modeTicks += 1
+            guard users > 0, standIn != nil, modeTicks <= 20, modeFixes < 4 else {
+                timer.invalidate()
+                return
+            }
+            if !modeIsRight {
+                modeFixes += 1
+                selectMode()
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        modeTimer = t
+    }
+
+    /// Yedek açıkken Mac'e gerçek monitör takıldı: yedek kalkar, pencereler görünmeyen ekranda kalmaz.
+    /// Gerçek monitörün üretici numarası 16 bitliktir (EDID); macOS'un sahte ekranınınki değildir.
+    static func dropIfMonitor() -> Bool {
+        guard settled, let id = standIn?.displayID, CGDisplayIsActive(id) != 0,
+              activeDisplays().contains(where: {
+                  let v = CGDisplayVendorNumber($0)
+                  return v != vendor && v > 0 && v < 0xFFFF
+              }) else { return false }
+        standIn = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { arrange() }
+        return true
     }
 
     private static func isWanted(_ m: CGDisplayMode) -> Bool {
@@ -1223,7 +1266,9 @@ enum MainKeeper {
 
     /// Ana ekranın şu anki gerçek piksel boyutu (günlük için).
     static var currentPixels: String {
-        CGDisplayCopyDisplayMode(CGMainDisplayID()).map { "\($0.pixelWidth)×\($0.pixelHeight)" } ?? "?"
+        let size = CGDisplayCopyDisplayMode(CGMainDisplayID()).map { "\($0.pixelWidth)×\($0.pixelHeight)" } ?? "?"
+        let role = standIn == nil ? "yedek yok" : standIn?.displayID == CGMainDisplayID() ? "yedek ekran" : "yedek ana ekran değil"
+        return "\(size) (\(role), \(activeDisplays().count) ekran)"
     }
 
     static func release() {
@@ -1259,7 +1304,10 @@ enum MainKeeper {
         let waited = Date().timeIntervalSince(since)
         if !activeDisplays().contains(original) {
             settled = CGDisplayIsActive(standIn.displayID) != 0 || waited > 5
-            if settled { selectMode() }
+            if settled {
+                selectMode()
+                watchMode()
+            }
             return settled
         }
         // "Özgün" ekran kalkmakta olan eski sanal ekranımızsa Mac'te monitör var demek değildir.
@@ -1279,7 +1327,8 @@ enum MainKeeper {
     /// Ana ekran (yedek varsa o) 0,0'da; ek ekranlar Windows'taki yerlerinde; görünmez ekranlar hepsinin
     /// sağında (fare oraya kendiliğinden kaymaz, masaüstü oraya geçmez).
     static func arrange() {
-        let main = standIn?.displayID ?? CGMainDisplayID()
+        // Yedek yoksa ana ekran Mac'in kendi ekranıdır (listenin ilki ana ekrandır), bizimkiler olmaz.
+        let main = standIn?.displayID ?? activeDisplays().first(where: { CGDisplayVendorNumber($0) != vendor }) ?? CGMainDisplayID()
         guard CGMainDisplayID() != main || !origins.isEmpty || !hidden.isEmpty else { return }
         var right = CGDisplayBounds(main).width
         for (id, p) in origins where id != main {
@@ -2409,6 +2458,11 @@ final class Session {
         restartCapture()
         phone?.refresh()
         appMirror?.refresh()
+        // Uyanma gibi geçici durumlarda macOS'un kendi sahte ekranı kısa süre görünebilir: 5 sn beklenir.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard let self, self.stage == .streaming, MainKeeper.dropIfMonitor() else { return }
+            self.remoteLog("Mac'e monitör takılmış: yedek ekran kapatıldı")
+        }
     }
 
     /// Yakalama durdu. Ekran düzeni değişince macOS akışı durdurabilir: uyarı açılmaz, yeniden başlatılır.
@@ -2581,6 +2635,10 @@ final class Session {
             guard let self, self.stage == .streaming else { return }
             self.remoteLog("Ana ekran: \(MainKeeper.currentPixels)")
             if !self.wantedScreens.isEmpty { self.applyScreens() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.stage == .streaming else { return }
+            self.remoteLog("Ana ekran (15 sn sonra): \(MainKeeper.currentPixels)")
         }
     }
 
@@ -2768,8 +2826,19 @@ final class Session {
     }
 
     private func screenCaptureFailed(_ index: UInt8) {
-        guard stage == .streaming, let s = screens[index], allowRestart(&screenRestarts[index, default: []]) else { return }
+        guard stage == .streaming, let s = screens[index] else { return }
         s.capturer?.stop()
+        guard allowRestart(&screenRestarts[index, default: []]) else {
+            // Sık başarısızlıkta pes edilmez, ara verilir.
+            let dead = s.capturer
+            remoteLog("Ek ekran \(index): yakalama sık duruyor, 10 sn sonra yeniden denenecek")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak s] in
+                guard let self, let s, self.stage == .streaming, self.screens[index] === s, s.capturer === dead else { return }
+                s.capturer = nil
+                self.startScreenTimer()
+            }
+            return
+        }
         s.capturer = nil
         startScreenTimer()
     }
@@ -3242,7 +3311,9 @@ final class Session {
         b.done &+= 1
         if !placed { b.failed = true }
         batches[f.batch] = b
-        send(Data([0x35] + be32(f.batch) + be16(b.done)) + Data(b.dest.path.utf8))
+        // Dosya tam geldi ama yazılamadı (klasör izni, dolu disk): klasör adı boş gider, Windows bunu söyler.
+        let refused = !placed && (f.handle == nil || f.remaining == 0)
+        send(Data([0x35] + be32(f.batch) + be16(b.done)) + Data((refused ? "" : b.dest.path).utf8))
     }
 
     private func discard(_ f: IncomingFile) {

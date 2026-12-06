@@ -218,6 +218,14 @@ fn paste(shared: &Arc<Shared>, notify: isize, only_small: bool) {
             return;
         }
         m.paste_wanted.store(false, Ordering::SeqCst);
+        let say = |text: String| {
+            *shared.note.lock().unwrap() = Some(text);
+            post_files(notify, FILES_NOTE);
+        };
+        if bytes > SMALL_COPY {
+            say(tf("{} dosya Mac'e gönderiliyor…", "Sending {} files to the Mac…", &[&files.len()]));
+        }
+        let empty = files.is_empty();
         let cut = files.len() > MAX_ITEMS;
         files.truncate(MAX_ITEMS);
         let batch = crypto::random::<4>().map_or(1, u32::from_be_bytes);
@@ -261,14 +269,15 @@ fn paste(shared: &Arc<Shared>, notify: isize, only_small: bool) {
             None
         } else if cut {
             Some(tf("En çok {} dosya yapıştırılır; kalanlar kopyalanmadı.", "At most {} files are pasted; the rest were not copied.", &[&MAX_ITEMS]))
+        } else if empty {
+            Some(i18n::t("Kopyalanan klasör boş.", "The copied folder is empty.").to_string())
         } else if !whole {
             Some(i18n::t("Kopyalanan dosyalar Mac'e gönderilemedi.", "The copied files could not be sent to the Mac.").to_string())
         } else {
             None
         };
         if let Some(text) = problem {
-            *shared.note.lock().unwrap() = Some(text);
-            post_files(notify, FILES_NOTE);
+            say(text);
         }
     });
 }

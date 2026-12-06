@@ -29,7 +29,7 @@
   0x43 APPWIN_VIDEO [bayrak][Annex-B], 0x44 APPWIN_STATE [gen][yük] ya da [0][0][metin] (kapandı); açıkken 5. bayt = nokta başına piksel.
 
 ## Sonraki Adım
-Commit edildi. Push onayı iste; sonra CI (Swift ilk kez derlenir) ve kullanıcının Mac denemesi.
+Push öncesi genel denetim yapıldı, düzeltmeler commit edildi. Push edildi: CI (Swift ilk kez derlenir) ve kullanıcının Mac denemesi. Açık karar: eşleşmiş bilgisayarın IP adresi değişince Mac onay soruyor.
 
 ## İlerleme
 - [x] Rust: mac/more.rs, auto.rs, history.rs, shortcut.rs, record::Replay, clipboard dosya, features/actions/launcher yamaları

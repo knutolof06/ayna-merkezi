@@ -120,7 +120,9 @@ fn ask(text: &str) -> bool {
 
 /// Arayüz iş parçacığında ve pencere durumu ödünç alınmadan çağrılır (soru kutusu ileti pompalar).
 pub fn run(action: Action) {
-    if action.needs_mac() && !macview::connected() {
+    // Bağlantı kopsa da oyun kipinden çıkılabilir.
+    let leaving = action == Action::Game && auto::game();
+    if action.needs_mac() && !leaving && !macview::connected() {
         macview::say(t("Önce Mac'e bağlanın.", "Connect to the Mac first."));
         return;
     }

@@ -150,7 +150,10 @@ fn web(query: &str) -> Option<Item> {
     }
     let host = q.split('/').next().unwrap_or("");
     let tld = host.rsplit('.').next().unwrap_or("");
-    let domain = !q.contains(' ') && host.contains('.') && !host.starts_with('.') && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic());
+    // "rapor.pdf" adres değil, aranan dosyadır.
+    const FILES: &str = " pdf doc docx xls xlsx ppt pptx txt rtf csv json xml html png jpg jpeg gif heic webp svg psd tif tiff mov avi mkv wav zip rar gz dmg pkg pages numbers key ";
+    let file = FILES.contains(&format!(" {} ", tld.to_ascii_lowercase()));
+    let domain = !q.contains(' ') && !file && host.contains('.') && !host.starts_with('.') && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic());
     if domain {
         return Some(Item::Web(format!("https://{q}"), tf("Mac'te aç: {}", "Open on the Mac: {}", &[&q])));
     }
@@ -598,7 +601,7 @@ impl Launcher {
                 let (color, dim) = if on { ([1.0; 3], [0.9; 3]) } else { (p.text, p.secondary) };
                 let (name, hint) = match &self.items[*i] {
                     Item::App(a) => (a.name.as_str(), String::new()),
-                    Item::Do(a) => (a.title(), a.shortcut().into()),
+                    Item::Do(a) => (a.title(), if Feature::Hotkeys.on() { a.shortcut() } else { "" }.into()),
                     Item::Web(_, label) => (label.as_str(), String::new()),
                     Item::File(_, _, f) => (f.name(), f.place()),
                     Item::Clip(i) => (i.label.as_str(), if i.mac { "Mac" } else { "Windows" }.into()),
@@ -686,6 +689,7 @@ mod tests {
         };
         assert_eq!(url("github.com/x"), "https://github.com/x");
         assert_eq!(url("https://a.b"), "https://a.b");
+        assert_eq!(url("rapor.pdf"), "https://www.google.com/search?q=rapor%2Epdf");
         assert_eq!(url("hava ç"), "https://www.google.com/search?q=hava%20%C3%A7");
         assert_eq!(url("3.5"), "https://www.google.com/search?q=3%2E5");
         assert_eq!(url("  "), "");

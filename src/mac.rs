@@ -303,6 +303,8 @@ struct Batch {
     expected: usize,
     done: usize,
     broken: usize,
+    /// Mac'in yazamadıkları (klasör izni, dolu disk).
+    refused: usize,
     /// Yapıştırma için: bittiğinde "kopyalandı" bildirilmez.
     quiet: bool,
 }
@@ -545,6 +547,8 @@ impl Mac {
             }
             files.truncate(MAX_ITEMS);
             if files.is_empty() {
+                *shared.note.lock().unwrap() = Some(i18n::t("Gönderilecek dosya yok.", "There are no files to send.").into());
+                post_files(notify, FILES_NOTE);
                 return;
             }
             let batch = crypto::random::<4>().map_or(1, u32::from_be_bytes);
@@ -975,6 +979,7 @@ impl Mac {
                     }
                     Ok(false) => {
                         // Bağlantı koptu (ağ, uyku).
+                        util::log("Mac bağlantısı koptu.");
                         inner.dropped = true;
                         inner.state = State::Failed(i18n::t("Mac bağlantısı koptu; yeniden bağlanılıyor…", "Connection to the Mac was lost; reconnecting…").into());
                     }
@@ -1010,6 +1015,7 @@ impl Mac {
         };
         if let Some(tx) = tx {
             let _ = tx.send(vec![MSG_LEAVE]);
+            util::log("Mac oturumu bu bilgisayardan kapatıldı.");
             session_ended(&self.shared, self.notify.0 as isize);
         }
         if let Some(s) = socket {
@@ -1748,8 +1754,17 @@ fn finish_batch(shared: &Shared, batches: &mut HashMap<u32, Batch>, batch: u32, 
     if batches.get(&batch).is_none_or(|b| b.done < b.expected && b.expected > 0) {
         return;
     }
-    let Some(Batch { done, broken, quiet, .. }) = batches.remove(&batch) else { return };
+    let Some(Batch { done, broken, refused, quiet, .. }) = batches.remove(&batch) else { return };
     if quiet {
+        return;
+    }
+    if refused > 0 {
+        *shared.note.lock().unwrap() = Some(tf(
+            "{} dosya Mac'e yazılamadı (klasör izni ya da dolu disk).",
+            "{} files could not be written on the Mac (folder permission or full disk).",
+            &[&refused],
+        ));
+        post_files(notify, FILES_NOTE);
         return;
     }
     if broken > 0 {
@@ -1866,9 +1881,7 @@ fn mark_program(path: &Path) {
     if !ext.is_empty() && PROGRAMS.contains(&format!(" {ext} ")) {
         let mut zone = path.as_os_str().to_owned();
         zone.push(":Zone.Identifier");
-        let _ = std::fs::write(zone, "[ZoneTransfer]
-ZoneId=3
-");
+        let _ = std::fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
     }
 }
 
@@ -1995,6 +2008,7 @@ fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
             let mut batches = shared.batches.lock().unwrap();
             if let Some(entry) = batches.get_mut(&batch) {
                 entry.done = count;
+                entry.refused += usize::from(dest.is_empty());
                 finish_batch(shared, &mut batches, batch, Some(&dest), notify);
             }
         }

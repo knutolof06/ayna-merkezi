@@ -23,7 +23,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, ResumeThread,
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, ResumeThread,
     UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTUPINFOEXW,
 };
@@ -105,10 +105,20 @@ pub struct Engine {
     pid_scan: Option<Instant>,
     job: HANDLE,
     last_start: Option<Instant>,
+    /// Art arda bir dakikadan kısa süren çalışmalar.
+    quick_exits: u32,
     /// UxPlay'in paylaşılan ayar dosyasının bizden önceki içeriği (dosya yoksa None);
     /// çıkışta geri yazılır, başka bir uxplay-windows kurulumunun ayarları bozulmasın.
     original_args: Option<Option<Vec<u8>>>,
     geometry: Option<Geometry>,
+}
+
+/// UxPlay günlüğünün son üç satırı (kapanma nedeni için).
+fn last_lines(log: &[u8]) -> String {
+    let text = String::from_utf8_lossy(&log[log.len().saturating_sub(4000)..]).into_owned();
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
+    tail.chars().filter(|c| !c.is_control()).take(400).collect()
 }
 
 impl Engine {
@@ -124,6 +134,7 @@ impl Engine {
             pid_scan: None,
             job: HANDLE::default(),
             last_start: None,
+            quick_exits: 0,
             original_args: None,
             geometry: None,
         }
@@ -170,16 +181,28 @@ impl Engine {
         Some(pid)
     }
 
-    /// Çalışmıyorsa başlatır, kapandıysa 3 sn aralıkla yeniden başlatır.
+    /// Çalışmıyorsa başlatır, kapandıysa yeniden başlatır.
     pub fn ensure_running(&mut self) {
         if let Some(r) = &self.running {
             if unsafe { WaitForSingleObject(r.process, 0) } != WAIT_OBJECT_0 {
                 return;
             }
-            util::log("UxPlay kapandı; yeniden başlatılıyor (nedeni %TEMP%\\iPhoneAyna-uxplay.prev.log içinde).");
+            let mut code = 0;
+            unsafe {
+                let _ = GetExitCodeProcess(r.process, &mut code);
+            }
+            let lived = self.last_start.map_or(Duration::ZERO, |t| t.elapsed());
+            self.quick_exits = if lived < Duration::from_secs(60) { (self.quick_exits + 1).min(5) } else { 0 };
+            util::log(&format!(
+                "UxPlay kapandı (kod {code:#x}, {} sn çalıştı); yeniden başlatılacak. Son satırlar: {}",
+                lived.as_secs(),
+                last_lines(&std::fs::read(log_path()).unwrap_or_default())
+            ));
             self.stop_running();
         }
-        if self.last_start.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+        // Açılır açılmaz kapanıyorsa deneme giderek seyrekleşir (3, 3, 6, 12… en çok 48 sn).
+        let wait = Duration::from_secs(3 << self.quick_exits.saturating_sub(1));
+        if self.last_start.is_some_and(|t| t.elapsed() < wait) {
             return;
         }
         if self.problem().is_some() {
@@ -566,7 +589,7 @@ fn write_arguments() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Geometry, VtFilter};
+    use super::{last_lines, Geometry, VtFilter};
 
     #[test]
     fn parses_geometry_line() {
@@ -576,6 +599,12 @@ mod tests {
         assert!(Geometry::parse("Begin streaming to GStreamer video pipeline").is_none());
         // Bir değer bozuksa diğerleri kaymaz, geometri reddedilir.
         assert!(Geometry::parse("width_source = x height_source = 2560.0 width = 1178.0 height = 2560.0").is_none());
+    }
+
+    #[test]
+    fn keeps_the_last_log_lines() {
+        assert_eq!(last_lines(b"bir\r\n\r\niki\r\n uc \r\ndort\r\n"), "iki | uc | dort");
+        assert_eq!(last_lines(b""), "");
     }
 
     #[test]
