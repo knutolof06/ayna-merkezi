@@ -2391,6 +2391,8 @@ struct Sizer {
     hwnd: HWND,
     scale: f32,
     fonts: Fonts,
+    /// Hoparlör simgesi.
+    icons: HFONT,
     dragging: bool,
     /// Üstünde durulan düğme (`SizerButton`).
     hover: Option<SizerButton>,
@@ -2401,6 +2403,8 @@ const SIZER_H: f32 = 282.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SizerButton {
+    /// Mac'in hoparlörünü sustur / aç (başlıktaki simge).
+    Speaker,
     Phone,
     Connection,
     Full,
@@ -2416,6 +2420,14 @@ thread_local! {
     static SIZER_SCREEN: Cell<bool> = const { Cell::new(false) };
 }
 
+fn icon_font(scale: f32) -> HFONT {
+    let mut lf = LOGFONTW { lfHeight: -(16.0 * scale).round() as i32, lfQuality: ANTIALIASED_QUALITY, ..Default::default() };
+    for (dst, src) in lf.lfFaceName.iter_mut().zip("Segoe MDL2 Assets".encode_utf16()) {
+        *dst = src;
+    }
+    unsafe { CreateFontIndirectW(&lf) }
+}
+
 /// Menüde ek monitör düğmesi var mı (çoklu ekran kipi ve ikon ek monitörde).
 fn sizer_screen_row() -> bool {
     SIZER_SCREEN.with(|c| c.get())
@@ -2425,12 +2437,13 @@ fn sizer_height() -> f32 {
     SIZER_H + if sizer_screen_row() { 44.0 } else { 0.0 }
 }
 
-/// Kaydırıcı ve düğmeler: iPhone kipi, bağlantı, (ek monitör), ayarlar | çık.
+/// Kaydırıcı ve düğmeler: hoparlör simgesi, iPhone kipi, bağlantı, (ek monitör), ayarlar | çık.
 fn sizer_layout(s: f32) -> ([f32; 4], Vec<(SizerButton, [f32; 4])>) {
     let slider = [20.0 * s, 64.0 * s, (SIZER_W - 20.0) * s, 84.0 * s];
     let mid = SIZER_W / 2.0;
     let row = |top: f32| [16.0 * s, top * s, (SIZER_W - 16.0) * s, (top + 34.0) * s];
-    let mut buttons = vec![(SizerButton::Phone, row(102.0)), (SizerButton::Connection, row(146.0))];
+    let speaker = [(SIZER_W - 50.0) * s, 11.0 * s, (SIZER_W - 16.0) * s, 41.0 * s];
+    let mut buttons = vec![(SizerButton::Speaker, speaker), (SizerButton::Phone, row(102.0)), (SizerButton::Connection, row(146.0))];
     let mut y = 190.0;
     buttons.push((SizerButton::Full, [16.0 * s, y * s, (mid - 5.0) * s, (y + 34.0) * s]));
     buttons.push((SizerButton::Mini, [(mid + 5.0) * s, y * s, (SIZER_W - 16.0) * s, (y + 34.0) * s]));
@@ -2530,7 +2543,7 @@ unsafe fn show_sizer() {
             let dark = BOOL::from(true);
             let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
             let scale = util::scale(h);
-            SIZER.with(|c| *c.borrow_mut() = Some(Sizer { hwnd: h, scale, fonts: Fonts::new(scale), dragging: false, hover: None }));
+            SIZER.with(|c| *c.borrow_mut() = Some(Sizer { hwnd: h, scale, fonts: Fonts::new(scale), icons: icon_font(scale), dragging: false, hover: None }));
             h
         }
     };
@@ -2549,6 +2562,7 @@ unsafe fn show_sizer() {
             if (z.scale - s).abs() > 0.01 {
                 z.fonts.delete();
                 z.fonts = Fonts::new(s);
+                let _ = DeleteObject(std::mem::replace(&mut z.icons, icon_font(s)));
                 z.scale = s;
             }
         }
@@ -2613,8 +2627,16 @@ unsafe extern "system" fn sizer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 return LRESULT(0);
             }
             let Some(button) = sizer_button_at(s, x, y) else { return LRESULT(0) };
+            if button == SizerButton::Speaker && Feature::Audio.on() {
+                // Menü açık kalır, simge değişir.
+                set_feature(Feature::MuteMac, !Feature::MuteMac.on());
+                hub::invalidate(hwnd);
+                return LRESULT(0);
+            }
             let _ = ShowWindow(hwnd, SW_HIDE);
             match button {
+                // Mac'in sesi yalnız Mac'ten geliyor: susturulsa hiçbir yerden duyulmazdı.
+                SizerButton::Speaker => say(t("Önce Özellikler'den \"Mac sesi bu bilgisayarda\" açılmalı.", "First turn on \"Mac sound on this PC\" in Features.")),
                 SizerButton::Phone => toggle_phone(),
                 SizerButton::Connection => {
                     if connected() {
@@ -2642,6 +2664,13 @@ unsafe extern "system" fn sizer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 set_size(sizer_value(s, x));
                 hub::invalidate(hwnd);
             } else {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut track);
                 let over = sizer_button_at(s, x, y);
                 let changed = SIZER.with(|c| {
                     c.borrow_mut().as_mut().is_some_and(|z| {
@@ -2654,6 +2683,11 @@ unsafe extern "system" fn sizer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                     hub::invalidate(hwnd);
                 }
             }
+            LRESULT(0)
+        }
+        hub::WM_MOUSELEAVE => {
+            SIZER.with(|c| c.borrow_mut().as_mut().map(|z| z.hover = None));
+            hub::invalidate(hwnd);
             LRESULT(0)
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
@@ -2685,9 +2719,13 @@ unsafe fn paint_sizer(hwnd: HWND, s: f32) {
     c.fill_background(p.card, 1.0);
     let frac = (pct - SIZE_MIN) as f32 / (SIZE_MAX - SIZE_MIN) as f32;
     slider(&mut c, sl, frac, true, &p, s, dragging);
+    let audio = Feature::Audio.on();
+    let muted = audio && Feature::MuteMac.on();
     let mut labels: Vec<(&str, [f32; 4], [f32; 3])> = Vec::new();
     for (kind, b) in buttons {
         let (fill_color, label, text_color) = match kind {
+            SizerButton::Speaker if muted => (p.accent, "\u{E74F}", [1.0, 1.0, 1.0]),
+            SizerButton::Speaker => (p.field, "\u{E767}", if audio { p.text } else { p.secondary }),
             SizerButton::Phone => (
                 p.field,
                 if phone_on { t("iPhone'u Mac üzerinden kapat", "Stop iPhone via Mac") } else { t("iPhone'u Mac üzerinden göster", "Show iPhone via Mac") },
@@ -2719,10 +2757,18 @@ unsafe fn paint_sizer(hwnd: HWND, s: f32) {
     SIZER.with(|cell| {
         if let Some(z) = cell.borrow().as_ref() {
             hub::blit(hwnd, w, h, &c, |mem| {
-                text(mem, z.fonts.name, p.text, t("Mac ekran boyutu", "Mac screen size"), [20.0 * s, 14.0 * s, w as f32 - 20.0 * s, 38.0 * s], DT_LEFT);
-                text(mem, z.fonts.body, p.secondary, &crate::i18n::tf("%{}", "{}%", &[&pct]), [20.0 * s, 14.0 * s, w as f32 - 20.0 * s, 38.0 * s], DT_RIGHT);
-                for (label, b, color) in &labels {
-                    text(mem, z.fonts.body, *color, label, *b, DT_CENTER);
+                let head = [20.0 * s, 14.0 * s, w as f32 - 60.0 * s, 38.0 * s];
+                if hover == Some(SizerButton::Speaker) {
+                    // Simgenin ne olduğu başlıkta yazar.
+                    let state = if muted { t("Mac hoparlörü kapalı", "Mac speaker is off") } else { t("Mac hoparlörü açık", "Mac speaker is on") };
+                    text(mem, z.fonts.name, p.text, state, head, DT_LEFT);
+                } else {
+                    text(mem, z.fonts.name, p.text, t("Mac ekran boyutu", "Mac screen size"), head, DT_LEFT);
+                    text(mem, z.fonts.body, p.secondary, &crate::i18n::tf("%{}", "{}%", &[&pct]), head, DT_RIGHT);
+                }
+                for (i, (label, b, color)) in labels.iter().enumerate() {
+                    // İlk düğme hoparlör simgesidir.
+                    text(mem, if i == 0 { z.icons } else { z.fonts.body }, *color, label, *b, DT_CENTER);
                 }
             });
         }
