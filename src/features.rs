@@ -1,7 +1,7 @@
 //! Açılıp kapatılabilen özellikler (Ayarlar › Özellikler). Her biri kayıt defterinde bir ayardır.
 //! Gizliliğe ya da başka bir cihazın durumuna dokunanlar (mikrofon, bildirimler, pano geçmişi,
 //! birlikte kilitle/uyut)
-//! varsayılan kapalıdır.
+//! varsayılan kapalıdır. Bilgisayar kapanınca Mac'in uyuması açıktır (kullanıcı isteği).
 
 use windows::core::{w, PCWSTR};
 
@@ -30,6 +30,8 @@ pub enum Feature {
     SyncLock,
     /// Bu bilgisayar uyuyunca Mac uyur, uyanınca Mac de uyandırılır.
     SyncSleep,
+    /// Bu bilgisayar kapatılınca Mac uyur (yeniden başlatma ve oturum kapatma sayılmaz).
+    OffSleep,
     /// Pano paylaşımı (`clipboard` modülünün ayarı).
     Clipboard,
     /// Kopyalanan dosyalar da panoyla taşınır.
@@ -43,7 +45,7 @@ pub enum Feature {
 }
 
 /// Özellikler penceresindeki sıra.
-pub const ALL: [Feature; 15] = [
+pub const ALL: [Feature; 16] = [
     Feature::Audio,
     Feature::MuteMac,
     Feature::Mic,
@@ -59,6 +61,7 @@ pub const ALL: [Feature; 15] = [
     Feature::AutoWake,
     Feature::SyncLock,
     Feature::SyncSleep,
+    Feature::OffSleep,
 ];
 
 impl Feature {
@@ -74,6 +77,7 @@ impl Feature {
             Feature::Overlay => (w!("OzGosterge"), true),
             Feature::SyncLock => (w!("OzBirlikteKilit"), false),
             Feature::SyncSleep => (w!("OzBirlikteUyku"), false),
+            Feature::OffSleep => (w!("OzKapaninca"), true),
             Feature::Clipboard => (w!("PanoPaylas"), true),
             Feature::ClipFiles => (w!("OzDosyaPano"), true),
             Feature::Replay => (w!("OzTekrar"), true),
@@ -103,6 +107,7 @@ impl Feature {
             Feature::Overlay => t("Tam ekranda FPS göstergesi", "FPS overlay in full screen"),
             Feature::SyncLock => t("Birlikte kilitle", "Lock together"),
             Feature::SyncSleep => t("Birlikte uyu, birlikte uyan", "Sleep and wake together"),
+            Feature::OffSleep => t("Bilgisayar kapanınca Mac uyusun", "Sleep the Mac at shutdown"),
             Feature::Clipboard => t("Pano paylaşımı", "Shared clipboard"),
             Feature::ClipFiles => t("Dosyaları kopyala / yapıştır", "Copy and paste files"),
             Feature::Replay => t("Son 30 saniyeyi hazır tut", "Keep the last 30 seconds"),
@@ -123,6 +128,7 @@ impl Feature {
             Feature::Overlay => t("Köşede kare hızı ve gecikme", "Frame rate and latency in the corner"),
             Feature::SyncLock => t("Mac'i açmak için parolası pencerede yazılır", "Unlock the Mac by typing its password"),
             Feature::SyncSleep => t("Bu bilgisayar uyuyunca Mac de uyur", "The Mac follows this PC"),
+            Feature::OffSleep => t("Yeniden başlatınca uyumaz", "Not when this PC restarts"),
             Feature::Clipboard => t("Metin ve resim iki yönde", "Text and images, both ways"),
             Feature::ClipFiles => t("Ctrl+C ile kopyala, öbür tarafta Ctrl+V", "Ctrl+C here, Ctrl+V there, both ways"),
             Feature::Replay => t("Ctrl+Alt+B ile kaydedilir", "Ctrl+Alt+B saves it"),

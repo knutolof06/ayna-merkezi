@@ -120,6 +120,7 @@ Settings › *Features* switches each of these on or off and shows the Mac's CPU
 - **Power:** sleep, wake, lock, restart, shut down. Waking is reliable over Ethernet and varies on Wi-Fi. An Apple
   silicon Mac that is shut down cannot be turned on over the network; use *Sleep*.
 - **Lock together / sleep together** (off by default): the Mac follows this PC.
+- **Sleep the Mac at shutdown** (on by default): a connected Mac goes to sleep when this PC shuts down, not when it restarts.
 - **Mac notifications** (experimental, off by default).
 
 | Shortcut | Action |

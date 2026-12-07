@@ -657,6 +657,23 @@ unsafe fn power_event(event: u32) {
     }
 }
 
+/// Windows oturumu bitiyor (kapanma, yeniden başlatma, oturum kapatma ya da güncelleme için kapatma).
+fn session_end(flags: u32) {
+    let on = Feature::OffSleep.on() && connected();
+    let sleep = on && auto::powering_off(flags & (ENDSESSION_LOGOFF | ENDSESSION_CLOSEAPP) != 0);
+    if on {
+        util::log(&format!("Windows oturumu bitiyor ({flags:#x}): {}", if sleep { "Mac uyutuluyor." } else { "kapanma değil, Mac uyutulmadı." }));
+    }
+    if sleep {
+        power(Power::Sleep);
+    }
+    shutdown();
+    if sleep {
+        // Komut uygulama kapanmadan gitsin.
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
 /// Bağlantıya erişim (iPhone penceresi için).
 pub fn with_mac<R>(f: impl FnOnce(&Mac) -> R) -> Option<R> {
     with(|v| f(&v.mac))
@@ -1251,7 +1268,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DESTROY | WM_ENDSESSION => {
             with(|v| v.unlock_pointer());
             if msg == WM_ENDSESSION && wp.0 != 0 {
-                shutdown();
+                session_end(lp.0 as u32);
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }

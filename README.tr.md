@@ -209,6 +209,7 @@ Ayarlar › "Özellikler" aşağıdakilerin her birini açıp kapatır; Mac'in i
 - **Güç:** Uyut, uyandır, kilitle, yeniden başlat, kapat. Uyandırma kablolu ağda güvenilirdir, Wi-Fi'de değişir.
   Tamamen kapalı Apple çipli Mac ağdan açılamaz; bunun yerine "Mac'i uyut" kullanın.
 - **Birlikte kilitle / birlikte uyu** (varsayılan kapalı): Mac bu bilgisayarı izler.
+- **Bilgisayar kapanınca Mac uyusun** (varsayılan açık): bu bilgisayar kapatılınca bağlı Mac uyur, yeniden başlatınca uyumaz.
 - **Mac bildirimleri** (deneysel, varsayılan kapalı).
 
 | Kısayol | İş |

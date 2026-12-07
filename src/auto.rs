@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
+use windows::Win32::System::EventLog::{
+    EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, EVT_HANDLE,
+};
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount, GetTickCount64};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
 };
@@ -70,6 +73,52 @@ pub fn tick() {
     if game() && (macview::look() != Look::Full || !unsafe { IsWindowVisible(macview::main_hwnd()).as_bool() }) {
         end_game();
     }
+}
+
+// --- Bilgisayarın kapanması
+
+/// Biten oturum bilgisayar kapandığı için mi bitiyor? `WM_ENDSESSION` kapanmayı yeniden başlatmadan ayırmaz
+/// (Hızlı başlatmada oturum kapatma gibi de gelebilir); Windows türünü kapanış başlarken Sistem günlüğüne
+/// yazar (User32, 1074). `logoff`: ileti oturum ya da uygulama kapatma diyor; yeni kayıt yoksa öyledir.
+pub fn powering_off(logoff: bool) -> bool {
+    let uptime = unsafe { GetTickCount64() };
+    match last_shutdown(uptime.min(120_000)) {
+        Some(xml) => !is_restart(&xml),
+        None if logoff => false,
+        // Süreli kapatmada (shutdown /t) kayıt daha eskidir; bu açılıştan öncekiler sayılmaz.
+        None => !last_shutdown(uptime).is_some_and(|xml| is_restart(&xml)),
+    }
+}
+
+/// Son `within` milisaniyedeki en yeni kapanış kaydı (XML).
+fn last_shutdown(within: u64) -> Option<String> {
+    let query = util::wide(&format!(
+        "*[System[Provider[@Name='User32'] and EventID=1074 and TimeCreated[timediff(@SystemTime) <= {within}]]]"
+    ));
+    unsafe {
+        let found = EvtQuery(None, w!("System"), PCWSTR(query.as_ptr()), EvtQueryChannelPath.0 | EvtQueryReverseDirection.0).ok()?;
+        let mut events = [0isize; 1];
+        let mut count = 0;
+        let next = EvtNext(found, &mut events, 1000, 0, &mut count);
+        let _ = EvtClose(found);
+        if next.is_err() || count == 0 {
+            return None;
+        }
+        let event = EVT_HANDLE(events[0]);
+        let mut buf = vec![0u16; 16 * 1024];
+        let (mut used, mut props) = (0, 0);
+        let size = (buf.len() * 2) as u32;
+        let drawn = EvtRender(None, event, EvtRenderEventXml.0, size, Some(buf.as_mut_ptr() as _), &mut used, &mut props);
+        let _ = EvtClose(event);
+        drawn.ok()?;
+        Some(String::from_utf16_lossy(&buf[..(used as usize / 2).min(buf.len())]))
+    }
+}
+
+/// Kapanış türü Windows'un dilinde yazılır ("kapat" / "yeniden başlat", "power off" / "restart").
+fn is_restart(xml: &str) -> bool {
+    let kind = xml.split("param5").nth(1).and_then(|s| s.split('<').next()).unwrap_or("").to_lowercase();
+    ["restart", "yeniden", "neu", "marrer", "reinici", "riavvi"].iter().any(|w| kind.contains(w))
 }
 
 // --- Mac'te kopyalanan dosyalar
@@ -317,6 +366,26 @@ pub fn front() -> HWND {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_restart_from_shutdown() {
+        let xml = |kind: &str| format!("<Data Name='param4'>0x0</Data><Data Name='param5'>{kind}</Data><Data Name='param6'>yeniden</Data>");
+        assert!(is_restart(&xml("yeniden başlat")));
+        assert!(is_restart(&xml("restart")));
+        assert!(!is_restart(&xml("kapat")));
+        assert!(!is_restart(&xml("power off")));
+        assert!(!is_restart(""));
+    }
+
+    /// Elle: bu bilgisayarın son 30 gündeki son kapanış kaydını ve okuma süresini yazdırır.
+    #[test]
+    #[ignore]
+    fn reads_last_shutdown() {
+        let start = Instant::now();
+        let xml = last_shutdown(30 * 24 * 3600 * 1000).expect("kayit yok");
+        println!("{} ms, yeniden baslatma: {}\n{xml}", start.elapsed().as_millis(), is_restart(&xml));
+        assert!(xml.contains("param5"));
+    }
 
     #[test]
     fn sleep_window_crosses_midnight() {
