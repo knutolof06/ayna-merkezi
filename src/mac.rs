@@ -107,8 +107,8 @@ pub fn quality() -> u8 {
 
 pub fn quality_label(q: u8) -> &'static str {
     match q {
-        1 => i18n::t("2K (2560×1440)", "2K (2560×1440)"),
-        2 => i18n::t("4K (Retina)", "4K (Retina)"),
+        1 => i18n::t("2K (net)", "2K (sharp)"),
+        2 => i18n::t("4K (en net)", "4K (sharpest)"),
         _ => i18n::t("Normal (1080p)", "Normal (1080p)"),
     }
 }

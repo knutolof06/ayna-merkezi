@@ -44,7 +44,8 @@
 //   farenin hangi ekranda olduğu (0 ana ekran), 0x29 SCREEN_PAUSE [sıra][açık], 0x2A SCREEN_KEY [sıra].
 //   Mac → Windows 0x0F SCREEN_FAIL [sıra][etkin ekran sayısı]: Mac o ekranı etkinleştiremedi (çipin ekran sınırı).
 // - Görüntü kalitesi: Windows → Mac 0x2B QUALITY [0 normal | 1 2K | 2 4K]. Monitörsüz Mac'te ana ekran
-//   yedek sanal ekrana alınır: 2K = 2560×1440 masaüstü, 4K = Retina 3840×2160 (1920×1080 boyutunda).
+//   yedek sanal ekrana alınır: ikisinde de masaüstü Retina 1920×1080'dir
+//   (3840×2160 piksel; yazılar küçülmez), akış 2K'da 2560, 4K'da 3840 piksel genişliktedir.
 // - Tanı: Mac → Windows 0x0D LOG [metin] (Windows günlüğüne yazılır), 0x0E AGENT [sürüm u32] oturum başında.
 // - Pano: Mac → Windows 0x36 CLIP [tür: 1 metin UTF-8 | 2 BMP][veri]; Windows → Mac 0x27 CLIP
 //   [tür][bayraklar: 1 ilk, 2 son][parça] (64 KB sınırı yüzünden parçalı). Kopyalanınca gider;
@@ -69,6 +70,12 @@ let agentPort: UInt16 = 21130
 /// Görüntünün en uzun kenarı (bant genişliği ve gecikme dengesi).
 /// Akışın uzun kenarı en çok (kalite ayarıyla 3840'a çıkar).
 var maxVideoSide = 1920
+/// Ana ekran akışının uzun kenarı: 2K'da masaüstü Retina çizilir, görüntü 2560'a küçültülüp gönderilir.
+var mainVideoSide = 1920
+/// Mac ağa kabloyla bağlı: görüntüye daha çok veri ayrılır.
+var wiredLink = false
+/// Gönderilmeyi bekleyen görüntü en çok bu kadar birikir (bayt).
+var videoBacklog: Int { wiredLink ? 1_500_000 : 512_000 }
 
 // MARK: - Yardımcılar
 
@@ -378,7 +385,7 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func begin(filter: SCContentFilter, pixels: (Int, Int), cursor: Bool, source: CGRect? = nil) {
         let (pw, ph) = (max(pixels.0, 2), max(pixels.1, 2))
-        let scale = min(1.0, Double(maxVideoSide) / Double(max(pw, ph)))
+        let scale = min(1.0, Double(source == nil ? mainVideoSide : maxVideoSide) / Double(max(pw, ph)))
         let w = Int(Double(pw) * scale) & ~1, h = Int(Double(ph) * scale) & ~1
         let config = SCStreamConfiguration()
         config.width = w
@@ -468,8 +475,8 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel,
                              value: lowLatency != nil ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_H264_Main_AutoLevel)
-        // 1080p için 15 Mbit/sn; daha büyük görüntüde alanla orantılı (4K'da 40 Mbit/sn'de durur).
-        let rate = min(40_000_000, max(15_000_000, 15_000_000 * width * height / (1920 * 1080)))
+        // 1080p için 15 Mbit/sn; daha büyük görüntüde alanla orantılı (4K'da 40 Mbit/sn'de durur). Kabloda iki katı.
+        let rate = min(40_000_000, max(15_000_000, 15_000_000 * width * height / (1920 * 1080))) * (wiredLink ? 2 : 1)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: rate))
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: 60))
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: 600))
@@ -1182,19 +1189,32 @@ enum MainKeeper {
         // 96 dpi: bir piksel yaklaşık 0,26 mm. Kip sonradan 4K'ya kadar değiştirilebilsin.
         standIn = PhoneMirror.makeDisplay(name: "Ayna Mac", product: 2, pixels: want.pixels, hiDPI: want.hiDPI,
                                           millimeters: CGSize(width: Double(size.0) * 0.26, height: Double(size.1) * 0.26),
-                                          maxPixels: (3840, 2160))
+                                          maxPixels: (3840, 2160), modes: modes(want))
         if standIn == nil { settled = true }
         return true
+    }
+
+    /// Retina'da kip nokta boyutuyla da verilir: macOS iki kat pikselli kipi ondan türetir (yalnız piksel
+    /// boyutu verilince Retina kipi oluşmuyor, her şey yarı boyda kalıyordu).
+    private static func modes(_ want: Mode) -> [CGVirtualDisplayMode] {
+        let (w, h) = want.pixels
+        let full = CGVirtualDisplayMode(width: UInt32(w), height: UInt32(h), refreshRate: 60)
+        return want.hiDPI ? [CGVirtualDisplayMode(width: UInt32(w / 2), height: UInt32(h / 2), refreshRate: 60), full] : [full]
     }
 
     /// Yedek ekran açıksa istenen kipe geçer (pencereler yerinde kalır, yalnız çözünürlük değişir).
     @discardableResult
     static func applyMode() -> Bool {
         guard let standIn else { return true }
+        // 2K ile 4K arasında masaüstü aynıdır, yalnız akış değişir.
+        if modeIsRight {
+            watchMode()
+            return true
+        }
         let mode: Mode = preferred ?? (pixels: originalSize, hiDPI: false)
         let settings = CGVirtualDisplaySettings()
         settings.hiDPI = mode.hiDPI ? 1 : 0
-        settings.modes = [CGVirtualDisplayMode(width: UInt32(mode.pixels.0), height: UInt32(mode.pixels.1), refreshRate: 60)]
+        settings.modes = modes(mode)
         let ok = standIn.apply(settings)
         // Kip listesi yenilenince istenen kip açıkça seçilir.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { selectMode() }
@@ -1206,9 +1226,8 @@ enum MainKeeper {
     /// açılıyordu): istenen kip listeden bulunup açıkça seçilir.
     static func selectMode() {
         guard let id = standIn?.displayID, CGDisplayIsActive(id) != 0, !modeIsRight else { return }
-        let options = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
-        guard let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode],
-              let mode = modes.first(where: { isWanted($0) }) else { return }
+        let all = allModes(id)
+        guard let mode = all.first(where: { isWanted($0) }) ?? sameSize(id, all) else { return }
         // Kalıcı seçilir: macOS'un bu ekran için hatırladığı kip de bu olsun, eskisini geri yüklemesin.
         var config: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&config) == .success else { return }
@@ -1253,6 +1272,19 @@ enum MainKeeper {
         return true
     }
 
+    private static func allModes(_ id: CGDirectDisplayID) -> [CGDisplayMode] {
+        let options = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
+        return CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
+    }
+
+    /// Retina kipi yoksa aynı nokta boyutundaki kip: görüntü o kadar net olmaz ama yazılar küçülmez.
+    private static func sameSize(_ id: CGDirectDisplayID, _ all: [CGDisplayMode]) -> CGDisplayMode? {
+        guard let want = preferred, want.hiDPI else { return nil }
+        let (w, h) = (want.pixels.0 / 2, want.pixels.1 / 2)
+        if let now = CGDisplayCopyDisplayMode(id), now.width == w, now.height == h { return nil }
+        return all.first(where: { $0.width == w && $0.height == h })
+    }
+
     private static func isWanted(_ m: CGDisplayMode) -> Bool {
         let want: Mode = preferred ?? (pixels: originalSize, hiDPI: false)
         let scale = want.hiDPI ? 2 : 1
@@ -1266,9 +1298,14 @@ enum MainKeeper {
 
     /// Ana ekranın şu anki gerçek piksel boyutu (günlük için).
     static var currentPixels: String {
-        let size = CGDisplayCopyDisplayMode(CGMainDisplayID()).map { "\($0.pixelWidth)×\($0.pixelHeight)" } ?? "?"
+        let size = CGDisplayCopyDisplayMode(CGMainDisplayID()).map { "\($0.pixelWidth)×\($0.pixelHeight) piksel, \($0.width)×\($0.height) nokta" } ?? "?"
+        var missing = ""
+        if let id = standIn?.displayID, !modeIsRight {
+            let list = allModes(id).prefix(16).map { "\($0.width)×\($0.height)/\($0.pixelWidth)" }
+            missing = "; istenen kip seçilemedi, kipler: " + list.joined(separator: " ")
+        }
         let role = standIn == nil ? "yedek yok" : standIn?.displayID == CGMainDisplayID() ? "yedek ekran" : "yedek ana ekran değil"
-        return "\(size) (\(role), \(activeDisplays().count) ekran)"
+        return "\(size) (\(role), \(activeDisplays().count) ekran)\(missing)"
     }
 
     static func release() {
@@ -1607,7 +1644,8 @@ final class PhoneMirror {
 
     /// 900×1000 noktalık Retina sanal ekran (iPhone penceresine yeter).
     static func makeDisplay(name: String, product: UInt32, pixels: (Int, Int), hiDPI: Bool,
-                                    millimeters: CGSize, maxPixels: (Int, Int)? = nil) -> CGVirtualDisplay? {
+                                    millimeters: CGSize, maxPixels: (Int, Int)? = nil,
+                                    modes: [CGVirtualDisplayMode]? = nil) -> CGVirtualDisplay? {
         guard NSClassFromString("CGVirtualDisplay") != nil else { return nil }
         let descriptor = CGVirtualDisplayDescriptor()
         if descriptor.responds(to: NSSelectorFromString("setDispatchQueue:")) {
@@ -1627,7 +1665,7 @@ final class PhoneMirror {
         guard let display = CGVirtualDisplay(descriptor: descriptor) else { return nil }
         let settings = CGVirtualDisplaySettings()
         settings.hiDPI = hiDPI ? 1 : 0
-        settings.modes = [CGVirtualDisplayMode(width: UInt32(pixels.0), height: UInt32(pixels.1), refreshRate: 60)]
+        settings.modes = modes ?? [CGVirtualDisplayMode(width: UInt32(pixels.0), height: UInt32(pixels.1), refreshRate: 60)]
         guard display.apply(settings), display.displayID != 0 else { return nil }
         return display
     }
@@ -2033,7 +2071,7 @@ final class Session {
             // Gönderilmeyi bekleyen veri az tutulur (~0,3 sn): birikirse gecikme büyür.
             // Dosya aktarımı kendi sınırıyla bekler; görüntü sınırı yalnız görüntü verisine bakar.
             let pending = self.inFlight - self.fileInFlight
-            if pending > 512_000 {
+            if pending > videoBacklog {
                 if phone { self.needPhoneKey = true } else { self.needKey = true }
                 return
             }
@@ -2146,9 +2184,11 @@ final class Session {
         stage = .streaming
         lastData = Date()
         app?.sessionStarted(self)
+        wiredLink = conn.currentPath?.usesInterfaceType(.wiredEthernet) ?? false
         startCapture()
         // Windows, eski bir ajanla konuştuğunu anlasın (yeni özellikler için güncelleme uyarısı).
         send(Data([0x0E]) + Data(be32(UInt32(clamping: max(0, Updater.build)))))
+        remoteLog(wiredLink ? "Ağ: kablolu" : "Ağ: kablosuz")
         lastLayout = displayLayout()
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -2591,11 +2631,8 @@ final class Session {
         guard q != quality else { return }
         quality = q
         maxVideoSide = q == 0 ? 1920 : 3840
-        switch q {
-        case 1: MainKeeper.preferred = (pixels: (2560, 1440), hiDPI: false)
-        case 2: MainKeeper.preferred = (pixels: (3840, 2160), hiDPI: true)
-        default: MainKeeper.preferred = nil
-        }
+        mainVideoSide = [1920, 2560, 3840][Int(q)]
+        MainKeeper.preferred = q == 0 ? nil : (pixels: (3840, 2160), hiDPI: true)
         if !MainKeeper.applyMode() { remoteLog("Görüntü kalitesi: ana ekran kipi değiştirilemedi") }
         remoteLog("Görüntü kalitesi: \(["normal", "2K", "4K"][Int(q)])")
         if q == 0 {
@@ -2857,7 +2894,7 @@ final class Session {
         sendQueue.async { [weak self] in
             guard let self else { return }
             let pending = self.inFlight - self.fileInFlight
-            if pending > 512_000 {
+            if pending > videoBacklog {
                 self.screenNeedKey[index] = true
                 return
             }
@@ -2947,7 +2984,7 @@ final class Session {
         sendQueue.async { [weak self] in
             guard let self else { return }
             let pending = self.inFlight - self.fileInFlight
-            if pending > 512_000 {
+            if pending > videoBacklog {
                 self.needAppKey = true
                 return
             }
@@ -3503,6 +3540,7 @@ final class Session {
         if quality != 0 {
             MainKeeper.preferred = nil
             maxVideoSide = 1920
+            mainVideoSide = 1920
         }
         if qualityAcquired {
             qualityAcquired = false
