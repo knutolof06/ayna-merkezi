@@ -285,7 +285,7 @@ pub struct Replay {
 }
 
 pub const REPLAY: Duration = Duration::from_secs(30);
-const REPLAY_BYTES: usize = 120 << 20;
+const REPLAY_BYTES: usize = 320 << 20;
 /// 48 kHz stereo sesin 45 saniyesi 8,6 MB.
 const REPLAY_SOUND: usize = 16 << 20;
 /// Anahtar kare bundan eskiyse (ekran uzun süre durgundu) ondan sonraki eski kareler hızla geçilir.

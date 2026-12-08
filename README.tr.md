@@ -226,7 +226,7 @@ Ayarlar › "Özellikler" aşağıdakilerin her birini açıp kapatır; Mac'in i
 | Ctrl+Alt+O | Oyun kipi |
 
 **Teknik:** Görüntü Mac'te ScreenCaptureKit ile yakalanıp VideoToolbox ile donanımda H.264'e kodlanır (en uzun
-kenar kalite ayarına göre 1920, 2560 ya da 3840 piksel, 60 kare/sn'ye kadar), Windows'ta GStreamer ile donanımda çözülür (UxPlay'in
+kenar kalite ayarına göre 1920, 2560 ya da 3840 piksel, 60 kare/sn'ye kadar; deneysel 120 FPS seçeneğiyle 1080p'de 120), Windows'ta GStreamer ile donanımda çözülür (UxPlay'in
 `bin\uxplay` paketindeki kütüphaneler). Bağlantı şifrelidir: her oturumda geçici ECDH P-256 anahtar değişimi,
 HKDF-SHA256 ve yön başına AES-256-GCM. Ayrıntılı protokol `src/mac.rs` ve `mac-agent/Sources/main.swift`
 başındadır.

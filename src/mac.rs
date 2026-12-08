@@ -100,15 +100,16 @@ const MSG_SCREEN_KEYFRAME: u8 = 0x2A;
 const MSG_QUALITY: u8 = 0x2B;
 const QUALITY_SETTING: PCWSTR = w!("MacKalite");
 
-/// Ayarlardaki Mac görüntü kalitesi (0 normal, 1 2K, 2 4K).
+/// Ayarlardaki Mac görüntü kalitesi (0 normal, 1 2K, 2 4K, 3 120 kare/sn).
 pub fn quality() -> u8 {
-    util::read_setting(QUALITY_SETTING).unwrap_or(0).min(2) as u8
+    util::read_setting(QUALITY_SETTING).unwrap_or(0).min(3) as u8
 }
 
 pub fn quality_label(q: u8) -> &'static str {
     match q {
         1 => i18n::t("2K (net)", "2K (sharp)"),
         2 => i18n::t("4K (en net)", "4K (sharpest)"),
+        3 => i18n::t("120 FPS (deneme)", "120 FPS (beta)"),
         _ => i18n::t("Normal (1080p)", "Normal (1080p)"),
     }
 }
@@ -843,7 +844,8 @@ impl Mac {
 
     /// Ayarlardaki görüntü kalitesi değişti (sıradakine geçer).
     pub fn cycle_quality(&self) {
-        let next = (quality() + 1) % 3;
+        // Normal → 120 FPS → 2K → 4K.
+        let next = [3, 2, 0, 1][quality() as usize];
         util::write_setting(QUALITY_SETTING, next as u32);
         self.send(vec![MSG_QUALITY, more::effective_quality()]);
     }
