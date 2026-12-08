@@ -101,7 +101,7 @@ devices prove their identity with a pairing key and connect automatically.
 
 Settings › *Features* switches each of these on or off and shows the Mac's CPU, memory, disk and temperature.
 
-- **Sound:** the Mac's audio plays on this PC; its own speaker can be muted meanwhile.
+- **Sound:** the Mac's audio plays on this PC; its own speaker can be muted meanwhile. The speaker icon in the Mac icon's right-click menu silences the Mac everywhere.
 - **Microphone** (off by default): sends this PC's microphone to the Mac. Needs the free
   [BlackHole](https://github.com/ExistentialAudio/BlackHole) driver, selected as the microphone in the Mac app.
 - **Full screen and mini window:** full screen shows frame rate and latency in the corner; the mini window stays on

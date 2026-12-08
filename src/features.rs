@@ -138,6 +138,17 @@ impl Feature {
     }
 }
 
+const SILENT: PCWSTR = w!("OzSessiz");
+
+/// Mac simgesinin menüsündeki hoparlör: Mac'in sesi ne burada ne Mac'te duyulur.
+pub fn silent() -> bool {
+    util::read_setting(SILENT).is_some_and(|v| v != 0)
+}
+
+pub fn set_silent(on: bool) {
+    util::write_setting(SILENT, u32::from(on));
+}
+
 /// Mac'e bildirilen bitler (0x2D FEATURES).
 pub const BIT_AUDIO: u8 = 1;
 pub const BIT_MUTE: u8 = 2;
@@ -153,6 +164,8 @@ pub fn bits(in_use: bool) -> u8 {
     let bit = |f: Feature, b: u8| if f.on() { b } else { 0 };
     bit(Feature::Audio, BIT_AUDIO)
         | bit(Feature::MuteMac, BIT_MUTE)
+        // Mac hoparlörünü yalnız ses buraya gelirken susturur: sessizken ikisi birden istenir.
+        | if silent() { BIT_AUDIO | BIT_MUTE } else { 0 }
         | bit(Feature::Notify, BIT_NOTIFY)
         | if in_use { bit(Feature::Awake, BIT_AWAKE) | BIT_IN_USE } else { 0 }
         | bit(Feature::Mic, BIT_MIC)

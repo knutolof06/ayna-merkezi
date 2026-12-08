@@ -189,7 +189,7 @@ bildirim gösterilir.
 
 Ayarlar › "Özellikler" aşağıdakilerin her birini açıp kapatır; Mac'in işlemci, bellek, disk ve ısı durumunu gösterir.
 
-- **Ses:** Mac'in sesi bu bilgisayarda çalar; istenirse Mac'in kendi hoparlörü bu sırada susar.
+- **Ses:** Mac'in sesi bu bilgisayarda çalar; istenirse Mac'in kendi hoparlörü bu sırada susar. Mac simgesinin sağ tık menüsündeki hoparlör, Mac'in sesini her yerde kapatır.
 - **Mikrofon** (varsayılan kapalı): Bu bilgisayarın mikrofonu Mac'e gider. Mac'te ücretsiz
   [BlackHole](https://github.com/ExistentialAudio/BlackHole) sürücüsü kurulu olmalı ve Mac uygulamasında mikrofon
   olarak seçilmelidir.

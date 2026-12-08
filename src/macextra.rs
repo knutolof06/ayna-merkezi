@@ -11,7 +11,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::audio::{Mic, Output};
-use crate::features::Feature;
+use crate::features::{self, Feature};
 use crate::i18n::{t, tf};
 use crate::record::{Recorder, Replay};
 use crate::util;
@@ -91,6 +91,8 @@ static FINISHING: AtomicU32 = AtomicU32::new(0);
 
 pub struct Extra {
     audio: Mutex<Option<Output>>,
+    /// Ses gelir (kayıtlar için) ama çalınmaz.
+    silent: AtomicBool,
     heard: Mutex<Option<Instant>>,
     mic: Mutex<Option<Mic>>,
     /// Mac mikrofonu kullanamıyor (BlackHole yok): özellik kapatılıp açılana dek mikrofon dinlenmez.
@@ -116,6 +118,7 @@ impl Extra {
     pub fn new() -> Extra {
         Extra {
             audio: Mutex::new(None),
+            silent: AtomicBool::new(false),
             heard: Mutex::new(None),
             mic: Mutex::new(None),
             mic_refused: AtomicBool::new(false),
@@ -137,6 +140,7 @@ impl Extra {
 
     /// Ses ve mikrofon ayarlara göre açılır ya da kapanır. `send_mic`: mikrofon parçasını Mac'e yollar.
     pub fn apply(&self, connected: bool, send_mic: impl Fn(Vec<u8>) + Send + 'static) {
+        self.silent.store(features::silent(), Ordering::Relaxed);
         let old_audio = {
             let mut audio = self.audio.lock().unwrap();
             let want = connected && Feature::Audio.on();
@@ -321,9 +325,14 @@ impl Extra {
         match m[0] {
             MSG_AUDIO => {
                 let pcm = &m[1..];
-                if let Some(out) = self.audio.lock().unwrap().as_ref() {
-                    out.push(pcm);
-                    *self.heard.lock().unwrap() = Some(Instant::now());
+                match self.audio.lock().unwrap().as_ref() {
+                    // "Mac sesi bu bilgisayarda" kapalı: ses yalnız Mac sussun diye istendi.
+                    None => return true,
+                    Some(_) if self.silent.load(Ordering::Relaxed) => {}
+                    Some(out) => {
+                        out.push(pcm);
+                        *self.heard.lock().unwrap() = Some(Instant::now());
+                    }
                 }
                 if let Some((r, _)) = self.recorder.lock().unwrap().as_ref() {
                     r.audio(pcm);

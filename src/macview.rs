@@ -31,7 +31,7 @@ use crate::auto;
 use crate::clipboard;
 use crate::countdown;
 use crate::dragout;
-use crate::features::Feature;
+use crate::features::{self, Feature};
 use crate::i18n::{t, tf};
 use crate::ghost;
 use crate::history;
@@ -356,6 +356,11 @@ pub fn set_feature(f: Feature, on: bool) {
             if !taken.is_empty() {
                 say(&tf("Başka bir uygulama kullanıyor: {}", "In use by another app: {}", &[&taken.join(", ")]));
             }
+        }
+        Feature::Audio if on => {
+            // Ses isteniyor: menüden kapatılmış kalmasın.
+            features::set_silent(false);
+            with(|v| v.mac.apply_features());
         }
         Feature::Audio | Feature::MuteMac | Feature::Mic | Feature::Notify | Feature::Awake => {
             with(|v| v.mac.apply_features());
@@ -2403,7 +2408,7 @@ const SIZER_H: f32 = 282.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SizerButton {
-    /// Mac'in hoparlörünü sustur / aç (başlıktaki simge).
+    /// Mac'in sesini kapat / aç (başlıktaki simge).
     Speaker,
     Phone,
     Connection,
@@ -2627,16 +2632,16 @@ unsafe extern "system" fn sizer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 return LRESULT(0);
             }
             let Some(button) = sizer_button_at(s, x, y) else { return LRESULT(0) };
-            if button == SizerButton::Speaker && Feature::Audio.on() {
+            if button == SizerButton::Speaker {
                 // Menü açık kalır, simge değişir.
-                set_feature(Feature::MuteMac, !Feature::MuteMac.on());
+                features::set_silent(!features::silent());
+                with(|v| v.mac.apply_features());
                 hub::invalidate(hwnd);
                 return LRESULT(0);
             }
             let _ = ShowWindow(hwnd, SW_HIDE);
             match button {
-                // Mac'in sesi yalnız Mac'ten geliyor: susturulsa hiçbir yerden duyulmazdı.
-                SizerButton::Speaker => say(t("Önce Özellikler'den \"Mac sesi bu bilgisayarda\" açılmalı.", "First turn on \"Mac sound on this PC\" in Features.")),
+                SizerButton::Speaker => {}
                 SizerButton::Phone => toggle_phone(),
                 SizerButton::Connection => {
                     if connected() {
@@ -2719,13 +2724,12 @@ unsafe fn paint_sizer(hwnd: HWND, s: f32) {
     c.fill_background(p.card, 1.0);
     let frac = (pct - SIZE_MIN) as f32 / (SIZE_MAX - SIZE_MIN) as f32;
     slider(&mut c, sl, frac, true, &p, s, dragging);
-    let audio = Feature::Audio.on();
-    let muted = audio && Feature::MuteMac.on();
+    let muted = features::silent();
     let mut labels: Vec<(&str, [f32; 4], [f32; 3])> = Vec::new();
     for (kind, b) in buttons {
         let (fill_color, label, text_color) = match kind {
             SizerButton::Speaker if muted => (p.accent, "\u{E74F}", [1.0, 1.0, 1.0]),
-            SizerButton::Speaker => (p.field, "\u{E767}", if audio { p.text } else { p.secondary }),
+            SizerButton::Speaker => (p.field, "\u{E767}", p.text),
             SizerButton::Phone => (
                 p.field,
                 if phone_on { t("iPhone'u Mac üzerinden kapat", "Stop iPhone via Mac") } else { t("iPhone'u Mac üzerinden göster", "Show iPhone via Mac") },
@@ -2760,7 +2764,7 @@ unsafe fn paint_sizer(hwnd: HWND, s: f32) {
                 let head = [20.0 * s, 14.0 * s, w as f32 - 60.0 * s, 38.0 * s];
                 if hover == Some(SizerButton::Speaker) {
                     // Simgenin ne olduğu başlıkta yazar.
-                    let state = if muted { t("Mac hoparlörü kapalı", "Mac speaker is off") } else { t("Mac hoparlörü açık", "Mac speaker is on") };
+                    let state = if muted { t("Mac sesi kapalı", "Mac sound is off") } else { t("Mac sesi açık", "Mac sound is on") };
                     text(mem, z.fonts.name, p.text, state, head, DT_LEFT);
                 } else {
                     text(mem, z.fonts.name, p.text, t("Mac ekran boyutu", "Mac screen size"), head, DT_LEFT);
