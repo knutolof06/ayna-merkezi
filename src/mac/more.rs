@@ -129,15 +129,16 @@ impl More {
     }
 }
 
-/// Oyun kipi: ayar değişmeden görüntü 1080p (120 FPS zaten 1080p'dir, kalır).
+/// Oyun kipi: ayar değişmeden görüntü 1080p.
 static GAME: AtomicBool = AtomicBool::new(false);
 
-/// Mac'e bildirilen görüntü kalitesi.
+/// Mac'e bildirilen görüntü kalitesi (MSG_QUALITY).
 pub(super) fn effective_quality() -> u8 {
-    if GAME.load(Ordering::SeqCst) && quality() != 3 {
-        0
+    let q = if GAME.load(Ordering::SeqCst) { 0 } else { quality() };
+    if features::Feature::Fps120.on() {
+        q + 3
     } else {
-        quality()
+        q
     }
 }
 
@@ -527,7 +528,7 @@ impl Mac {
     // --- Oyun kipi
 
     pub fn set_game(&self, on: bool) {
-        if GAME.swap(on, Ordering::SeqCst) != on && !matches!(quality(), 0 | 3) {
+        if GAME.swap(on, Ordering::SeqCst) != on && quality() != 0 {
             self.send(vec![MSG_QUALITY, effective_quality()]);
         }
     }

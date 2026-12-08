@@ -113,6 +113,8 @@ Settings › *Features* switches each of these on or off and shows the Mac's CPU
 - **Last 30 seconds:** kept in memory; Ctrl+Alt+B saves them as MP4.
 - **Text from screen:** select any area to copy its text. Uses Windows' own text recognition, offline.
 - **Clipboard history** (off by default): kept in memory only.
+- **120 FPS** (experimental, off by default): a Mac without a monitor runs its desktop at 120 Hz. At 2K and 4K the Mac
+  may not keep up.
 - **Game mode:** full screen, 1080p stream, no notifications.
 - **Scheduled sleep:** puts the Mac to sleep nightly at the chosen time, or once when the current transfer ends.
 - **Screenshot and recording:** saved to Pictures / Videos › *Ayna Merkezi* (PNG and MP4). The pointer is not

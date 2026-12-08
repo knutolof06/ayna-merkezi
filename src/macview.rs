@@ -351,6 +351,9 @@ pub fn set_feature(f: Feature, on: bool) {
             with(|v| v.mac.reset_replay());
             update_pause();
         }
+        Feature::Fps120 => {
+            with(|v| v.mac.apply_quality());
+        }
         Feature::Hotkeys => {
             let taken = apply_hotkeys();
             if !taken.is_empty() {

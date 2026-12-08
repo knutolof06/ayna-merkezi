@@ -202,6 +202,7 @@ Ayarlar › "Özellikler" aşağıdakilerin her birini açıp kapatır; Mac'in i
 - **Son 30 saniye:** Bellekte tutulur; Ctrl+Alt+B MP4 olarak kaydeder.
 - **Ekrandan yazı kopyala:** Seçilen alandaki yazı panoya kopyalanır. Windows'un kendi yazı tanıması, internetsiz.
 - **Pano geçmişi** (varsayılan kapalı): Yalnız bellekte tutulur.
+- **120 FPS** (deneysel, varsayılan kapalı): Monitörsüz Mac'in ekranı 120 Hz olur. 2K ve 4K'da Mac 120'ye yetişemeyebilir.
 - **Oyun kipi:** Tam ekran, 1080p görüntü, bildirimler susar.
 - **Zamanlı uyku:** Mac her gece seçilen saatte ya da bir kerelik, süren aktarım bitince uyur.
 - **Ekran görüntüsü ve kayıt:** Resimler / Videolar › "Ayna Merkezi" klasörüne PNG ve MP4 olarak kaydedilir. Fare
@@ -226,7 +227,7 @@ Ayarlar › "Özellikler" aşağıdakilerin her birini açıp kapatır; Mac'in i
 | Ctrl+Alt+O | Oyun kipi |
 
 **Teknik:** Görüntü Mac'te ScreenCaptureKit ile yakalanıp VideoToolbox ile donanımda H.264'e kodlanır (en uzun
-kenar kalite ayarına göre 1920, 2560 ya da 3840 piksel, 60 kare/sn'ye kadar; deneysel 120 FPS seçeneğiyle 1080p'de 120), Windows'ta GStreamer ile donanımda çözülür (UxPlay'in
+kenar kalite ayarına göre 1920, 2560 ya da 3840 piksel, 60, deneysel 120 FPS ayarıyla 120 kare/sn'ye kadar), Windows'ta GStreamer ile donanımda çözülür (UxPlay'in
 `bin\uxplay` paketindeki kütüphaneler). Bağlantı şifrelidir: her oturumda geçici ECDH P-256 anahtar değişimi,
 HKDF-SHA256 ve yön başına AES-256-GCM. Ayrıntılı protokol `src/mac.rs` ve `mac-agent/Sources/main.swift`
 başındadır.

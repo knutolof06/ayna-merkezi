@@ -43,8 +43,8 @@
 //   SCREEN_VIDEO [sıra][bayraklar][veri], boyut 0x0C SCREEN_SIZE [sıra][gen][yük]. 0x1F SCREEN [sıra]
 //   farenin hangi ekranda olduğu (0 ana ekran), 0x29 SCREEN_PAUSE [sıra][açık], 0x2A SCREEN_KEY [sıra].
 //   Mac → Windows 0x0F SCREEN_FAIL [sıra][etkin ekran sayısı]: Mac o ekranı etkinleştiremedi (çipin ekran sınırı).
-// - Görüntü kalitesi: Windows → Mac 0x2B QUALITY [0 normal | 1 2K | 2 4K | 3 120 kare/sn]. Monitörsüz Mac'te ana
-//   ekran yedek sanal ekrana alınır: 3'te 120 Hz 1920×1080; 2K ve 4K'da masaüstü Retina 1920×1080'dir
+// - Görüntü kalitesi: Windows → Mac 0x2B QUALITY [0 normal | 1 2K | 2 4K; +3: 120 kare/sn]. Monitörsüz Mac'te ana
+//   ekran yedek sanal ekrana alınır (+3'te 120 Hz): 2K ve 4K'da masaüstü Retina 1920×1080'dir
 //   (3840×2160 piksel; yazılar küçülmez), akış 2K'da 2560, 4K'da 3840 piksel genişliktedir.
 // - Tanı: Mac → Windows 0x0D LOG [metin] (Windows günlüğüne yazılır), 0x0E AGENT [sürüm u32] oturum başında.
 // - Pano: Mac → Windows 0x36 CLIP [tür: 1 metin UTF-8 | 2 BMP][veri]; Windows → Mac 0x27 CLIP
@@ -72,7 +72,7 @@ let agentPort: UInt16 = 21130
 var maxVideoSide = 1920
 /// Ana ekran akışının uzun kenarı: 2K'da masaüstü Retina çizilir, görüntü 2560'a küçültülüp gönderilir.
 var mainVideoSide = 1920
-/// Ana ekran akışının kare hızı sınırı (120 kalite seçeneğiyle 120).
+/// Ana ekran akışının kare hızı sınırı (120 FPS ayarı açıksa 120).
 var mainFrameRate = 60
 /// Mac ağa kabloyla bağlı: görüntüye daha çok veri ayrılır.
 var wiredLink = false
@@ -1198,21 +1198,28 @@ enum MainKeeper {
         let want: Mode = preferred ?? (pixels: size, hiDPI: false, hz: 60)
         appliedHz = want.hz
         // 96 dpi: bir piksel yaklaşık 0,26 mm. Kip sonradan 4K'ya kadar değiştirilebilsin.
-        standIn = PhoneMirror.makeDisplay(name: "Ayna Mac", product: 2, pixels: want.pixels, hiDPI: want.hiDPI,
-                                          millimeters: CGSize(width: Double(size.0) * 0.26, height: Double(size.1) * 0.26),
-                                          maxPixels: (3840, 2160), modes: modes(want))
+        func open(_ list: [CGVirtualDisplayMode]) -> CGVirtualDisplay? {
+            PhoneMirror.makeDisplay(name: "Ayna Mac", product: 2, pixels: want.pixels, hiDPI: want.hiDPI,
+                                    millimeters: CGSize(width: Double(size.0) * 0.26, height: Double(size.1) * 0.26),
+                                    maxPixels: (3840, 2160), modes: list)
+        }
+        standIn = open(modes(want))
+        if standIn == nil && want.hz > 60 { standIn = open(modes((pixels: want.pixels, hiDPI: want.hiDPI, hz: 60))) }
         if standIn == nil { settled = true }
         return true
     }
 
     /// Retina'da kip nokta boyutuyla da verilir: macOS iki kat pikselli kipi ondan türetir (yalnız piksel
     /// boyutu verilince Retina kipi oluşmuyor, her şey yarı boyda kalıyordu).
+    /// 120 Hz'te 60 da sunulur: macOS 120'yi kabul etmezse ekran yine açılır.
     private static func modes(_ want: Mode) -> [CGVirtualDisplayMode] {
         let (w, h) = want.pixels
-        let full = CGVirtualDisplayMode(width: UInt32(w), height: UInt32(h), refreshRate: 60)
-        // 60 Hz de sunulur: macOS 120'yi kabul etmezse ekran yine açılır.
-        if want.hz > 60 { return [CGVirtualDisplayMode(width: UInt32(w), height: UInt32(h), refreshRate: want.hz), full] }
-        return want.hiDPI ? [CGVirtualDisplayMode(width: UInt32(w / 2), height: UInt32(h / 2), refreshRate: 60), full] : [full]
+        var list: [CGVirtualDisplayMode] = []
+        for hz in want.hz > 60 ? [want.hz, 60.0] : [60.0] {
+            if want.hiDPI { list.append(CGVirtualDisplayMode(width: UInt32(w / 2), height: UInt32(h / 2), refreshRate: hz)) }
+            list.append(CGVirtualDisplayMode(width: UInt32(w), height: UInt32(h), refreshRate: hz))
+        }
+        return list
     }
 
     /// Yedek ekrana en son verilen hız (ekran kendi hızını bildirmeyebilir).
@@ -1232,7 +1239,11 @@ enum MainKeeper {
         let settings = CGVirtualDisplaySettings()
         settings.hiDPI = mode.hiDPI ? 1 : 0
         settings.modes = modes(mode)
-        let ok = standIn.apply(settings)
+        var ok = standIn.apply(settings)
+        if !ok && mode.hz > 60 {
+            settings.modes = modes((pixels: mode.pixels, hiDPI: mode.hiDPI, hz: 60))
+            ok = standIn.apply(settings)
+        }
         // Kip listesi yenilenince istenen kip açıkça seçilir.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { selectMode() }
         watchMode()
@@ -1244,7 +1255,13 @@ enum MainKeeper {
     static func selectMode() {
         guard let id = standIn?.displayID, CGDisplayIsActive(id) != 0, !modeIsRight else { return }
         let all = allModes(id)
-        guard let mode = all.first(where: { isWanted($0) }) ?? sameSize(id, all) else { return }
+        var found = all.first(where: { isWanted($0) })
+        if found == nil {
+            // 120 Hz yok: aynı görüntünün 60 Hz'i (zaten oysa dokunulmaz).
+            if let now = CGDisplayCopyDisplayMode(id), isWanted(now, anyRate: true) { return }
+            found = all.first(where: { isWanted($0, anyRate: true) }) ?? sameSize(id, all)
+        }
+        guard let mode = found else { return }
         // Kalıcı seçilir: macOS'un bu ekran için hatırladığı kip de bu olsun, eskisini geri yüklemesin.
         var config: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&config) == .success else { return }
@@ -1294,7 +1311,7 @@ enum MainKeeper {
         return CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode] ?? []
     }
 
-    /// İstenen kip (Retina, 120 Hz) yoksa aynı nokta boyutundaki kip: yazılar küçülmez.
+    /// Retina kipi yoksa aynı nokta boyutundaki kip: yazılar küçülmez.
     private static func sameSize(_ id: CGDirectDisplayID, _ all: [CGDisplayMode]) -> CGDisplayMode? {
         guard let want = preferred else { return nil }
         let scale = want.hiDPI ? 2 : 1
@@ -1303,11 +1320,11 @@ enum MainKeeper {
         return all.first(where: { $0.width == w && $0.height == h })
     }
 
-    private static func isWanted(_ m: CGDisplayMode) -> Bool {
+    private static func isWanted(_ m: CGDisplayMode, anyRate: Bool = false) -> Bool {
         let want: Mode = preferred ?? (pixels: originalSize, hiDPI: false, hz: 60)
         let scale = want.hiDPI ? 2 : 1
         // Sanal ekran hızını bildirmeyebilir (0).
-        let rateOK = m.refreshRate == 0 || abs(m.refreshRate - want.hz) < 2
+        let rateOK = anyRate || m.refreshRate == 0 || abs(m.refreshRate - want.hz) < 2
         return rateOK && m.width == want.pixels.0 / scale && m.height == want.pixels.1 / scale && m.pixelWidth == want.pixels.0
     }
 
@@ -1825,7 +1842,7 @@ final class Session {
     private var screenAttempts: [UInt8: Int] = [:]
     /// Windows'un istediği ekran (henüz açılmamış olabilir: açılınca uygulanır).
     private var wantedMouse: UInt8 = 0
-    /// Görüntü kalitesi (0 normal, 1 2K, 2 4K, 3 120 kare/sn) ve bunun için yedek ekran istendi mi.
+    /// Görüntü kalitesi (0 normal, 1 2K, 2 4K; +3: 120 kare/sn) ve bunun için yedek ekran istendi mi.
     private var quality: UInt8 = 0
     private var qualityAcquired = false
     private var qualityTimer: Timer?
@@ -2647,19 +2664,21 @@ final class Session {
     /// Görüntü kalitesi: monitörsüz Mac'te ana ekran istenen çözünürlükteki yedek ekrana alınır. Monitörlü
     /// Mac'te (yedek kapatılır) yalnız akış sınırı değişir.
     private func setQuality(_ value: UInt8) {
-        let q = min(value, 3)
+        let q = min(value, 5)
+        let size = Int(q % 3)
+        let fast = q >= 3
         guard q != quality else { return }
         quality = q
-        maxVideoSide = q == 1 || q == 2 ? 3840 : 1920
-        mainVideoSide = [1920, 2560, 3840, 1920][Int(q)]
-        mainFrameRate = q == 3 ? 120 : 60
+        maxVideoSide = size == 0 ? 1920 : 3840
+        mainVideoSide = [1920, 2560, 3840][size]
+        mainFrameRate = fast ? 120 : 60
         switch q {
         case 0: MainKeeper.preferred = nil
         case 3: MainKeeper.preferred = (pixels: (1920, 1080), hiDPI: false, hz: 120)
-        default: MainKeeper.preferred = (pixels: (3840, 2160), hiDPI: true, hz: 60)
+        default: MainKeeper.preferred = (pixels: (3840, 2160), hiDPI: true, hz: fast ? 120 : 60)
         }
         if !MainKeeper.applyMode() { remoteLog("Görüntü kalitesi: ana ekran kipi değiştirilemedi") }
-        remoteLog("Görüntü kalitesi: \(["normal", "2K", "4K", "120 kare/sn"][Int(q)])")
+        remoteLog("Görüntü kalitesi: \(["normal", "2K", "4K"][size])\(fast ? ", 120 kare/sn" : "")")
         if q == 0 {
             qualityTimer?.invalidate()
             qualityTimer = nil

@@ -26,6 +26,8 @@ pub enum Feature {
     Hotkeys,
     /// Tam ekranda FPS ve gecikme göstergesi.
     Overlay,
+    /// Mac ekranı 120 Hz (her görüntü kalitesinde).
+    Fps120,
     /// Bu bilgisayar kilitlenince Mac de kilitlenir.
     SyncLock,
     /// Bu bilgisayar uyuyunca Mac uyur, uyanınca Mac de uyandırılır.
@@ -45,7 +47,7 @@ pub enum Feature {
 }
 
 /// Özellikler penceresindeki sıra.
-pub const ALL: [Feature; 16] = [
+pub const ALL: [Feature; 17] = [
     Feature::Audio,
     Feature::MuteMac,
     Feature::Mic,
@@ -56,6 +58,7 @@ pub const ALL: [Feature; 16] = [
     Feature::Replay,
     Feature::Hotkeys,
     Feature::Overlay,
+    Feature::Fps120,
     Feature::Notify,
     Feature::Awake,
     Feature::AutoWake,
@@ -75,6 +78,7 @@ impl Feature {
             Feature::AutoWake => (w!("OzUyandir"), true),
             Feature::Hotkeys => (w!("OzKisayol"), true),
             Feature::Overlay => (w!("OzGosterge"), true),
+            Feature::Fps120 => (w!("Oz120Fps"), false),
             Feature::SyncLock => (w!("OzBirlikteKilit"), false),
             Feature::SyncSleep => (w!("OzBirlikteUyku"), false),
             Feature::OffSleep => (w!("OzKapaninca"), true),
@@ -105,6 +109,7 @@ impl Feature {
             Feature::AutoWake => t("Pencere açılınca Mac'i uyandır", "Wake the Mac when opening it"),
             Feature::Hotkeys => t("Ctrl+Alt kısayolları", "Ctrl+Alt shortcuts"),
             Feature::Overlay => t("Tam ekranda FPS göstergesi", "FPS overlay in full screen"),
+            Feature::Fps120 => t("120 FPS (deneysel)", "120 FPS (experimental)"),
             Feature::SyncLock => t("Birlikte kilitle", "Lock together"),
             Feature::SyncSleep => t("Birlikte uyu, birlikte uyan", "Sleep and wake together"),
             Feature::OffSleep => t("Bilgisayar kapanınca Mac uyusun", "Sleep the Mac at shutdown"),
@@ -126,6 +131,7 @@ impl Feature {
             Feature::AutoWake => t("Kablolu ağda güvenilir, Wi-Fi'de değişir", "Reliable on Ethernet, varies on Wi-Fi"),
             Feature::Hotkeys => t("M, F, K, P, R, L, B, C, V, O", "M, F, K, P, R, L, B, C, V, O"),
             Feature::Overlay => t("Köşede kare hızı ve gecikme", "Frame rate and latency in the corner"),
+            Feature::Fps120 => t("Monitörsüz Mac'te; Mac'i daha çok yorar", "For a Mac without a monitor; more load"),
             Feature::SyncLock => t("Mac'i açmak için parolası pencerede yazılır", "Unlock the Mac by typing its password"),
             Feature::SyncSleep => t("Bu bilgisayar uyuyunca Mac de uyur", "The Mac follows this PC"),
             Feature::OffSleep => t("Yeniden başlatınca uyumaz", "Not when this PC restarts"),
