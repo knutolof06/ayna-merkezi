@@ -490,6 +490,14 @@ pub fn sync() {
     }
 }
 
+pub fn windows() -> Vec<HWND> {
+    with_all(|list| list.iter().map(|s| s.hwnd).collect())
+}
+
+pub fn release_all() {
+    windows().into_iter().for_each(release_input);
+}
+
 fn release_input(hwnd: HWND) {
     let Some((keys, buttons, pos)) = with_hwnd(hwnd, |s| (std::mem::take(&mut s.keys), std::mem::take(&mut s.buttons), s.last_pos)) else {
         return;
@@ -640,6 +648,9 @@ unsafe fn paint(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::control::filter(hwnd, msg, wp, lp) {
+        return done;
+    }
     // AltGr: Windows sağ Alt'tan önce sahte bir sol Ctrl gönderir; Mac'e Command gitmesin.
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && ((lp.0 >> 16) & 0x1FF) == 0x1D {
         let mut next = MSG::default();

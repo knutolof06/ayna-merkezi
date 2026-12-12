@@ -18,7 +18,7 @@ use crate::i18n::{t, tf};
 use crate::macextra::Status;
 use crate::taskbar::{self, fill, Canvas};
 use crate::util::{self, height, width};
-use crate::{auto, mac, macscreens, macview};
+use crate::{auto, control, mac, macscreens, macview};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.Ozellikler");
 const W: f32 = 1120.0;
@@ -31,7 +31,7 @@ const ROWS: usize = ALL.len().div_ceil(2);
 const GAP: f32 = 12.0;
 const LIST_H: f32 = ROWS as f32 * ROW + 8.0;
 const STATE_H: f32 = 108.0;
-const PICTURE_H: f32 = 3.0 * ROW + 8.0;
+const PICTURE_H: f32 = 4.0 * ROW + 8.0;
 const BODY_H: f32 = LIST_H + GAP + STATE_H;
 
 const TOOLS: [Action; 16] = [
@@ -60,6 +60,8 @@ enum Ctl {
     Screens,
     Quality,
     SleepTime,
+    /// Mac'e geçiş tuşu.
+    Key,
     Do(Action),
 }
 
@@ -70,6 +72,8 @@ struct View {
     hover: Option<Ctl>,
     pressed: Option<Ctl>,
     tracking: bool,
+    /// Yeni geçiş tuşu bekleniyor.
+    waiting: bool,
 }
 
 thread_local! {
@@ -110,7 +114,7 @@ fn controls() -> Vec<(Ctl, [f32; 4])> {
         let (x, y) = row(i);
         out.push((Ctl::Switch(*f), [x + COLUMN - 62.0, y + 9.0, x + COLUMN - 16.0, y + 37.0]));
     }
-    for (i, ctl) in [Ctl::Screens, Ctl::Quality, Ctl::SleepTime].into_iter().enumerate() {
+    for (i, ctl) in [Ctl::Screens, Ctl::Quality, Ctl::SleepTime, Ctl::Key].into_iter().enumerate() {
         let y = picture[1] + 4.0 + i as f32 * ROW;
         out.push((ctl, [picture[2] - 166.0, y + 9.0, picture[2] - 12.0, y + 37.0]));
     }
@@ -205,11 +209,23 @@ unsafe fn create() -> Option<HWND> {
     let corner = DWMWCP_ROUND;
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
     let scale = util::scale(hwnd);
-    STATE.with(|c| *c.borrow_mut() = Some(View { hwnd, scale, fonts: Fonts::new(scale), hover: None, pressed: None, tracking: false }));
+    STATE.with(|c| *c.borrow_mut() = Some(View { hwnd, scale, fonts: Fonts::new(scale), hover: None, pressed: None, tracking: false, waiting: false }));
     Some(hwnd)
 }
 
+/// Geçiş tuşu ataması başlar ya da biter.
+fn wait_key(hwnd: HWND, on: bool) {
+    if !on {
+        control::pause(false);
+    }
+    if with(|v| std::mem::replace(&mut v.waiting, on)) == Some(!on) {
+        control::pause(on);
+        hub::invalidate(hwnd);
+    }
+}
+
 unsafe fn close(hwnd: HWND) {
+    wait_key(hwnd, false);
     let _ = KillTimer(hwnd, 1);
     let _ = ShowWindow(hwnd, SW_HIDE);
 }
@@ -270,6 +286,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 pressed.filter(|_| pressed == v.control_at(point(lp)))
             })
             .flatten();
+            let waiting = with(|v| v.waiting).unwrap_or(false);
+            wait_key(hwnd, false);
             // Durum ödünç alınmadan: eylemler başka pencere açar, soru kutusu gösterir.
             match clicked {
                 Some(Ctl::Close) => close(hwnd),
@@ -279,11 +297,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     macview::with_mac(|m| m.cycle_quality());
                 }
                 Some(Ctl::SleepTime) => auto::cycle_sleep_time(),
+                Some(Ctl::Key) if !waiting => wait_key(hwnd, true),
+                Some(Ctl::Key) => {}
                 Some(Ctl::Do(a)) => actions::run(a),
                 None => {}
             }
             hub::invalidate(hwnd);
         }
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP if with(|v| v.waiting).unwrap_or(false) => {
+            let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let vk = control::resolve(wp.0 as u32, lp);
+            if vk == 0x1B {
+                // Bırakılınca: aynı Esc pencereyi kapatmasın.
+                if !down {
+                    wait_key(hwnd, false);
+                }
+            } else if down && !control::assignable(vk) && (lp.0 >> 30) & 1 == 0 && !matches!(vk, 0xA0..=0xA5 | 0x5B | 0x5C) {
+                macview::say(t("Bu tuş yazarken gerekiyor. F1–F12, Sağ Ctrl, Sağ Shift, Caps Lock, Pause ya da Insert seçin.", "That key is needed for typing. Choose F1–F12, Right Ctrl, Right Shift, Caps Lock, Pause or Insert."));
+            } else if !down && control::set_key(vk) {
+                // Bırakılışta atanır: aynı basış Mac'e geçirmesin.
+                wait_key(hwnd, false);
+            }
+        }
+        WM_KILLFOCUS => wait_key(hwnd, false),
         WM_KEYDOWN if wp.0 == 0x1B => close(hwnd),
         WM_CLOSE => close(hwnd),
         WM_DPICHANGED => {
@@ -363,7 +399,7 @@ impl View {
             let (x, y) = row(i);
             separator(&mut c, (x + 16.0) * s, (x + COLUMN - 16.0) * s, y * s, p.separator, s);
         }
-        for i in 1..3 {
+        for i in 1..4 {
             separator(&mut c, picture[0] + 16.0 * s, picture[2], picture[1] + (4.0 + i as f32 * ROW) * s, p.separator, s);
         }
         for (ctl, b) in &all {
@@ -384,6 +420,7 @@ impl View {
                     close_glyph(&mut c, b, p.secondary, s);
                 }
                 Ctl::Switch(f) => switch(&mut c, b, f.on() && usable(*f), p.accent, p.switch_off, s),
+                Ctl::Key if self.waiting => card_bg_alpha(&mut c, b, p.accent, 8.0 * s, shade),
                 Ctl::Do(Action::Game) if auto::game() => card_bg_alpha(&mut c, b, p.accent, 8.0 * s, shade),
                 Ctl::Do(Action::SleepAfter) if auto::sleep_after_on() => card_bg_alpha(&mut c, b, p.accent, 8.0 * s, shade),
                 Ctl::Do(Action::Record) if recording => card_bg_alpha(&mut c, b, p.danger, 8.0 * s, shade),
@@ -415,7 +452,7 @@ impl View {
                 text(mem, f.body, color, feature.title(), [x0, y + 4.0 * s, x1, y + 25.0 * s], DT_LEFT | DT_END_ELLIPSIS);
                 text(mem, f.small, p.secondary, feature.detail(), [x0, y + 24.0 * s, x1, y + 42.0 * s], DT_LEFT | DT_END_ELLIPSIS);
             }
-            let labels = [t("Ekranlar", "Screens"), t("Görüntü kalitesi", "Picture quality"), t("Mac'i her gece uyut", "Sleep the Mac nightly")];
+            let labels = [t("Ekranlar", "Screens"), t("Görüntü kalitesi", "Picture quality"), t("Mac'i her gece uyut", "Sleep the Mac nightly"), t("Mac'e geçiş tuşu", "Key for the Mac")];
             for (i, label) in labels.iter().enumerate() {
                 let y = picture[1] + (4.0 + i as f32 * ROW) * s;
                 text(mem, f.body, p.text, label, [picture[0] + 16.0 * s, y, picture[2] - 170.0 * s, y + ROW * s], DT_LEFT);
@@ -426,6 +463,8 @@ impl View {
                     Ctl::Screens => text(mem, f.body, p.text, macscreens::mode_label(macscreens::mode()), b, DT_CENTER),
                     Ctl::Quality => text(mem, f.body, p.text, mac::quality_label(mac::quality()), b, DT_CENTER),
                     Ctl::SleepTime => text(mem, f.body, p.text, &auto::sleep_label(), b, DT_CENTER),
+                    Ctl::Key if self.waiting => text(mem, f.body, [1.0; 3], t("Bir tuşa basın…", "Press a key…"), b, DT_CENTER),
+                    Ctl::Key => text(mem, f.body, p.text, &control::key_name(control::key()), b, DT_CENTER),
                     Ctl::Do(a) => {
                         let color = match a {
                             Action::Game if auto::game() => [1.0; 3],

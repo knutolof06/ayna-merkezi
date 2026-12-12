@@ -80,8 +80,16 @@ devices prove their identity with a pairing key and connect automatically.
   Mac cursor's shape.
 - **Games (pointer lock):** when a game hides and captures the mouse, the Windows cursor is confined to the Mac
   window and raw mouse movement is sent as relative motion, so the camera turns freely. To release the mouse,
-  **hold Ctrl for 10 seconds** (a countdown appears; nothing is sent to the game besides Ctrl). Click the window
-  to capture again; Alt+Tab also releases it.
+  **hold the switch key (Right Ctrl) for 5 seconds** (a countdown appears). Click the window to capture again;
+  leaving the window also releases it (with Alt+Tab, if *Switch to the Mac by key* is off).
+- **Switch to the Mac by key (off by default):** with Settings › *Features* › *Switch to the Mac by key* on, nothing reaches the Mac
+  when the mouse is over its window. **Press Right Ctrl once** to go to the Mac: the pointer stays inside the Mac
+  window, the Windows key and Alt+Tab go to the Mac too, and the window gets a blue border. **Hold the same key for
+  5 seconds** to return; the pointer and the front window come back as you left them. Dragging files works both ways
+  as before. With separate screens, push the pointer against an edge to reach the other Mac window. Change the key
+  under *Key for the Mac*; Right Ctrl and Right Shift still work in shortcuts, any other key only switches while the
+  Mac window is open. On the Mac side, volume keys stay with Windows and Print Screen takes a Mac screenshot. If the connection drops or the window closes you are back on Windows; Ctrl+Alt+Del
+  always works.
 - **Mac icon right-click:** Mac screen size, *Show iPhone via Mac*, *Disconnect*, *Settings*, *Quit*.
 - **Several monitors:** Settings › *Features* › *Screens*: *Single window* (default), *Same screen* (the Mac icon on each
   extra monitor opens a window with the same Mac screen) or *Separate screens* (each extra monitor becomes its own

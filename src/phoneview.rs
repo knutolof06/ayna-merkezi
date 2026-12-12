@@ -69,6 +69,10 @@ pub fn normalized(r: &RECT, x: i32, y: i32) -> (u16, u16) {
     (axis(x, r.left, r.right), axis(y, r.top, r.bottom))
 }
 
+pub fn window() -> Option<HWND> {
+    with(|p| p.hwnd)
+}
+
 fn create() -> Option<HWND> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None).ok()?.into();
@@ -400,6 +404,9 @@ unsafe fn paint(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::control::filter(hwnd, msg, wp, lp) {
+        return done;
+    }
     // AltGr: Windows sağ Alt'tan önce sahte bir sol Ctrl gönderir; Mac'e Command gitmesin.
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && ((lp.0 >> 16) & 0x1FF) == 0x1D {
         let mut next = MSG::default();

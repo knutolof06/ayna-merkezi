@@ -687,6 +687,10 @@ final class Injector {
     private var flags: CGEventFlags {
         var f: CGEventFlags = capsLock ? [.maskAlphaShift] : []
         for k in keys { if let m = Injector.modifier(k) { f.insert(m) } }
+        if switching {
+            f.remove(.maskAlternate)
+            f.insert(.maskCommand)
+        }
         return f
     }
 
@@ -763,7 +767,28 @@ final class Injector {
         }
     }
 
+    /// Windows'taki Alt+Tab: Mac'in uygulama değiştiricisi Cmd ister. Alt bırakılana dek Alt yerine Cmd
+    /// basılı görünür.
+    private var switching = false
+    private func command(_ down: Bool) {
+        var f = flags
+        f.remove(.maskAlternate)
+        let e = CGEvent(keyboardEventSource: source, virtualKey: 0x37, keyDown: down)
+        e?.type = .flagsChanged
+        e?.flags = f
+        e?.post(tap: .cghidEventTap)
+    }
+
     func key(_ code: UInt16, down: Bool) {
+        if switching && !down && (code == 0x3A || code == 0x3D) {
+            switching = false
+            command(false)
+        }
+        if code == Injector.kTab && down && !switching && flags.contains(.maskAlternate)
+            && flags.isDisjoint(with: [.maskCommand, .maskControl]) {
+            switching = true
+            command(true)
+        }
         if Injector.modifier(code) != nil {
             if down { keys.insert(code) } else { keys.remove(code) }
             let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
@@ -842,6 +867,7 @@ final class Injector {
     /// Finder'da dosya işlemleri (Delete çöpe atar, Enter açar, F2 yeniden adlandırır), yazı
     /// alanlarında satır başı/sonu, her yerde kelime atlama ve geri al/yinele.
     private func translate(_ code: UInt16) -> Mapping {
+        if switching { return Mapping(code) } // uygulama değiştirici açık: Tab, Shift+Tab, oklar, Esc
         typealias K = Injector
         let f = flags
         let cmd = f.contains(.maskCommand), opt = f.contains(.maskAlternate), shift = f.contains(.maskShift)

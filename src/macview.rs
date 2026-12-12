@@ -29,7 +29,7 @@ use crate::actions;
 use crate::appview;
 use crate::auto;
 use crate::clipboard;
-use crate::countdown;
+use crate::control;
 use crate::dragout;
 use crate::features::{self, Feature};
 use crate::i18n::{t, tf};
@@ -60,13 +60,8 @@ const WM_APP_GO: u32 = WM_APP + 26;
 /// Uygulamanın içinden açılış (Ayarlar düğmesi, iPhone kipi): ikon tıklaması değil, hep asıl pencere.
 const WM_APP_OPEN: u32 = WM_APP + 34;
 const TIMER_TICK: usize = 1;
-/// Ctrl basılı tutulurken sayaç (fare kilidinden çıkış).
-const TIMER_HOLD: usize = 2;
-/// "Fare serbest" iletisinin kalkması.
-const TIMER_HOLD_DONE: usize = 3;
 /// Pano başka bir uygulamada açıktı: okuma biraz sonra yeniden denenir.
 const TIMER_CLIP: usize = 4;
-const HOLD: Duration = Duration::from_secs(10);
 /// WM_APP_LOCK wParam: kilit ipucunu göster.
 const LOCK_HINT: usize = 1;
 const EDIT_ID: usize = 100;
@@ -147,12 +142,10 @@ struct View {
     released_inside: bool,
     /// Fare kilidi devrede: imleç pencereye hapsedilip gizlendi, ham hareket göreli gider.
     lock_on: bool,
-    /// Kullanıcı kilidi Ctrl'yi 10 sn basılı tutarak bıraktı: pencereye tıklayana dek yeniden kilitlenmez.
+    /// Kullanıcı kilidi geçiş tuşunu 5 sn basılı tutarak bıraktı: pencereye tıklayana dek yeniden kilitlenmez.
     lock_override: bool,
     /// Kilit ipucu bu oturumda gösterildi.
     lock_hint_shown: bool,
-    /// Fare kilitliyken Ctrl'ye basıldığı an (10 sn basılı kalırsa fare serbest kalır).
-    hold_since: Option<Instant>,
     /// Pano: Mac'ten en son alınan içeriğin özeti (bir pano yöneticisi aynısını yeniden yazarsa geri
     /// gönderilmez), onu yazdığımız değişikliğin sıra numarası ve meşgul panoda kalan deneme sayısı.
     clip_digest: u64,
@@ -354,6 +347,7 @@ pub fn set_feature(f: Feature, on: bool) {
         Feature::Fps120 => {
             with(|v| v.mac.apply_quality());
         }
+        Feature::KeySwitch => control::set_on(on),
         Feature::Hotkeys => {
             let taken = apply_hotkeys();
             if !taken.is_empty() {
@@ -395,6 +389,41 @@ pub fn say(note: &str) {
     toast::show(main_hwnd(), note);
 }
 
+/// Oyun fareyi kilitledi (imleç pencerede hapis ve gizli).
+pub fn locked() -> bool {
+    with(|v| v.lock_on).unwrap_or(false)
+}
+
+/// Fare kilidi açılır; pencereye tıklanana dek yeniden kilitlenmez.
+pub fn release_lock() {
+    with(|v| {
+        v.lock_override = true;
+        v.unlock_pointer();
+    });
+}
+
+pub fn release_keys() {
+    with(|v| v.release_input());
+}
+
+pub fn reclip() {
+    with(|v| v.reclip());
+}
+
+/// Denetim tuşla Mac'e geçti.
+pub fn entered() {
+    with(|v| {
+        v.lock_override = false;
+        v.mac.prepare_paste();
+        v.update_lock();
+    });
+}
+
+/// Windows'un kendine ayırdığı bir kısayol (Win, Alt+Tab…) Mac'e iletilir.
+pub fn forward_key(scan: u16, down: bool) {
+    with(|v| v.key(scan, down));
+}
+
 pub fn recording() -> bool {
     with(|v| v.mac.extra().recording().is_some()).unwrap_or(false)
 }
@@ -422,6 +451,8 @@ pub fn playing() -> bool {
 
 /// Uygulama kapanıyor: süren kayıt dosyası tamamlanır.
 pub fn shutdown() {
+    control::leave(false);
+    control::stop();
     if let Some(extra) = with(|v| v.mac.extra().clone()) {
         extra.shutdown();
     }
@@ -907,7 +938,6 @@ pub fn create() -> Option<HWND> {
             lock_on: false,
             lock_override: false,
             lock_hint_shown: false,
-            hold_since: None,
         };
         STATE.with(|c| *c.borrow_mut() = Some(view));
         HWND_CELL.with(|c| c.set(hwnd.0 as isize));
@@ -920,6 +950,7 @@ pub fn create() -> Option<HWND> {
         taskbar::set_view(Device::Mac, hwnd);
         taskbar::set_enabled(Device::Mac, enabled());
         SetTimer(hwnd, TIMER_TICK, 200, None);
+        control::start(hwnd);
         apply_hotkeys();
         // Bu bilgisayar kilitlenince haber gelsin (Birlikte kilitle).
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
@@ -983,6 +1014,7 @@ unsafe fn show(hwnd: HWND) {
     util::bring_front(hwnd);
     update_mode(hwnd);
     taskbar::refresh();
+    control::sync();
 }
 
 unsafe fn hide(hwnd: HWND) {
@@ -992,6 +1024,7 @@ unsafe fn hide(hwnd: HWND) {
     update_pause();
     update_overlay(hwnd);
     taskbar::refresh();
+    control::sync();
 }
 
 /// Pencereyi Mac ikonunun üstüne koyar: sol kenarı ikonda, sağa doğru açılır; boyu çalışma alanı
@@ -1136,6 +1169,9 @@ enum After {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = control::filter(hwnd, msg, wp, lp) {
+        return done;
+    }
     // AltGr: Windows sağ Alt'tan önce sahte bir sol Ctrl gönderir; Mac'e Command gitmesin.
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && ((lp.0 >> 16) & 0x1FF) == 0x1D {
         let mut next = MSG::default();
@@ -1168,13 +1204,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             clipboard_changed(hwnd);
             return LRESULT(0);
         }
-        WM_TIMER if wp.0 == TIMER_HOLD => {
-            hold_tick(hwnd);
+        WM_TIMER if wp.0 == control::TIMER => {
+            control::tick();
             return LRESULT(0);
         }
-        WM_TIMER if wp.0 == TIMER_HOLD_DONE => {
-            let _ = KillTimer(hwnd, TIMER_HOLD_DONE);
-            countdown::hide();
+        WM_TIMER if wp.0 == control::TIMER_NOTE => {
+            control::note_done();
+            return LRESULT(0);
+        }
+        control::WM_APP_CONTROL => {
+            control::event(wp.0, lp.0);
             return LRESULT(0);
         }
         WM_TIMER => {
@@ -1188,6 +1227,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             phoneview::sync();
             macscreens::sync();
             appview::sync();
+            control::sync();
             auto::tick();
             update_overlay(hwnd);
             after
@@ -1213,8 +1253,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(1);
         }
         WM_WTSSESSION_CHANGE => {
-            if wp.0 as u32 == WTS_SESSION_LOCK && Feature::SyncLock.on() && connected() {
-                power(Power::Lock);
+            if wp.0 as u32 == WTS_SESSION_LOCK {
+                control::leave(false);
+                if Feature::SyncLock.on() && connected() {
+                    power(Power::Lock);
+                }
             }
             return LRESULT(0);
         }
@@ -1257,7 +1300,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         mac::WM_APP_LOCK => {
             if wp.0 == LOCK_HINT {
-                toast::show(hwnd, t("Oyun fareyi kilitledi. Bırakmak için Ctrl'yi 10 sn basılı tutun.", "The game captured the mouse. Hold Ctrl for 10 s to release it."));
+                let key = control::key_name(control::key());
+                toast::show(hwnd, &tf("Oyun fareyi kilitledi. Bırakmak için {} tuşunu 5 sn basılı tutun.", "The game captured the mouse. Hold {} for 5 s to release it.", &[&key]));
                 return LRESULT(0);
             }
             with(|v| {
@@ -1295,11 +1339,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if got != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE.0 {
                 let mouse = raw.data.mouse;
                 if mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0 && (mouse.lLastX != 0 || mouse.lLastY != 0) {
-                    with(|v| {
+                    let locked = with(|v| {
                         if v.lock_on {
                             v.mac.rel_move(mouse.lLastX, mouse.lLastY);
                         }
+                        v.lock_on
                     });
+                    if locked == Some(false) {
+                        control::push(mouse.lLastX, mouse.lLastY);
+                    }
                 }
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
@@ -1347,7 +1395,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 with(|v| {
                     // Klavye yeniden Mac'e: iPhone Mirroring'den önceki uygulama öne gelir.
                     v.mac.set_target(None, Some(mac::TARGET_MAC));
-                    v.mac.prepare_paste();
+                    if !control::windows_side() {
+                        v.mac.prepare_paste();
+                    }
                     v.update_lock();
                 });
             }
@@ -1424,27 +1474,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if down && wp.0 == 0x46 && look() == Look::Full && GetKeyState(0x11) < 0 && GetKeyState(0x12) < 0 {
                 toggle_look(Look::Full);
                 return LRESULT(0);
-            }
-            // Fare kilitliyken Ctrl basılı tutulursa sayaç başlar; 10 sn'de fare serbest kalır. Ctrl oyuna
-            // da gider (oyuna Esc ya da Alt gönderilmez: oyunun menüsü açılmaz).
-            if wp.0 == 0x11 {
-                if down {
-                    let start = with(|v| {
-                        let start = v.lock_on && !v.fake_ctrl && v.hold_since.is_none();
-                        if start {
-                            v.hold_since = Some(Instant::now());
-                        }
-                        start
-                    })
-                    .unwrap_or(false);
-                    if start {
-                        let _ = KillTimer(hwnd, TIMER_HOLD_DONE);
-                        SetTimer(hwnd, TIMER_HOLD, 100, None);
-                    }
-                } else if with(|v| v.hold_since.take().is_some()).unwrap_or(false) {
-                    // Yalnız süren sayaç durur; "Fare serbest" kartı kendi süresince kalır.
-                    stop_hold(hwnd);
-                }
             }
             let scan = ((lp.0 >> 16) & 0xFF) as u16 | if (lp.0 >> 24) & 1 == 1 { 0xE000 } else { 0 };
             let sent = with(|v| v.key(scan, down)).unwrap_or(false);
@@ -1698,6 +1727,7 @@ impl View {
             let _ = ScreenToClient(self.hwnd, &mut pt);
             self.mac.connected()
                 && self.mac.pointer_lock()
+                && !control::windows_side()
                 && !self.lock_override
                 && !self.dragging_out
                 && IsWindowVisible(self.hwnd).as_bool()
@@ -1754,17 +1784,15 @@ impl View {
     }
 
     fn unlock_pointer(&mut self) {
-        if self.hold_since.take().is_some() {
-            stop_hold(self.hwnd);
-        }
         if !std::mem::take(&mut self.lock_on) {
             return;
         }
         unsafe {
             let device = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_REMOVE, hwndTarget: HWND::default() };
             let _ = RegisterRawInputDevices(&[device], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
+            control::raw_lost();
             let _ = ClipCursor(None);
-            SetCursor(if self.mac_cursor.is_invalid() { LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default() } else { self.mac_cursor });
+            SetCursor(if self.mac_cursor.is_invalid() || control::windows_side() { LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default() } else { self.mac_cursor });
         }
     }
 
@@ -1781,6 +1809,13 @@ impl View {
             // İmleç penceredeyse hemen değişir.
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
+            if control::windows_side() {
+                // İmleç şimdi Windows'un.
+                if !old.is_invalid() {
+                    let _ = DestroyCursor(old);
+                }
+                return;
+            }
             let over = WindowFromPoint(pt) == self.hwnd || IsChild(self.hwnd, WindowFromPoint(pt)).as_bool();
             let lp = LPARAM(((pt.y as u16 as isize) << 16) | (pt.x as u16 as isize));
             if over && SendMessageW(self.hwnd, WM_NCHITTEST, WPARAM(0), lp).0 == HTCLIENT as isize {
@@ -2114,39 +2149,6 @@ fn fit(c: &RECT, aspect: f32) -> RECT {
     let (fw, fh) = (if w - fw <= 4 { w } else { fw }, if h - fh <= 4 { h } else { fh });
     let (x, y) = (c.left + (w - fw) / 2, c.top + (h - fh) / 2);
     RECT { left: x, top: y, right: x + fw, bottom: y + fh }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Fare kilidinden çıkış: Ctrl basılı tutma sayacı
-
-fn stop_hold(hwnd: HWND) {
-    unsafe {
-        let _ = KillTimer(hwnd, TIMER_HOLD);
-    }
-    countdown::hide();
-}
-
-unsafe fn hold_tick(hwnd: HWND) {
-    let elapsed = with(|v| if v.lock_on { v.hold_since.map(|t| t.elapsed()) } else { None }).flatten();
-    // Ctrl artık basılı değilse (bırakış iletisi kaçtıysa) sayaç iptal.
-    let held = windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x11) < 0;
-    let Some(elapsed) = elapsed.filter(|_| held) else {
-        with(|v| v.hold_since = None);
-        stop_hold(hwnd);
-        return;
-    };
-    if elapsed >= HOLD {
-        let _ = KillTimer(hwnd, TIMER_HOLD);
-        with(|v| {
-            v.lock_override = true;
-            v.unlock_pointer();
-        });
-        countdown::show(hwnd, "✓", t("Fare serbest. Yeniden kilitlemek için pencereye tıklayın.", "Mouse released. Click the window to lock it again."));
-        SetTimer(hwnd, TIMER_HOLD_DONE, 2000, None);
-    } else if elapsed >= Duration::from_secs(1) {
-        let left = (HOLD.saturating_sub(elapsed).as_millis() as u64).div_ceil(1000);
-        countdown::show(hwnd, &left.to_string(), t("Fareyi bırakmak için Ctrl'yi basılı tutun", "Keep holding Ctrl to release the mouse"));
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

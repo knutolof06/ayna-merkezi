@@ -9,6 +9,7 @@ mod buttons;
 mod clipboard;
 mod corners;
 mod crypto;
+mod control;
 mod countdown;
 mod dragout;
 mod features;
@@ -118,6 +119,7 @@ fn main() {
             DispatchMessageW(&msg);
         }
         // Mac penceresi fareyi hapsetmişse çıkışta kesin bırakılır; bildirim simgesi kalkar.
+        control::stop();
         let _ = ClipCursor(None);
         tray::remove();
         macview::shutdown();

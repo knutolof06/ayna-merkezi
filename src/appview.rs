@@ -49,6 +49,10 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     STATE.with(|c| c.try_borrow_mut().ok().and_then(|mut o| o.as_mut().map(f)))
 }
 
+pub fn window() -> Option<HWND> {
+    with(|a| a.hwnd)
+}
+
 pub fn is_window(hwnd: HWND) -> bool {
     with(|a| a.hwnd == hwnd).unwrap_or(false)
 }
@@ -286,7 +290,7 @@ unsafe fn resized(hwnd: HWND) {
 }
 
 /// Odak giderken basılı tuş ve düğmeler Mac'te basılı kalmasın.
-fn release_input() {
+pub fn release_input() {
     let Some((keys, buttons, pos)) = with(|a| (std::mem::take(&mut a.keys), std::mem::take(&mut a.buttons), a.last_pos)) else { return };
     macview::with_mac(|m| {
         if !m.connected() {
@@ -417,6 +421,9 @@ unsafe fn paint(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(done) = crate::control::filter(hwnd, msg, wp, lp) {
+        return done;
+    }
     // AltGr: Windows sağ Alt'tan önce sahte bir sol Ctrl gönderir; Mac'e Command gitmesin.
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && ((lp.0 >> 16) & 0x1FF) == 0x1D {
         let mut next = MSG::default();

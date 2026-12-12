@@ -152,8 +152,19 @@ Parola yöneticilerinin gizli işaretlediği içerik paylaşılmaz. Ayarlar ›
 
 **Oyunlarda fare (fare kilidi):** Mac'te bir oyun imleci gizleyip fareyi kilitleyince Windows imleci Mac
 penceresine hapsedilir ve gizlenir; farenin ham hareketi Mac'e göreli gider, kamera serbestçe döner. Fareyi
-bırakmak için **Ctrl'yi 10 saniye basılı tutun** (ekranda sayaç çıkar; oyuna Ctrl dışında hiçbir şey gitmez);
-yeniden kilitlemek için pencereye tıklayın. Pencereden çıkınca (Alt+Tab) kilit kendiliğinden açılır.
+bırakmak için **geçiş tuşunu (Sağ Ctrl) 5 saniye basılı tutun** (ekranda sayaç çıkar); yeniden kilitlemek için
+pencereye tıklayın. Pencereden çıkınca kilit kendiliğinden açılır ("Mac'e tuşla geç" kapalıysa Alt+Tab ile).
+
+**Mac'e tuşla geç (başta kapalı):** Ayarlar › "Özellikler" › "Mac'e tuşla geç" açıkken fare Mac penceresinin üstüne gelse de Mac'e
+hiçbir şey gitmez. **Sağ Ctrl'ye bir kez basınca** Mac'e geçilir: imleç Mac penceresinden çıkmaz, Windows tuşu ve
+Alt+Tab da Mac'e gider, pencerenin çerçevesi mavi olur. Windows'a dönmek için **aynı tuşu 5 saniye basılı tutun**;
+imleç ve öndeki pencere bıraktığınız gibi geri gelir. Dosya sürükleme iki yönde aynen çalışır: Windows'tan Mac
+penceresine bırakmak için geçmek gerekmez, Mac'ten dosya tutup dışarı sürüklenebilir (bırakınca imleç Mac'e döner).
+Ayrı ekranlarda imleci kenara itince öbür Mac penceresine geçilir. Tuş aynı pencerede "Mac'e geçiş tuşu" ile değişir
+(F1–F12, Sağ Ctrl, Sağ Shift, Caps Lock, Pause, Insert…). Sağ Ctrl ve Sağ Shift başka bir tuşla birlikte
+basılınca geçiş sayılmaz; öbür tuşlar Mac penceresi açıkken yalnız geçiş için çalışır. Mac'teyken ses tuşları
+Windows'ta kalır, Print Screen Mac'in ekran görüntüsünü alır. Bağlantı koparsa ya da Mac penceresi kapanırsa
+kendiliğinden Windows'a dönülür; Ctrl+Alt+Del her zaman çalışır.
 
 **Birden çok monitör:** Ayarlar › "Özellikler" › "Ekranlar": "Tek pencere" (varsayılan), "Aynı ekran" (her ek monitördeki
 Mac ikonu aynı Mac ekranını gösteren bir pencere açar) ya da "Ayrı ekranlar" (her ek monitör Mac'in ayrı bir

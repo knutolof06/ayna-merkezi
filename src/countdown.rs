@@ -1,5 +1,5 @@
-//! Fare kilidinden çıkış sayacı: Ctrl basılı tutulurken Mac penceresinin ortasında büyük bir sayı ve
-//! kısa açıklama. Yalnız Windows'ta görünür (Mac'e hiçbir şey gitmez), tıklanamaz, odak almaz.
+//! Geçiş tuşu basılı tutulurken Mac penceresinin ortasında büyük bir sayı, kısa açıklama ve boşalan çubuk;
+//! geçişlerde pencerenin üstünde kısa bilgi şeridi. Yalnız Windows'ta görünür, tıklanamaz, odak almaz.
 
 use std::cell::Cell;
 
@@ -15,7 +15,8 @@ use crate::util;
 
 const CLASS: PCWSTR = w!("iPhoneAyna.Sayac");
 const WIDTH: f32 = 300.0;
-const HEIGHT: f32 = 150.0;
+const HEIGHT: f32 = 160.0;
+const PILL_H: f32 = 40.0;
 
 thread_local! {
     static WINDOW: Cell<HWND> = Cell::new(HWND::default());
@@ -59,8 +60,26 @@ unsafe fn ensure() -> HWND {
     hwnd
 }
 
-/// `over` penceresinin ortasında `big` (sayı) ve `small` (açıklama) gösterir.
-pub fn show(over: HWND, big: &str, small: &str) {
+/// Karttaki bir yazı: metin, boy, kalınlık, yer (96 DPI).
+type Line<'a> = (&'a str, f32, i32, [f32; 4]);
+
+/// `over` penceresinin ortasında `big` (sayı), `small` (açıklama) ve `part` kadar dolu çubuk.
+pub fn show(over: HWND, big: &str, small: &str, part: f32) {
+    let lines = [
+        (big, 56.0, FW_BOLD.0 as i32, [0.0, 12.0, WIDTH, 96.0]),
+        (small, 14.0, FW_SEMIBOLD.0 as i32, [12.0, 98.0, WIDTH - 12.0, 126.0]),
+    ];
+    put(over, WIDTH, HEIGHT, 18.0, &lines, Some(part), |r, h| (r.top + r.bottom - h) / 2);
+}
+
+/// `over` penceresinin üst kenarında tek satırlık bilgi şeridi.
+pub fn pill(over: HWND, label: &str) {
+    let w = label.chars().count() as f32 * 7.6 + 44.0;
+    let lines = [(label, 14.0, FW_SEMIBOLD.0 as i32, [12.0, 0.0, w - 12.0, PILL_H])];
+    put(over, w, PILL_H, PILL_H / 2.0, &lines, None, |r, h| r.top + h / 2);
+}
+
+fn put(over: HWND, w: f32, h: f32, radius: f32, lines: &[Line], part: Option<f32>, top: impl Fn(&RECT, i32) -> i32) {
     unsafe {
         let hwnd = ensure();
         if hwnd.is_invalid() {
@@ -69,11 +88,13 @@ pub fn show(over: HWND, big: &str, small: &str) {
         let mut r = RECT::default();
         let _ = GetWindowRect(over, &mut r);
         let s = util::scale(over);
-        let (w, h) = ((WIDTH * s) as i32, (HEIGHT * s) as i32);
-        let x = (r.left + r.right - w) / 2;
-        let y = (r.top + r.bottom - h) / 2;
-        let pixels = render(w, h, s, big, small);
-        present(hwnd, x, y, w, h, &pixels);
+        let pixels = render(w, h, s, radius, lines, part);
+        let (w, h) = ((w * s) as i32, (h * s) as i32);
+        // Dar pencerede (iPhone) monitörün dışına taşmasın.
+        let mut m = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(over, MONITOR_DEFAULTTONEAREST), &mut m);
+        let x = ((r.left + r.right - w) / 2).min(m.rcMonitor.right - w).max(m.rcMonitor.left);
+        present(hwnd, x, top(&r, h), w, h, &pixels);
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
@@ -88,9 +109,16 @@ pub fn hide() {
 }
 
 /// Koyu yarı saydam kart üstüne beyaz metin (önceden çarpılmış BGRA).
-unsafe fn render(w: i32, h: i32, s: f32, big: &str, small: &str) -> Vec<u32> {
+unsafe fn render(w: f32, h: f32, s: f32, radius: f32, lines: &[Line], part: Option<f32>) -> Vec<u32> {
+    let (w, h) = ((w * s) as i32, (h * s) as i32);
     let mut canvas = Canvas::new(w as usize, h as usize);
-    card_bg_alpha(&mut canvas, [0.0, 0.0, w as f32, h as f32], [0.08, 0.08, 0.1], 18.0 * s, 0.82);
+    card_bg_alpha(&mut canvas, [0.0, 0.0, w as f32, h as f32], [0.08, 0.08, 0.1], radius * s, 0.82);
+    if let Some(part) = part {
+        let (x0, x1, y, t) = (24.0 * s, w as f32 - 24.0 * s, h as f32 - 22.0 * s, 5.0 * s);
+        card_bg_alpha(&mut canvas, [x0, y, x1, y + t], [1.0; 3], t / 2.0, 0.22);
+        let x1 = x0 + ((x1 - x0) * part.clamp(0.0, 1.0)).max(t);
+        card_bg_alpha(&mut canvas, [x0, y, x1, y + t], [0.04, 0.52, 1.0], t / 2.0, 1.0);
+    }
     let mut pixels = canvas.to_premultiplied_bgra();
 
     let info = BITMAPINFO {
@@ -125,21 +153,20 @@ unsafe fn render(w: i32, h: i32, s: f32, big: &str, small: &str) -> Vec<u32> {
             w!("Segoe UI"),
         )
     };
-    let (big_font, small_font) = (font(56.0, FW_BOLD.0 as i32), font(14.0, FW_SEMIBOLD.0 as i32));
     let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
     if let Ok(bmp) = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) {
         let old = SelectObject(mem, bmp);
         SetBkMode(mem, TRANSPARENT);
         SetTextColor(mem, COLORREF(0x00FF_FFFF));
-        let old_font = SelectObject(mem, big_font);
-        let mut t: Vec<u16> = big.encode_utf16().collect();
-        let mut r = RECT { left: 0, top: (12.0 * s) as i32, right: w, bottom: (96.0 * s) as i32 };
-        DrawTextW(mem, &mut t, &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-        SelectObject(mem, small_font);
-        let mut t: Vec<u16> = small.encode_utf16().collect();
-        let mut r = RECT { left: (12.0 * s) as i32, top: (96.0 * s) as i32, right: w - (12.0 * s) as i32, bottom: h - (10.0 * s) as i32 };
-        DrawTextW(mem, &mut t, &mut r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
-        SelectObject(mem, old_font);
+        for (line, size, weight, b) in lines {
+            let font = font(*size, *weight);
+            let old_font = SelectObject(mem, font);
+            let mut line: Vec<u16> = line.encode_utf16().collect();
+            let mut r = RECT { left: (b[0] * s) as i32, top: (b[1] * s) as i32, right: (b[2] * s) as i32, bottom: (b[3] * s) as i32 };
+            DrawTextW(mem, &mut line, &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            SelectObject(mem, old_font);
+            let _ = DeleteObject(font);
+        }
         // GDI alfayı korumaz: beyaz metin örtü olarak karta karıştırılır.
         let mask = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize);
         for (dst, m) in pixels.iter_mut().zip(mask) {
@@ -156,8 +183,6 @@ unsafe fn render(w: i32, h: i32, s: f32, big: &str, small: &str) -> Vec<u32> {
         SelectObject(mem, old);
         let _ = DeleteObject(bmp);
     }
-    let _ = DeleteObject(big_font);
-    let _ = DeleteObject(small_font);
     let _ = DeleteDC(mem);
     ReleaseDC(HWND::default(), screen);
     pixels
