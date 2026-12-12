@@ -74,7 +74,7 @@ const MSG_LOCAL_CURSOR: u8 = 0x1A;
 const MSG_DIAG: u8 = 0x07;
 /// Fare hareketleri en çok bu sıklıkta gönderilir (Mac her olayı ayrı işler; boğulmasın).
 const MOVE_INTERVAL: Duration = Duration::from_millis(5);
-/// Mac → Windows: bir uygulama (oyun) fareyi kilitledi [açık].
+/// Mac → Windows: bir uygulama (oyun) fareyi kilitledi [açık]; kalkarken Mac imlecinin yeri [x u16][y u16].
 const MSG_POINTER_LOCK: u8 = 0x08;
 /// Windows → Mac: göreli fare hareketi [dx i16][dy i16] (fare kilitliyken).
 const MSG_REL_MOVE: u8 = 0x1B;
@@ -257,6 +257,8 @@ struct Shared {
     cursor: Mutex<Option<CursorImage>>,
     /// Mac'te bir uygulama fareyi kilitledi (göreli hareket istenir).
     pointer_lock: AtomicBool,
+    /// Kilit kalkınca Mac imlecinin bulunduğu yer (0..65535).
+    lock_exit: Mutex<Option<(u16, u16)>>,
     /// iPhone kipi istendi (Mac'teki iPhone Mirroring ayrı pencerede); ağ kopup yeniden bağlanınca da sürer.
     phone: AtomicBool,
     /// Mac'ten gelen, panoya yazılmayı bekleyen içerik [tür][veri].
@@ -423,6 +425,7 @@ impl Mac {
                 drag_asked: AtomicBool::new(false),
                 cursor: Mutex::new(None),
                 pointer_lock: AtomicBool::new(false),
+                lock_exit: Mutex::new(None),
                 clip_in: Mutex::new(None),
                 clip_lock: Mutex::new(()),
                 screen_players: Mutex::new(HashMap::new()),
@@ -607,6 +610,10 @@ impl Mac {
 
     pub fn drag_hover_end(&self) {
         self.send(vec![MSG_HOVER_END]);
+    }
+
+    pub fn take_lock_exit(&self) -> Option<(u16, u16)> {
+        self.shared.lock_exit.lock().ok()?.take()
     }
 
     pub fn pointer_lock(&self) -> bool {
@@ -1527,6 +1534,10 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
             MSG_POINTER_LOCK if plain.len() >= 2 => {
                 let on = plain[1] == 1;
                 util::log(if on { "Mac'te fare kilitlendi (oyun)." } else { "Mac'te fare kilidi kalktı." });
+                let be = |i: usize| u16::from_be_bytes([plain[i], plain[i + 1]]);
+                if let Ok(mut exit) = shared.lock_exit.lock() {
+                    *exit = (!on && plain.len() >= 6).then(|| (be(2), be(4)));
+                }
                 shared.pointer_lock.store(on, Ordering::SeqCst);
                 post_lock(notify);
             }

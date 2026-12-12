@@ -708,6 +708,8 @@ final class Injector {
     /// Göreli hareket (fare kilitliyken): imleç yeri + delta, oyun penceresinden çıkmadan; delta alanları
     /// oyunlar için dolu.
     func relMove(_ dx: Int16, _ dy: Int16) {
+        // Kilit kalkarken yolda kalan hareketler: imleç oyunun koyduğu yerde kalsın.
+        guard relative else { return }
         let current = CGEvent(source: nil)?.location ?? lastPoint ?? .zero
         let b = pen ?? area?() ?? CGDisplayBounds(CGMainDisplayID())
         let p = CGPoint(x: min(max(current.x + CGFloat(dx), b.minX), b.maxX - 1),
@@ -1953,6 +1955,8 @@ final class Session {
     /// Bir uygulama (oyun) fareyi kilitledi; işaretin sürdüğü an (kısa titreşimler sayılmaz).
     private var pointerLocked = false
     private var lockSignalSince: Date?
+    /// Kilit imleç gizliyken başladı: imleç yeniden görünürse (envanter, menü) kilit hemen kalkar.
+    private var lockedHidden = false
     /// Art arda kaç ölçümde fare olayları imleci taşımadı.
     private var detachedTicks = 0
     /// Tanı: ana iş parçacığının en uzun gecikmesi (10 sn'lik pencerede) ve imleç okunamadı mı.
@@ -2480,16 +2484,16 @@ final class Session {
     /// uygulama fareyi kilitlemiştir (yazarken gizlenen imleç fare oynayınca görünür, sayılmaz).
     private func updatePointerLock() {
         let signal: Bool
+        let hidden = systemCursorHidden()
         if phoneMouse || appMouse {
             signal = false
             detachedTicks = 0
         } else {
-            let hidden = systemCursorHidden()
             detachedTicks = injector.cursorDetached() ? detachedTicks + 1 : 0
             if pointerLocked {
                 // Kilit, ancak fare olağan biçimde kullanılırken kalkar (imleç görünür ve olayları
                 // izliyor); fare dururken kilit sürer (açılıp kapanıp durmasın).
-                signal = !(injector.movedRecently && !hidden && detachedTicks == 0)
+                signal = !((injector.movedRecently || lockedHidden) && !hidden && detachedTicks == 0)
             } else {
                 signal = (hidden && injector.movedRecently) || detachedTicks >= 3
             }
@@ -2500,11 +2504,20 @@ final class Session {
         }
         let since = lockSignalSince ?? Date()
         lockSignalSince = since
-        guard Date().timeIntervalSince(since) >= (signal ? 0.25 : 0.4) else { return }
+        guard Date().timeIntervalSince(since) >= (signal ? 0.25 : lockedHidden ? 0.1 : 0.4) else { return }
         lockSignalSince = nil
         pointerLocked = signal
+        lockedHidden = signal && hidden
         injector.relative = signal
-        send(Data([0x08, signal ? 1 : 0]))
+        var message: [UInt8] = [0x08, signal ? 1 : 0]
+        // Oyun imleci kendi istediği yere koydu (envanterde pencerenin ortası): Windows imleci de orada
+        // belirsin, yoksa Mac imleci Windows'takinin yerine sıçrardı.
+        let screen = CGDisplayBounds(CGMainDisplayID())
+        if !signal, !phoneMouse, !appMouse, let at = CGEvent(source: nil)?.location, screen.contains(at) {
+            message += be16(UInt16(clamping: Int((at.x - screen.minX) / screen.width * 65535)))
+            message += be16(UInt16(clamping: Int((at.y - screen.minY) / screen.height * 65535)))
+        }
+        send(Data(message))
     }
 
     private func sendCursor() {

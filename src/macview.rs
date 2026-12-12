@@ -1737,6 +1737,17 @@ impl View {
             self.lock_pointer();
         } else if !want && self.lock_on {
             self.unlock_pointer();
+            // Oyun kilidi kendisi bıraktıysa (envanter, menü) imleç Mac'teki yerinde belirir. Kilitliyken
+            // gizli Windows imleci başka yere kaymıştı; Mac imleci oraya sıçramasın.
+            if let Some(at) = self.mac.take_lock_exit().filter(|_| !self.mac.pointer_lock() && !control::windows_side()) {
+                let (x, y) = from_normalized(&self.video_rect(), at);
+                let mut pt = POINT { x, y };
+                unsafe {
+                    if GetForegroundWindow() == self.hwnd && ClientToScreen(self.hwnd, &mut pt).as_bool() {
+                        let _ = SetCursorPos(pt.x, pt.y);
+                    }
+                }
+            }
         }
     }
 
@@ -2138,6 +2149,12 @@ impl View {
             });
         }
     }
+}
+
+/// 0..65535 → görüntüdeki nokta (`View::normalized`in tersi).
+fn from_normalized(r: &RECT, (x, y): (u16, u16)) -> (i32, i32) {
+    let axis = |v: u16, a: i32, b: i32| (a + (v as f32 / 65535.0 * (b - a) as f32).round() as i32).clamp(a, (b - 1).max(a));
+    (axis(x, r.left, r.right), axis(y, r.top, r.bottom))
 }
 
 /// `c` içine `aspect` oranıyla sığan, ortalanmış alan. Birkaç piksellik fark için şerit bırakılmaz.
@@ -2786,6 +2803,14 @@ unsafe fn paint_sizer(hwnd: HWND, s: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cursor_returns_where_the_mac_left_it() {
+        let r = RECT { left: 96, top: 0, right: 1824, bottom: 1080 };
+        assert_eq!(from_normalized(&r, (0, 0)), (96, 0));
+        assert_eq!(from_normalized(&r, (32768, 32768)), (960, 540));
+        assert_eq!(from_normalized(&r, (65535, 65535)), (1823, 1079));
+    }
 
     #[test]
     fn full_screen_picture_keeps_its_shape() {
