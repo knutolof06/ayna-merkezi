@@ -644,7 +644,45 @@ final class Injector {
     /// Fare iPhone penceresindeyken koordinatlar bu alana (iPhone Mirroring, genel koordinat) eşlenir.
     var area: (() -> CGRect?)?
     /// Oyun fareyi kilitledi: tıklamalar imlecin bulunduğu yerde (Windows'un imleç yeri değil).
-    var relative = false
+    var relative = false {
+        didSet { pen = relative ? Injector.gamePen() : nil }
+    }
+    /// Kilitliyken gizli imlecin kalacağı yer: oyun penceresinin içi. Gönderdiğimiz olaylar imleci
+    /// gerçekten taşır; serbest kalsa Dock'a ya da menü çubuğuna varır, tıklama oyunun dışına düşerdi.
+    private var pen: CGRect?
+
+    /// Öndeki uygulamanın en büyük penceresi: Dock, menü çubuğu, başlık ve ekran kenarları (gizli Dock ve
+    /// menü çubuğu kenara değince açılır) dışarıda.
+    private static func gamePen() -> CGRect {
+        var best = CGRect.zero
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in list {
+            guard (w[kCGWindowOwnerPID as String] as? Int).map({ pid_t($0) }) == pid,
+                  let b = w[kCGWindowBounds as String], let r = CGRect(dictionaryRepresentation: b as! CFDictionary),
+                  r.width > 100, r.height > 100 else { continue }
+            if r.width * r.height > best.width * best.height { best = r }
+        }
+        if best.isEmpty { best = CGDisplayBounds(CGMainDisplayID()) }
+        var id = CGMainDisplayID()
+        var count: UInt32 = 0
+        CGGetDisplaysWithPoint(CGPoint(x: best.midX, y: best.midY), 1, &id, &count)
+        let display = CGDisplayBounds(id)
+        let inner = display.insetBy(dx: 8, dy: 8)
+        if best.width >= display.width && best.height >= display.height { return inner }
+        var usable = inner
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        if let primary = NSScreen.screens.first,
+           let screen = NSScreen.screens.first(where: { ($0.deviceDescription[key] as? NSNumber)?.uint32Value == id }) {
+            // Cocoa'da y aşağıdan yukarı sayılır.
+            let v = screen.visibleFrame
+            usable = usable.intersection(CGRect(x: v.minX, y: primary.frame.maxY - v.maxY, width: v.width, height: v.height))
+        }
+        let body = CGRect(x: best.minX + 8, y: best.minY + 40, width: best.width - 16, height: best.height - 48)
+        let area = body.intersection(usable)
+        return area.isEmpty ? inner : area
+    }
+
     /// Son gönderilen imleç yeri ve zamanı: imleç olaya uymuyorsa bir uygulama fareyi kilitlemiştir.
     private var lastPoint: CGPoint?
     private var lastMoveTime = Date.distantPast
@@ -667,10 +705,11 @@ final class Injector {
         return (.mouseMoved, .left)
     }
 
-    /// Göreli hareket (fare kilitliyken): imleç yeri + delta; delta alanları oyunlar için dolu.
+    /// Göreli hareket (fare kilitliyken): imleç yeri + delta, oyun penceresinden çıkmadan; delta alanları
+    /// oyunlar için dolu.
     func relMove(_ dx: Int16, _ dy: Int16) {
         let current = CGEvent(source: nil)?.location ?? lastPoint ?? .zero
-        let b = area?() ?? CGDisplayBounds(CGMainDisplayID())
+        let b = pen ?? area?() ?? CGDisplayBounds(CGMainDisplayID())
         let p = CGPoint(x: min(max(current.x + CGFloat(dx), b.minX), b.maxX - 1),
                         y: min(max(current.y + CGFloat(dy), b.minY), b.maxY - 1))
         let (type, button) = moveTypes()

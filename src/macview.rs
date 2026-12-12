@@ -142,7 +142,7 @@ struct View {
     released_inside: bool,
     /// Fare kilidi devrede: imleç pencereye hapsedilip gizlendi, ham hareket göreli gider.
     lock_on: bool,
-    /// Kullanıcı kilidi geçiş tuşunu 5 sn basılı tutarak bıraktı: pencereye tıklayana dek yeniden kilitlenmez.
+    /// Kullanıcı kilidi geçiş tuşuyla bıraktı: pencereye tıklayana dek yeniden kilitlenmez.
     lock_override: bool,
     /// Kilit ipucu bu oturumda gösterildi.
     lock_hint_shown: bool,
@@ -1300,8 +1300,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         mac::WM_APP_LOCK => {
             if wp.0 == LOCK_HINT {
-                let key = control::key_name(control::key());
-                toast::show(hwnd, &tf("Oyun fareyi kilitledi. Bırakmak için {} tuşunu 5 sn basılı tutun.", "The game captured the mouse. Hold {} for 5 s to release it.", &[&key]));
+                toast::show(hwnd, &control::lock_hint());
                 return LRESULT(0);
             }
             with(|v| {

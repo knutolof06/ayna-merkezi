@@ -152,12 +152,14 @@ Parola yöneticilerinin gizli işaretlediği içerik paylaşılmaz. Ayarlar ›
 
 **Oyunlarda fare (fare kilidi):** Mac'te bir oyun imleci gizleyip fareyi kilitleyince Windows imleci Mac
 penceresine hapsedilir ve gizlenir; farenin ham hareketi Mac'e göreli gider, kamera serbestçe döner. Fareyi
-bırakmak için **geçiş tuşunu (Sağ Ctrl) 5 saniye basılı tutun** (ekranda sayaç çıkar); yeniden kilitlemek için
+bırakmak için **geçiş tuşunu (Sağ Ctrl) 5 saniye basılı tutun** (ekranda sayaç çıkar; "Dönerken 5 saniye say"
+kapalıysa bir kez basın); yeniden kilitlemek için
 pencereye tıklayın. Pencereden çıkınca kilit kendiliğinden açılır ("Mac'e tuşla geç" kapalıysa Alt+Tab ile).
 
 **Mac'e tuşla geç (başta kapalı):** Ayarlar › "Özellikler" › "Mac'e tuşla geç" açıkken fare Mac penceresinin üstüne gelse de Mac'e
 hiçbir şey gitmez. **Sağ Ctrl'ye bir kez basınca** Mac'e geçilir: imleç Mac penceresinden çıkmaz, Windows tuşu ve
-Alt+Tab da Mac'e gider, pencerenin çerçevesi mavi olur. Windows'a dönmek için **aynı tuşu 5 saniye basılı tutun**;
+Alt+Tab da Mac'e gider, pencerenin çerçevesi mavi olur. Windows'a dönmek için **aynı tuşu 5 saniye basılı tutun**
+("Dönerken 5 saniye say" kapalıysa bir kez basın);
 imleç ve öndeki pencere bıraktığınız gibi geri gelir. Dosya sürükleme iki yönde aynen çalışır: Windows'tan Mac
 penceresine bırakmak için geçmek gerekmez, Mac'ten dosya tutup dışarı sürüklenebilir (bırakınca imleç Mac'e döner).
 Ayrı ekranlarda imleci kenara itince öbür Mac penceresine geçilir. Tuş aynı pencerede "Mac'e geçiş tuşu" ile değişir

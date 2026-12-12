@@ -1,5 +1,5 @@
 //! Tuşla geçiş: fare Mac penceresinin üstüne gelse de Mac'e bir şey gitmez; atanan tuşa bir kez basınca
-//! denetim Mac'e geçer, aynı tuş 5 sn basılı tutulunca Windows'a döner.
+//! denetim Mac'e geçer, aynı tuş 5 sn basılı tutulunca (`Feature::HoldBack` kapalıysa bir basışla) Windows'a döner.
 //!
 //! * Windows tarafı: Mac pencerelerinin fare ve klavye iletileri `filter`'da durur. Dosya bırakma (OLE)
 //!   bu iletilerden geçmez, aynen çalışır.
@@ -48,6 +48,8 @@ const HOLD: Duration = Duration::from_secs(5);
 /// Sayaç bu kadar basılı tutulunca görünür (kısa basışta çıkmaz).
 const COUNT_AFTER: Duration = Duration::from_millis(600);
 const TAP: Duration = Duration::from_millis(400);
+/// Dönerken daha uzun basış da sayılır (yanlışlıkla olmaz); bundan uzunu oyunda tutulan tuştur.
+const TAP_BACK: Duration = Duration::from_millis(1000);
 /// Windows geciken bir kancayı haber vermeden kaldırabilir: Windows tarafındayken arada yeniden kurulur.
 const REHOOK: Duration = Duration::from_secs(60);
 /// Başka bir uygulama 10 sn içinde bu kadar öne geçerse uğraşılmaz.
@@ -240,6 +242,10 @@ struct Ui {
     fired: bool,
     /// Basış kancadan değil yoklamadan geldi (kanca düşmüş).
     polled: bool,
+    /// Tuş basılı görünüyor ama kancadan haber yok: kaç yoklamadır.
+    unseen: u32,
+    /// Tuş basılıyken fareye de basıldı (kısayol gibi kullanılıyor).
+    clicked: bool,
     counting: bool,
     /// Geçerken imlecin Windows'taki yeri ve öndeki pencere: dönünce geri gelir.
     back: Option<(i32, i32)>,
@@ -265,6 +271,16 @@ thread_local! {
 /// İçinde pencere çağrısı yapılmaz (ileti pompalayabilir).
 fn ui<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
     UI.with(|u| f(&mut u.borrow_mut()))
+}
+
+/// Oyun fareyi kilitleyince gösterilen ipucu.
+pub fn lock_hint() -> String {
+    let key = key_name(key());
+    if Feature::HoldBack.on() {
+        tf("Oyun fareyi kilitledi. Bırakmak için {} tuşunu 5 sn basılı tutun.", "The game captured the mouse. Hold {} for 5 s to release it.", &[&key])
+    } else {
+        tf("Oyun fareyi kilitledi. Bırakmak için {} tuşuna basın.", "The game captured the mouse. Press {} to release it.", &[&key])
+    }
 }
 
 pub fn start(main: HWND) {
@@ -483,7 +499,7 @@ fn enter() {
     }
     macview::entered();
     guard();
-    note(target, &tf("Mac'tesiniz. Windows için {} tuşunu 5 sn basılı tutun.", "You are on the Mac. Hold {} for 5 s for Windows.", &[&key_name(key())]), 2500);
+    note(target, &format!("{} {}", t("Mac'tesiniz.", "You are on the Mac."), how_back()), 2500);
 }
 
 /// Windows'a döner. `restore`: imleç ve öndeki pencere geçmeden önceki hâline gelir.
@@ -601,7 +617,7 @@ pub fn event(what: usize, data: isize) {
             if down && !ours(front) && ui(|u| u.retakes > RETAKES) {
                 // Öne geçmekte direten pencere (parola sorusu olabilir): yazılanlar Mac'e gitmez.
                 let over = HWND(ui(|u| u.current) as _);
-                note(over, &tf("Başka bir pencere önde. Windows için {} tuşunu 5 sn basılı tutun.", "Another window is in front. Hold {} for 5 s for Windows.", &[&key_name(key())]), 2500);
+                note(over, &format!("{} {}", t("Başka bir pencere önde.", "Another window is in front."), how_back()), 2500);
             } else if !down || !ours(front) || windows().contains(&front) {
                 // Kendi penceremiz (başlatıcı gibi) öndeyse Windows kısayolu yalnız yutulur.
                 macview::forward_key((data & 0xFFFF) as u16, down);
@@ -609,6 +625,30 @@ pub fn event(what: usize, data: isize) {
         }
         EV_SHOT => actions::run(actions::Action::Shot),
         _ => {}
+    }
+}
+
+/// Windows'a nasıl dönülür.
+fn how_back() -> String {
+    let key = key_name(key());
+    if Feature::HoldBack.on() {
+        tf("Windows için {} tuşunu 5 sn basılı tutun.", "Hold {} for 5 s for Windows.", &[&key])
+    } else {
+        tf("Windows için {} tuşuna basın.", "Press {} for Windows.", &[&key])
+    }
+}
+
+/// Mac tarafından Windows'a; ayar kapalıyken yalnız oyunun fare kilidi açılır.
+fn go_back() {
+    ui(|u| {
+        u.fired = true;
+        u.counting = false;
+    });
+    if MAC.load(SeqCst) {
+        leave(true);
+    } else if macview::locked() {
+        macview::release_lock();
+        note(macview::main_hwnd(), t("Fare serbest. Yeniden kilitlemek için pencereye tıklayın.", "Mouse released. Click the window to lock it again."), 2500);
     }
 }
 
@@ -621,10 +661,16 @@ fn press(polled: bool) {
         u.held = Some(Instant::now());
         u.fired = false;
         u.polled = polled;
+        u.clicked = false;
     });
     if MAC.load(SeqCst) || macview::locked() {
         unsafe {
             SetTimer(macview::main_hwnd(), TIMER, 50, None);
+        }
+        // Değiştirici tuş (Sağ Ctrl) bırakılışta: Mac'te kısayol olarak da kullanılabilir. Yoklamada tek
+        // başına basıldığı bilinemez, hemen dönülür.
+        if !Feature::HoldBack.on() && (polled || !modifier(key())) {
+            go_back();
         }
     } else if windows_side() && !modifier(key()) {
         ui(|u| u.fired = true);
@@ -637,13 +683,20 @@ fn release(alone: bool) {
     if counting {
         countdown::hide();
     }
-    let clicked = unsafe { (GetAsyncKeyState(1) | GetAsyncKeyState(2)) & 1 != 0 };
-    if fired || !alone || clicked || !ON.load(SeqCst) || held.map_or(true, |at| at.elapsed() > TAP) {
+    let clicked = ui(|u| u.clicked) || unsafe { (GetAsyncKeyState(1) | GetAsyncKeyState(2)) & 1 != 0 };
+    let Some(held) = held.filter(|_| !fired && alone && !clicked) else { return };
+    if (MAC.load(SeqCst) || macview::locked()) && !Feature::HoldBack.on() {
+        if held.elapsed() <= TAP_BACK {
+            go_back();
+        }
+        return;
+    }
+    if !ON.load(SeqCst) || held.elapsed() > TAP {
         return;
     }
     if MAC.load(SeqCst) {
         let over = HWND(ui(|u| u.current) as _);
-        note(over, &tf("Windows için {} tuşunu 5 sn basılı tutun.", "Hold {} for 5 s for Windows.", &[&key_name(key())]), 1800);
+        note(over, &how_back(), 1800);
     } else {
         enter();
     }
@@ -654,8 +707,12 @@ pub fn tick() {
     beat();
     let down = unsafe { GetAsyncKeyState(key() as i32) } < 0;
     let (held, polled) = ui(|u| (u.held, u.polled));
-    if held.is_none() && down && !PAUSED.load(SeqCst) {
-        // Kanca düşmüş (yuttuğu tuşları `GetAsyncKeyState` göstermez).
+    let unseen = ui(|u| {
+        u.unseen = if held.is_none() && down { u.unseen + 1 } else { 0 };
+        u.unseen
+    });
+    // Kanca düşmüş (yuttuğu tuşları `GetAsyncKeyState` göstermez). Tuş bırakılırken de bir an böyle görünür.
+    if unseen >= 3 && !PAUSED.load(SeqCst) {
         press(true);
     } else if held.is_some() && !down && (polled || modifier(key())) {
         release(false);
@@ -663,19 +720,8 @@ pub fn tick() {
     let mac = MAC.load(SeqCst);
     let active = mac || macview::locked();
     match ui(|u| u.held.filter(|_| !u.fired)) {
-        Some(at) if active && at.elapsed() >= HOLD => {
-            ui(|u| {
-                u.fired = true;
-                u.counting = false;
-            });
-            if mac {
-                leave(true);
-            } else {
-                macview::release_lock();
-                note(macview::main_hwnd(), t("Fare serbest. Yeniden kilitlemek için pencereye tıklayın.", "Mouse released. Click the window to lock it again."), 2500);
-            }
-        }
-        Some(at) if active && at.elapsed() >= COUNT_AFTER => {
+        Some(at) if active && Feature::HoldBack.on() && at.elapsed() >= HOLD => go_back(),
+        Some(at) if active && Feature::HoldBack.on() && at.elapsed() >= COUNT_AFTER => {
             ui(|u| u.counting = true);
             let gone = at.elapsed().as_secs_f32() / HOLD.as_secs_f32();
             let left = (HOLD.saturating_sub(at.elapsed()).as_millis() as u64).div_ceil(1000);
@@ -869,6 +915,9 @@ fn hop(cur: &RECT, others: &[RECT], (x, y): (i32, i32), (dx, dy): (i32, i32)) ->
 pub fn filter(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     let mouse = (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&msg);
     let key = (WM_KEYFIRST..=WM_KEYLAST).contains(&msg);
+    if mouse && msg != WM_MOUSEMOVE {
+        ui(|u| u.clicked = true);
+    }
     if !(mouse || key || matches!(msg, WM_SETCURSOR | WM_MOUSEACTIVATE)) || !ON.load(SeqCst) || !macview::connected() {
         return None;
     }
