@@ -307,6 +307,84 @@ struct Meter {
     var call: UInt64 = 0, wait: UInt64 = 0, waitMax: UInt64 = 0
 }
 
+/// Tanı: bu Mac'in donanım kodlayıcıları 4K kareyi ne kadar sürede kodluyor. H.264 düşük gecikme kipi 4K'da
+/// kare başına ~18 ms tutuyor (55 kare/sn); HEVC ya da koşut iki oturum 120'ye yetişir mi, burada ölçülür.
+/// Canlı kodlayıcı o sırada durur (donanım paylaşılmasın). Uygulama açıkken bir kez.
+enum EncoderBench {
+    /// Yalnız ana ekran yakalayıcısının kuyruğundan okunur/yazılır.
+    static var done = false
+    private static let count = 48
+
+    private static func session(_ codec: CMVideoCodecType, lowLatency: Bool, width: Int, height: Int) -> VTCompressionSession? {
+        var session: VTCompressionSession?
+        let spec: CFDictionary? = lowLatency
+            ? [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary : nil
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
+            codecType: codec, encoderSpecification: spec, imageBufferAttributes: nil,
+            compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session)
+        guard status == noErr, let s = session else { return nil }
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
+        // H.264 canlı kodlayıcıyla aynı profilde (kıyas doğru olsun); HEVC kendi varsayılanında.
+        if codec == kCMVideoCodecType_H264 {
+            VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_ConstrainedHigh_AutoLevel)
+        }
+        VTSessionSetProperty(s, key: "PrioritizeEncodingSpeedOverQuality" as CFString, value: kCFBooleanTrue)
+        VTSessionSetProperty(s, key: "MaximumRealTimeFrameRate" as CFString, value: NSNumber(value: 120))
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: 100_000_000))
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: 120))
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: 1200))
+        VTCompressionSessionPrepareToEncodeFrames(s)
+        return s
+    }
+
+    /// `parallel` oturumun her biri `count` kare kodlar. Dönen: bir karenin (koşutta: her oturumdan birer
+    /// karenin) sürdüğü ms ve oturum başına kodlanan kare; oturum açılamazsa nil.
+    private static func run(_ codec: CMVideoCodecType, lowLatency: Bool, frames: [CVPixelBuffer], parallel: Int = 1) -> (ms: Double, encoded: Int)? {
+        let w = CVPixelBufferGetWidth(frames[0]), h = CVPixelBufferGetHeight(frames[0])
+        let sessions = (0..<parallel).compactMap { _ in session(codec, lowLatency: lowLatency, width: w, height: h) }
+        defer { sessions.forEach { VTCompressionSessionInvalidate($0) } }
+        guard sessions.count == parallel else { return nil }
+        let lock = NSLock()
+        var encoded = 0
+        let began = DispatchTime.now().uptimeNanoseconds
+        DispatchQueue.concurrentPerform(iterations: parallel) { k in
+            for i in 0..<count {
+                VTCompressionSessionEncodeFrame(sessions[k], imageBuffer: frames[i % frames.count],
+                                                presentationTimeStamp: CMTime(value: Int64(i), timescale: 120),
+                                                duration: .invalid, frameProperties: nil, infoFlagsOut: nil) { status, flags, sbuf in
+                    guard status == noErr, sbuf != nil, !flags.contains(.frameDropped) else { return }
+                    lock.lock()
+                    encoded += 1
+                    lock.unlock()
+                }
+            }
+            VTCompressionSessionCompleteFrames(sessions[k], untilPresentationTimeStamp: .invalid)
+        }
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - began) / Double(count) / 1e6
+        lock.lock()
+        defer { lock.unlock() }
+        return (ms, encoded / parallel)
+    }
+
+    /// Windows günlüğüne gidecek tek satır (300 karakterin altında).
+    static func report(frames: [CVPixelBuffer]) -> String {
+        let cases: [(String, CMVideoCodecType, Bool, Int)] = [
+            ("H264 dg", kCMVideoCodecType_H264, true, 1), ("H264 olağan", kCMVideoCodecType_H264, false, 1),
+            ("HEVC dg", kCMVideoCodecType_HEVC, true, 1), ("HEVC olağan", kCMVideoCodecType_HEVC, false, 1),
+            ("2×H264 dg", kCMVideoCodecType_H264, true, 2), ("2×HEVC olağan", kCMVideoCodecType_HEVC, false, 2),
+        ]
+        let parts: [String] = cases.map { name, codec, lowLatency, parallel in
+            guard let r = run(codec, lowLatency: lowLatency, frames: frames, parallel: parallel) else { return "\(name) yok" }
+            return String(format: "%@ %.1f", name, r.ms) + (r.encoded < count ? " (\(r.encoded)/\(count))" : "")
+        }
+        let w = CVPixelBufferGetWidth(frames[0]), h = CVPixelBufferGetHeight(frames[0])
+        return "Kodlayıcı denemesi \(w)×\(h), kare başına ms: " + parts.joined(separator: "; ")
+    }
+}
+
 /// İşlemcinin adı (ör. "Apple M2").
 func chipName() -> String {
     var n = 0
@@ -337,12 +415,11 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
     private var meter = Meter()
     /// Yalnız `queue` üzerinde: kodlayıcının kurulduğu boyut ve hız.
     private var shape = (width: 0, height: 0, fps: 60)
-    /// Düşük gecikme kipi yerine olağan kodlayıcı (yetişmeyince denenir) ve şu an hangisinin çalıştığı.
-    private var plain = false
+    /// Kodlayıcı düşük gecikme kipinde mi çalışıyor.
     private var lowLatencyOn = false
-    /// Deneme: 0 yapılmadı, 1 öbür kodlayıcı ölçülüyor, 2 bitti. `tried`: ilk kodlayıcının kodladığı kare/sn.
-    private var trial = 0
-    private var tried = 0.0
+    /// Yalnız `queue` üzerinde: kodlayıcı denemesi sürüyor, kareler kodlanmaz. `prevBuffer`: deneme için bir önceki kare.
+    private var benching = false
+    private var prevBuffer: CVPixelBuffer?
     private var wasBehind: Bool?
     private var quiet = 0
     let onFrame: (Data, Bool) -> Void
@@ -488,12 +565,13 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             self.encoder = nil
             self.lastBuffer = nil
+            self.prevBuffer = nil
         }
     }
 
     /// Düşük gecikmeli kodlayıcı: kare biriktirmez (MaxFrameDelayCount = 0), önce Apple'ın düşük
     /// gecikme kipi denenir; açılmazsa olağan gerçek zamanlı kip.
-    private func makeEncoder(width: Int, height: Int, fps: Int, loud: Bool = true) {
+    private func makeEncoder(width: Int, height: Int, fps: Int) {
         shape = (width, height, fps)
         func create(lowLatency: Bool) -> VTCompressionSession? {
             var session: VTCompressionSession?
@@ -505,17 +583,17 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session)
             return status == noErr ? session : nil
         }
-        let lowLatency = plain ? nil : create(lowLatency: true)
+        let lowLatency = create(lowLatency: true)
         lowLatencyOn = lowLatency != nil
         guard let s = lowLatency ?? create(lowLatency: false) else {
-            if loud { report(L("Görüntü kodlayıcı açılamadı.", "The video encoder could not be started.")) }
+            report(L("Görüntü kodlayıcı açılamadı.", "The video encoder could not be started."))
             return
         }
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel,
-                             value: lowLatency != nil || plain ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_H264_Main_AutoLevel)
+                             value: lowLatency != nil ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_H264_Main_AutoLevel)
         // 1080p için 15 Mbit/sn; daha büyük görüntüde alanla orantılı (4K'da 40 Mbit/sn'de durur). Kabloda iki katı.
         let base = min(40_000_000, max(15_000_000, 15_000_000 * width * height / (1920 * 1080)))
         var rate = wiredLink ? base * 2 : base
@@ -540,7 +618,7 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     /// Kuyrukta, her karede: 10 sn'de bir kodlayıcının 120 kare/sn'ye yetişip yetişmediğine bakılır (yalnız
-    /// ana ekran). Yetişmiyorsa öbür kodlayıcı kipi bir kez denenir; daha çok kare kodlayan kalır.
+    /// ana ekran). 4K'da yetişmiyorsa öbür kodlayıcılar bir kez ölçülür (`EncoderBench`).
     private func measure() {
         guard region == nil, shape.fps == 120 else { return }
         meterLock.lock()
@@ -563,40 +641,34 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
         quiet = behind ? quiet + 1 : 1
         wasBehind = behind
         // Kodlayıcının kendisi yetişmiyor: çağrı kare aralığının çoğunu tutuyor ya da kare atıyor. Ekran az
-        // kare üretiyorsa (oyun yavaş) kodlayıcı değiştirmenin yararı yok.
+        // kare üretiyorsa (oyun yavaş) sorun kodlayıcıda değil.
         let bound = call > 0.7 * frame || m.dropped * 10 > m.encoded
-        switch trial {
-        case 0 where behind && bound && lowLatencyOn:
-            trial = 1
-            tried = rate
-            remake(plain: true)
-        case 1:
-            // Yalnız gerçekten daha çok kare kodlayabildiyse kalır.
-            trial = 2
-            if rate < tried * 1.1 { remake(plain: false) }
-        default:
-            break
+        if behind, bound, !EncoderBench.done, shape.width * shape.height >= 3840 * 2000,
+           let last = lastBuffer, let prev = prevBuffer {
+            EncoderBench.done = true
+            benching = true
+            prevBuffer = nil
+            onNote?("Kodlayıcı denemesi başladı (görüntü 10-20 sn durabilir)")
+            // Sonuç, yakalayıcı bu arada değişse de gider.
+            let note = onNote
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                note?(EncoderBench.report(frames: [last, prev]))
+                self?.queue.async { self?.resume() }
+            }
+            // Deneme takılırsa görüntü donuk kalmasın.
+            queue.asyncAfter(deadline: .now() + 30) { [weak self] in self?.resume() }
         }
     }
 
-    /// Kodlayıcı öbür kipte yeniden kurulur; görüntü anahtar kareyle sürer.
-    private func remake(plain: Bool) {
-        self.plain = plain
-        if let e = encoder {
-            VTCompressionSessionCompleteFrames(e, untilPresentationTimeStamp: .invalid)
-            VTCompressionSessionInvalidate(e)
-        }
-        encoder = nil
-        makeEncoder(width: shape.width, height: shape.height, fps: shape.fps, loud: false)
-        if encoder == nil {
-            // Öbür kip açılamadı: önceki kiple sürer.
-            self.plain = !plain
-            makeEncoder(width: shape.width, height: shape.height, fps: shape.fps)
-        }
+    /// Kuyrukta: denemeden sonra görüntü anahtar kareyle sürer (ekran değişmiyorsa son kare yeniden kodlanır).
+    private func resume() {
+        guard benching else { return }
+        benching = false
         forceKey = true
         meterLock.lock()
         meter = Meter()
         meterLock.unlock()
+        if let pb = lastBuffer { encode(pb) }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -605,6 +677,8 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
            let raw = arr.first?[.status] as? Int, let status = SCFrameStatus(rawValue: raw), status != .complete {
             return
         }
+        // Bir önceki kare yalnız kodlayıcı denemesi beklenirken tutulur (yakalama havuzu daralmasın).
+        prevBuffer = !EncoderBench.done && region == nil && shape.fps == 120 && shape.width * shape.height >= 3840 * 2000 ? lastBuffer : nil
         lastBuffer = pb
         encode(pb)
         measure()
@@ -617,7 +691,7 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// Kuyrukta çağrılır.
     private func encode(_ pb: CVPixelBuffer) {
-        guard !paused, let e = encoder else { return }
+        guard !paused, !benching, let e = encoder else { return }
         frameIndex += 1
         var props: CFDictionary?
         if forceKey {
