@@ -481,7 +481,7 @@ pub fn sync() {
             if visible && size.is_some() {
                 let _ = ShowWindow(video, SW_SHOWNA);
                 if !macview::with_mac(|m| m.has_screen_player(index)).unwrap_or(true) && gst::available() {
-                    let player = Player::new(video);
+                    let player = Player::new(video, macview::with_mac(|m| m.screen_hevc()).unwrap_or(false));
                     macview::with_mac(|m| m.set_screen_player(index, player));
                 }
                 macview::disable_children(video);

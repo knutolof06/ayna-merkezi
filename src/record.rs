@@ -1,4 +1,4 @@
-//! Mac ekranını MP4 olarak kaydetme. Gelen H.264 yeniden kodlanmadan dosyaya yazılır (kalite kaybı ve
+//! Mac ekranını MP4 olarak kaydetme. Gelen H.264 (ya da HEVC) yeniden kodlanmadan dosyaya yazılır (kalite kaybı ve
 //! işlemci yükü yok), ses AAC'ye kodlanır. Windows'un Media Foundation bileşenini kullanır; Windows "N"
 //! sürümlerinde Medya Özellik Paketi gerekir.
 //!
@@ -22,7 +22,7 @@ const RATE: i64 = 48_000;
 const SECOND: i64 = 10_000_000;
 
 enum Item {
-    Video { at: Duration, key: bool, data: Vec<u8> },
+    Video { at: Duration, key: bool, hevc: bool, data: Vec<u8> },
     Audio { at: Duration, pcm: Vec<u8> },
     End { at: Duration },
 }
@@ -46,9 +46,13 @@ impl Recorder {
             for item in rx {
                 match item {
                     Item::End { at } => end = Some(at),
-                    Item::Video { at, key, data } => {
+                    Item::Video { at, key, hevc, data } => {
+                        // Kodek değişti (görüntü kalitesi): MP4 tek kodeklidir, kayıt burada biter.
+                        if writer.as_ref().is_some_and(|w| w.hevc != hevc) {
+                            break;
+                        }
                         if writer.is_none() && key {
-                            match Writer::open(&file, size, &data, at) {
+                            match Writer::open(&file, size, hevc, &data, at) {
                                 Ok(w) => writer = Some(w),
                                 Err(e) => {
                                     util::log(&format!("Kayıt başlatılamadı: {e}"));
@@ -81,9 +85,9 @@ impl Recorder {
         Recorder { tx: Some(tx), started: Instant::now(), thread: Some(thread) }
     }
 
-    pub fn video(&self, key: bool, data: &[u8]) {
+    pub fn video(&self, key: bool, hevc: bool, data: &[u8]) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(Item::Video { at: self.started.elapsed(), key, data: data.to_vec() });
+            let _ = tx.send(Item::Video { at: self.started.elapsed(), key, hevc, data: data.to_vec() });
         }
     }
 
@@ -111,8 +115,8 @@ impl Recorder {
     }
 }
 
-/// Anahtar karenin başındaki SPS ve PPS (Annex-B, başlangıç kodlarıyla).
-fn sequence_header(frame: &[u8]) -> Vec<u8> {
+/// Anahtar karenin başındaki SPS ve PPS (HEVC'de VPS de), Annex-B, başlangıç kodlarıyla.
+fn sequence_header(frame: &[u8], hevc: bool) -> Vec<u8> {
     let mut starts = Vec::new();
     let mut i = 0;
     while i + 3 < frame.len() && starts.len() < 16 {
@@ -125,8 +129,8 @@ fn sequence_header(frame: &[u8]) -> Vec<u8> {
     }
     let mut out = Vec::new();
     for (k, &s) in starts.iter().enumerate() {
-        let kind = frame[s] & 0x1F;
-        if kind != 7 && kind != 8 {
+        let wanted = if hevc { matches!((frame[s] >> 1) & 0x3F, 32..=34) } else { matches!(frame[s] & 0x1F, 7 | 8) };
+        if !wanted {
             continue;
         }
         let mut end = starts.get(k + 1).map_or(frame.len(), |n| n - 3);
@@ -143,6 +147,7 @@ struct Writer {
     sink: IMFSinkWriter,
     video: u32,
     audio: u32,
+    hevc: bool,
     base: Duration,
     pending: Option<(i64, bool, Vec<u8>)>,
     /// Yazılan ses (kare).
@@ -168,7 +173,7 @@ unsafe fn sample(data: &[u8], time: i64, duration: i64) -> Result<IMFSample> {
 }
 
 impl Writer {
-    fn open(path: &Path, (w, h): (u16, u16), key: &[u8], base: Duration) -> Result<Writer> {
+    fn open(path: &Path, (w, h): (u16, u16), hevc: bool, key: &[u8], base: Duration) -> Result<Writer> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
@@ -181,13 +186,13 @@ impl Writer {
             let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, options.as_ref())?;
             let v = MFCreateMediaType()?;
             v.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            v.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            v.SetGUID(&MF_MT_SUBTYPE, if hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 })?;
             v.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64)?;
             v.SetUINT64(&MF_MT_FRAME_RATE, 60u64 << 32 | 1)?;
             v.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1u64 << 32 | 1)?;
             v.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             v.SetUINT32(&MF_MT_AVG_BITRATE, 15_000_000)?;
-            v.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &sequence_header(key))?;
+            v.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &sequence_header(key, hevc))?;
             let video = sink.AddStream(&v)?;
             // Aynı tür giriş olarak verilince yazıcı kodlamaz, olduğu gibi yazar.
             sink.SetInputMediaType(video, &v, None)?;
@@ -206,7 +211,7 @@ impl Writer {
             let audio = sink.AddStream(&audio_type(&MFAudioFormat_AAC, 24_000, 1)?)?;
             sink.SetInputMediaType(audio, &audio_type(&MFAudioFormat_PCM, RATE as u32 * 4, 4)?, None)?;
             sink.BeginWriting()?;
-            Ok(Writer { sink, video, audio, base, pending: None, sound: 0 })
+            Ok(Writer { sink, video, audio, hevc, base, pending: None, sound: 0 })
         }
     }
 
@@ -282,6 +287,7 @@ pub struct Replay {
     sound_bytes: usize,
     bytes: usize,
     size: (u16, u16),
+    hevc: bool,
 }
 
 pub const REPLAY: Duration = Duration::from_secs(30);
@@ -294,6 +300,7 @@ const REPLAY_LEAD: Duration = Duration::from_secs(45);
 /// Kaydedilecek parça: kareler ve ses, başa göre zamanlarıyla.
 pub struct Cut {
     size: (u16, u16),
+    hevc: bool,
     frames: Vec<(Duration, bool, Arc<[u8]>)>,
     sound: Vec<(Duration, Arc<[u8]>)>,
     end: Duration,
@@ -301,17 +308,21 @@ pub struct Cut {
 
 impl Replay {
     pub fn clear(&mut self) {
-        *self = Replay { size: self.size, ..Default::default() };
+        *self = Replay { size: self.size, hevc: self.hevc, ..Default::default() };
     }
 
     /// Boyut değişti: eski kareler yeni görüntüyle aynı dosyaya giremez.
     pub fn resize(&mut self, size: (u16, u16)) {
         if self.size != size {
-            *self = Replay { size, ..Default::default() };
+            *self = Replay { size, hevc: self.hevc, ..Default::default() };
         }
     }
 
-    pub fn video(&mut self, now: Instant, key: bool, data: &[u8]) {
+    pub fn video(&mut self, now: Instant, key: bool, hevc: bool, data: &[u8]) {
+        // Kodek değişti: eski kareler yeni görüntüyle aynı dosyaya giremez.
+        if self.hevc != hevc {
+            *self = Replay { size: self.size, hevc, ..Default::default() };
+        }
         if self.frames.is_empty() && !key {
             return;
         }
@@ -360,14 +371,14 @@ impl Replay {
             })
             .collect();
         let sound = self.sound.iter().filter(|s| ago(s.0) <= end.min(lead)).map(|(t, d)| (end - ago(*t), d.clone())).collect();
-        Some(Cut { size: self.size, frames, sound, end })
+        Some(Cut { size: self.size, hevc: self.hevc, frames, sound, end })
     }
 }
 
 impl Cut {
     /// Bekletir (arayüz iş parçacığında çağrılmaz).
     pub fn write(self, path: &Path) -> Result<()> {
-        let mut writer = Writer::open(path, self.size, &self.frames[0].2, Duration::ZERO)?;
+        let mut writer = Writer::open(path, self.size, self.hevc, &self.frames[0].2, Duration::ZERO)?;
         let mut sound = self.sound.into_iter().peekable();
         for (at, key, data) in self.frames {
             while let Some((t, pcm)) = sound.next_if(|s| s.0 <= at) {
@@ -389,9 +400,33 @@ mod tests {
     #[test]
     fn finds_sps_and_pps() {
         let frame = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9, 9];
-        assert_eq!(sequence_header(&frame), vec![0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3]);
-        assert!(sequence_header(&[0, 0, 1, 0x41, 1]).is_empty());
-        assert!(sequence_header(&[]).is_empty());
+        assert_eq!(sequence_header(&frame, false), vec![0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3]);
+        assert!(sequence_header(&[0, 0, 1, 0x41, 1], false).is_empty());
+        assert!(sequence_header(&[], false).is_empty());
+    }
+
+    #[test]
+    fn finds_the_hevc_parameter_sets() {
+        // AUD (35), VPS (32), SPS (33), PPS (34), IDR (20): tür, ilk baytın 1-6. bitleri.
+        let frame = [0, 0, 0, 1, 0x46, 1, 0, 0, 0, 1, 0x40, 1, 7, 0, 0, 0, 1, 0x42, 1, 8, 0, 0, 1, 0x44, 1, 9, 0, 0, 0, 1, 0x28, 1, 5];
+        assert_eq!(sequence_header(&frame, true), vec![0, 0, 0, 1, 0x40, 1, 7, 0, 0, 0, 1, 0x42, 1, 8, 0, 0, 0, 1, 0x44, 1, 9]);
+    }
+
+    #[test]
+    fn replay_starts_over_when_the_codec_changes() {
+        let now = Instant::now();
+        let mut r = Replay::default();
+        r.resize((3840, 2160));
+        r.video(now, true, false, &[1; 4]);
+        r.video(now, false, false, &[2; 4]);
+        // HEVC'ye geçildi: eski H.264 kareleri aynı dosyaya giremez; ilk anahtar kareye dek beklenir.
+        r.video(now, false, true, &[3; 4]);
+        assert!(r.cut(now).is_none());
+        r.video(now, true, true, &[4; 4]);
+        let cut = r.cut(now).unwrap();
+        assert!(cut.hevc && cut.frames.len() == 1 && cut.size == (3840, 2160));
+        r.clear();
+        assert!(r.hevc);
     }
 
     #[test]
@@ -400,10 +435,10 @@ mod tests {
         let at = |s: u64| start + Duration::from_secs(s);
         let mut r = Replay::default();
         r.resize((640, 360));
-        r.video(at(0), false, &[1]);
+        r.video(at(0), false, false, &[1]);
         assert!(r.cut(at(0)).is_none());
         for s in 0..100 {
-            r.video(at(s), s % 10 == 0, &[s as u8; 10]);
+            r.video(at(s), s % 10 == 0, false, &[s as u8; 10]);
             r.audio(at(s), &[0; 4]);
         }
         let cut = r.cut(at(99)).unwrap();
@@ -413,9 +448,9 @@ mod tests {
         assert!(r.frames.len() <= 50);
         // Durgun ekran: anahtar kare çok eski, aradaki kareler başa sıkışır.
         let mut r = Replay::default();
-        r.video(at(0), true, &[0]);
-        r.video(at(1), false, &[1]);
-        r.video(at(90), false, &[2]);
+        r.video(at(0), true, false, &[0]);
+        r.video(at(1), false, false, &[1]);
+        r.video(at(90), false, false, &[2]);
         let cut = r.cut(at(100)).unwrap();
         let times: Vec<u128> = cut.frames.iter().map(|f| f.0.as_millis()).collect();
         assert_eq!(times, [0, 1, 20_002]);
@@ -444,7 +479,7 @@ mod tests {
             let kind = src[nal] & 0x1F;
             if kind == 1 || kind == 5 {
                 let end = cuts.get(k + 1).map_or(src.len(), |c| c.0);
-                rec.video(kind == 5, &src[begin..end]);
+                rec.video(kind == 5, false, &src[begin..end]);
                 begin = end;
                 if k % 2 == 0 {
                     rec.audio(&[0u8; 960 * 4]);
@@ -461,7 +496,7 @@ mod tests {
             let kind = src[nal] & 0x1F;
             if kind == 1 || kind == 5 {
                 let end = cuts.get(k + 1).map_or(src.len(), |c| c.0);
-                replay.video(now, kind == 5, &src[begin..end]);
+                replay.video(now, kind == 5, false, &src[begin..end]);
                 replay.audio(now, &[0u8; 960 * 4]);
                 begin = end;
                 now += Duration::from_millis(20);
@@ -469,5 +504,39 @@ mod tests {
         }
         let out = PathBuf::from(std::env::var("AYNA_MP4").unwrap().replace(".mp4", "-son30.mp4"));
         replay.cut(now).unwrap().write(&out).unwrap();
+    }
+
+    /// Elle: `AYNA_BIN` ([u32 uzunluk][u8 anahtar][Annex-B] kayıtları, 3840×2160; `AYNA_HEVC` varsa HEVC)
+    /// → `AYNA_MP4` ve "-son30". Dosyalar dışarıda doğrulanır.
+    #[test]
+    #[ignore]
+    fn writes_an_mp4_from_packets() {
+        let bin = std::fs::read(std::env::var("AYNA_BIN").unwrap()).unwrap();
+        let hevc = std::env::var("AYNA_HEVC").is_ok();
+        let path = std::env::var("AYNA_MP4").unwrap();
+        let mut frames = Vec::new();
+        let mut i = 0;
+        while i + 5 <= bin.len() {
+            let n = u32::from_le_bytes(bin[i..i + 4].try_into().unwrap()) as usize;
+            if i + 5 + n > bin.len() {
+                break;
+            }
+            frames.push((bin[i + 4] != 0, &bin[i + 5..i + 5 + n]));
+            i += 5 + n;
+        }
+        let rec = Recorder::start(PathBuf::from(&path), (3840, 2160));
+        let mut replay = Replay::default();
+        replay.resize((3840, 2160));
+        let mut now = Instant::now();
+        for (key, data) in &frames {
+            rec.video(*key, hevc, data);
+            rec.audio(&[0u8; 800 * 4]);
+            replay.video(now, *key, hevc, data);
+            replay.audio(now, &[0u8; 800 * 4]);
+            now += Duration::from_millis(16);
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        assert!(rec.finish());
+        replay.cut(now).unwrap().write(&PathBuf::from(path.replace(".mp4", "-son30.mp4"))).unwrap();
     }
 }

@@ -1125,7 +1125,7 @@ unsafe fn update_mode(hwnd: HWND) {
     if connected {
         let needs = with(|v| !v.mac.has_player()).unwrap_or(false);
         if needs && gst::available() {
-            let player = Player::new(video);
+            let player = Player::new(video, with(|v| v.mac.main_hevc()).unwrap_or(false));
             with(|v| v.mac.set_player(player));
         }
         // GStreamer'ın çizim penceresi de devre dışı kalır: fare ve klavye bu pencereye gelsin.
@@ -1613,8 +1613,8 @@ impl View {
 
     fn tick(&mut self) -> After {
         self.mac.check_phone_answer();
-        // Ekran kartı sıfırlandıysa görüntü hattı durur: yenisi kurulur.
-        if self.players_checked.elapsed() > Duration::from_secs(2) {
+        // Ekran kartı sıfırlandıysa görüntü hattı durur: yenisi kurulur. Kodek değişince (4K'da HEVC) beklenmez.
+        if self.mac.take_codec_changed() || self.players_checked.elapsed() > Duration::from_secs(2) {
             self.players_checked = Instant::now();
             if self.mac.drop_failed_players() {
                 return After::Mode;

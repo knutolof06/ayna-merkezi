@@ -266,12 +266,12 @@ impl Extra {
         }
     }
 
-    pub fn video(&self, key: bool, data: &[u8]) {
+    pub fn video(&self, key: bool, hevc: bool, data: &[u8]) {
         if let Some((r, _)) = self.recorder.lock().unwrap().as_ref() {
-            r.video(key, data);
+            r.video(key, hevc, data);
         }
         if self.replay_on.load(Ordering::Relaxed) {
-            self.replay.lock().unwrap().video(Instant::now(), key, data);
+            self.replay.lock().unwrap().video(Instant::now(), key, hevc, data);
         }
     }
 
@@ -299,6 +299,13 @@ impl Extra {
             FINISHING.fetch_sub(1, Ordering::SeqCst);
         });
         true
+    }
+
+    /// Görüntünün kodeği değişti: MP4 tek kodeklidir, kayıt burada biter (kullanıcıya bildirilir).
+    pub fn codec_changed(self: &Arc<Self>, notify: isize) {
+        if self.recording().is_some() {
+            self.stop_recording(notify);
+        }
     }
 
     /// Görüntünün boyutu değişti: MP4 tek boyutludur, kayıt burada biter.

@@ -60,6 +60,7 @@ const PING_EVERY: Duration = Duration::from_secs(2);
 const MAX_FRAME: usize = 16 << 20;
 
 // Mac → Windows
+/// Ana görüntü [bayraklar: 1 anahtar kare, 2 HEVC (yoksa H.264)][Annex-B].
 const MSG_VIDEO: u8 = 0x01;
 const MSG_SCREEN: u8 = 0x02;
 const MSG_PONG: u8 = 0x03;
@@ -96,7 +97,7 @@ const MSG_SCREEN_TARGET: u8 = 0x1F;
 /// Windows → Mac: ek ekran penceresi gizli [sıra][açık]; anahtar kare [sıra].
 const MSG_SCREEN_PAUSE: u8 = 0x29;
 const MSG_SCREEN_KEYFRAME: u8 = 0x2A;
-/// Windows → Mac: görüntü kalitesi [0 normal | 1 2K | 2 4K; 120 kare/sn istenirse +3].
+/// Windows → Mac: görüntü kalitesi [0 normal | 1 2K | 2 4K; 120 kare/sn istenirse +3][yetenek: 1 = HEVC çözülür].
 const MSG_QUALITY: u8 = 0x2B;
 const QUALITY_SETTING: PCWSTR = w!("MacKalite");
 
@@ -270,6 +271,10 @@ struct Shared {
     screen_sizes: Mutex<HashMap<u8, (u16, u16)>>,
     /// Aynı ekran kipi: ana görüntü ek pencerelere de gider.
     mirror: AtomicBool,
+    /// Ana görüntü HEVC ile geliyor (büyük ve hızlı görüntü); değilse H.264.
+    hevc: AtomicBool,
+    /// Kodek değişti: oynatıcılar beklemeden yeniden kurulsun.
+    codec_changed: AtomicBool,
     /// Mac'e bildirilen düzen iletisi (yeniden bağlanınca yinelenir), duraklatılan ek ekranlar ve
     /// farenin bulunduğu ek ekran.
     layout: Mutex<Vec<u8>>,
@@ -431,6 +436,8 @@ impl Mac {
                 screen_players: Mutex::new(HashMap::new()),
                 screen_sizes: Mutex::new(HashMap::new()),
                 mirror: AtomicBool::new(false),
+                hevc: AtomicBool::new(false),
+                codec_changed: AtomicBool::new(false),
                 layout: Mutex::new(vec![MSG_LAYOUT, 0]),
                 screen_paused: Mutex::new(HashMap::new()),
                 screen_target: AtomicU32::new(0),
@@ -511,12 +518,16 @@ impl Mac {
         self.connected() && (!self.shared.batches.lock().unwrap().is_empty() || self.shared.incoming.lock().unwrap().is_some())
     }
 
-    /// Hata verip duran görüntü hatları bırakılır (pencereler yenisini kurar); varsa true.
+    /// Hata verip duran ya da akışın kodeğine uymayan görüntü hatları bırakılır (pencereler yenisini kurar);
+    /// varsa true.
     pub fn drop_failed_players(&self) -> bool {
-        let main = self.shared.player.lock().unwrap().as_ref().is_some_and(|p| p.failed());
+        let hevc_worked = crate::gst::hevc_available();
+        let (want, want_screen) = (self.main_hevc(), self.screen_hevc());
+        let main = self.shared.player.lock().unwrap().as_ref().is_some_and(|p| p.failed() || p.is_hevc() != want);
         let phone = self.shared.phone_player.lock().unwrap().as_ref().is_some_and(|p| p.failed());
         let app = self.shared.more.app_player.lock().unwrap().as_ref().is_some_and(|p| p.failed());
-        let screens: Vec<u8> = self.shared.screen_players.lock().unwrap().iter().filter(|(_, p)| p.failed()).map(|(i, _)| *i).collect();
+        let screens: Vec<u8> =
+            self.shared.screen_players.lock().unwrap().iter().filter(|(_, p)| p.failed() || p.is_hevc() != want_screen).map(|(i, _)| *i).collect();
         if main {
             self.set_player(None);
         }
@@ -531,7 +542,12 @@ impl Mac {
         }
         let any = main || phone || app || !screens.is_empty();
         if any {
-            util::log("Görüntü hattı hata verdi; yeniden kuruluyor.");
+            util::log("Görüntü hattı yeniden kuruluyor (hata ya da kodek değişimi).");
+        }
+        // HEVC hattı çalışırken hata veriyor: Mac'e artık çözülemediği bildirilir, görüntü H.264'e döner.
+        if hevc_worked && !crate::gst::hevc_available() {
+            util::log("HEVC çözücü hata veriyor; görüntü H.264'e alınıyor.");
+            self.apply_quality();
         }
         any
     }
@@ -614,6 +630,21 @@ impl Mac {
 
     pub fn take_lock_exit(&self) -> Option<(u16, u16)> {
         self.shared.lock_exit.lock().ok()?.take()
+    }
+
+    /// Görüntünün kodeği değişti mi (bir kez true): eski oynatıcılar hemen bırakılmalı.
+    pub fn take_codec_changed(&self) -> bool {
+        self.shared.codec_changed.swap(false, Ordering::SeqCst)
+    }
+
+    /// Ana pencerenin oynatıcısı hangi kodekle kurulmalı.
+    pub fn main_hevc(&self) -> bool {
+        self.shared.hevc.load(Ordering::SeqCst)
+    }
+
+    /// Ek pencerenin oynatıcısı: "aynı ekran" kipinde ana görüntüyü gösterir, yoksa kendi H.264 akışını.
+    pub fn screen_hevc(&self) -> bool {
+        self.shared.mirror.load(Ordering::SeqCst) && self.main_hevc()
     }
 
     pub fn pointer_lock(&self) -> bool {
@@ -769,6 +800,8 @@ impl Mac {
     /// Aynı ekran kipi: ana görüntü ek pencerelerde de gösterilir.
     pub fn set_mirror(&self, on: bool) {
         self.shared.mirror.store(on, Ordering::SeqCst);
+        // Ek pencerelerin göstereceği akış (ve kodeği) değişti.
+        self.shared.codec_changed.store(true, Ordering::SeqCst);
     }
 
     /// Ayrı ekranlar kipinde Mac'te açılacak ek ekranlar (boşsa hepsi kapanır).
@@ -858,7 +891,7 @@ impl Mac {
 
     /// Görüntü kalitesi ya da 120 FPS ayarı değişti.
     pub fn apply_quality(&self) {
-        self.send(vec![MSG_QUALITY, more::effective_quality()]);
+        self.send(vec![MSG_QUALITY, more::effective_quality(), more::decoders()]);
     }
 
     /// Ayarlarda pano paylaşımı açıldı ya da kapandı.
@@ -1376,6 +1409,9 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     util::log(&format!("Mac oturumu açıldı: {}", peer.name));
     *shared.cursor.lock().unwrap() = None;
     shared.pointer_lock.store(false, Ordering::SeqCst);
+    // Mac her oturuma H.264 ile başlar: önceki oturumdan kalan HEVC hattı beklemeden yenilenir.
+    shared.hevc.store(false, Ordering::SeqCst);
+    shared.codec_changed.store(true, Ordering::SeqCst);
     shared.phone_offs.store(0, Ordering::SeqCst);
     post_lock(notify);
     let saved = format!("{}:{} {}", peer.ip, peer.port, peer.name);
@@ -1388,7 +1424,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     let _ = tx.send(vec![MSG_CLIP_ENABLE, u8::from(crate::clipboard::enabled())]);
     // Normalde gönderilmez (eski davranış); seçildiyse yeni oturumda da uygulanır.
     if more::effective_quality() != 0 {
-        let _ = tx.send(vec![MSG_QUALITY, more::effective_quality()]);
+        let _ = tx.send(vec![MSG_QUALITY, more::effective_quality(), more::decoders()]);
     }
     // Ek ekranlar: düzen ve pencere durumları yeni oturuma yinelenir.
     // Ek ekran yoksa (tek pencere / aynı ekran) hiçbir şey gönderilmez: eski davranışla aynı.
@@ -1449,14 +1485,21 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
         stats.report(&peer.name, &shared.extra);
         match plain[0] {
             MSG_VIDEO if plain.len() > 2 => {
-                stats.frame(plain.len(), plain[1] & 1 == 1);
-                shared.extra.video(plain[1] & 1 == 1, &plain[2..]);
+                // Bayraklar: 1 anahtar kare, 2 HEVC.
+                let (key, hevc) = (plain[1] & 1 == 1, plain[1] & 2 != 0);
+                stats.frame(plain.len(), key);
+                if shared.hevc.swap(hevc, Ordering::SeqCst) != hevc {
+                    util::log(if hevc { "Mac görüntüsü HEVC ile geliyor." } else { "Mac görüntüsü H.264 ile geliyor." });
+                    shared.codec_changed.store(true, Ordering::SeqCst);
+                    shared.extra.codec_changed(notify);
+                }
+                shared.extra.video(key, hevc, &plain[2..]);
                 if let Some(p) = shared.player.lock().unwrap().as_ref() {
-                    p.push(&plain[2..]);
+                    p.push(&plain[2..], hevc);
                 }
                 if shared.mirror.load(Ordering::SeqCst) {
                     for p in shared.screen_players.lock().unwrap().values() {
-                        p.push(&plain[2..]);
+                        p.push(&plain[2..], hevc);
                     }
                 }
             }
@@ -1464,7 +1507,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                 stats.screen_frame(plain[1]);
                 if !shared.mirror.load(Ordering::SeqCst) {
                     if let Some(p) = shared.screen_players.lock().unwrap().get(&plain[1]) {
-                        p.push(&plain[3..]);
+                        p.push(&plain[3..], false);
                     }
                 }
             }
@@ -1503,7 +1546,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
             }
             MSG_PHONE_VIDEO if plain.len() > 2 => {
                 if let Some(p) = shared.phone_player.lock().unwrap().as_ref() {
-                    p.push(&plain[2..]);
+                    p.push(&plain[2..], false);
                 }
             }
             MSG_PHONE_SCREEN if plain.len() >= 5 => {

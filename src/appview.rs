@@ -252,7 +252,7 @@ pub fn sync() {
         } else if visible {
             let _ = ShowWindow(video, SW_SHOWNA);
             if !has_player && gst::available() {
-                let player = Player::new(video);
+                let player = Player::new(video, false);
                 macview::with_mac(|m| m.set_app_player(player));
             }
             macview::disable_children(video);

@@ -215,7 +215,8 @@ Ayarlar › "Özellikler" aşağıdakilerin her birini açıp kapatır; Mac'in i
 - **Son 30 saniye:** Bellekte tutulur; Ctrl+Alt+B MP4 olarak kaydeder.
 - **Ekrandan yazı kopyala:** Seçilen alandaki yazı panoya kopyalanır. Windows'un kendi yazı tanıması, internetsiz.
 - **Pano geçmişi** (varsayılan kapalı): Yalnız bellekte tutulur.
-- **120 FPS** (deneysel, varsayılan kapalı): Monitörsüz Mac'in ekranı 120 Hz olur. 2K ve 4K'da Mac 120'ye yetişemeyebilir.
+- **120 FPS** (deneysel, varsayılan kapalı): Monitörsüz Mac'in ekranı 120 Hz olur. 4K'da görüntü HEVC ile gönderilir;
+  Mac'in çipi yine de 120'ye yetişmeyebilir (Apple M4'te ölçülen tavan yaklaşık 100 kare/sn).
 - **Oyun kipi:** Tam ekran, 1080p görüntü, bildirimler susar.
 - **Zamanlı uyku:** Mac her gece seçilen saatte ya da bir kerelik, süren aktarım bitince uyur.
 - **Ekran görüntüsü ve kayıt:** Resimler / Videolar › "Ayna Merkezi" klasörüne PNG ve MP4 olarak kaydedilir. Fare
@@ -239,7 +240,8 @@ Ayarlar › "Özellikler" aşağıdakilerin her birini açıp kapatır; Mac'in i
 | Ctrl+Alt+V | Pano geçmişi |
 | Ctrl+Alt+O | Oyun kipi |
 
-**Teknik:** Görüntü Mac'te ScreenCaptureKit ile yakalanıp VideoToolbox ile donanımda H.264'e kodlanır (en uzun
+**Teknik:** Görüntü Mac'te ScreenCaptureKit ile yakalanıp VideoToolbox ile donanımda H.264'e, 4K'da (ve 2K'da
+120 kare/sn'de) Windows çözebiliyorsa HEVC'ye kodlanır: H.264 kodlayıcısı 4K kareye yetişmez (en uzun
 kenar kalite ayarına göre 1920, 2560 ya da 3840 piksel, 60, deneysel 120 FPS ayarıyla 120 kare/sn'ye kadar), Windows'ta GStreamer ile donanımda çözülür (UxPlay'in
 `bin\uxplay` paketindeki kütüphaneler). Bağlantı şifrelidir: her oturumda geçici ECDH P-256 anahtar değişimi,
 HKDF-SHA256 ve yön başına AES-256-GCM. Ayrıntılı protokol `src/mac.rs` ve `mac-agent/Sources/main.swift`
@@ -280,7 +282,7 @@ copy target\release\iphone-ayna.exe iPhoneAyna.exe
 ```
 
 Rust + `windows` crate. Dosyalar: `hub.rs` (Ayna Merkezi penceresi), `mac.rs` (Mac'i bulma, şifreli oturum,
-girdi), `macview.rs` (Mac penceresi, kod ekranı, boyut penceresi), `gst.rs` (GStreamer ile H.264 çözme),
+girdi), `macview.rs` (Mac penceresi, kod ekranı, boyut penceresi), `gst.rs` (GStreamer ile H.264/HEVC çözme),
 `crypto.rs` (CNG: ECDH, HKDF, AES-GCM), `mirror.rs` (iPhone penceresi, video gömme, girdi), `ble.rs` (HID over GATT), `hid.rs` (dokunmatik
 ekran + klavye + tüketici rapor tanımı), `taskbar.rs` (tüm görev çubuklarında cihaz ikonları), `buttons.rs`
 (kenar tuşları), `uxplay.rs` (AirPlay motoru), `transfer.rs` (iCloud Drive'a dosya gönderme), `toast.rs`

@@ -275,7 +275,7 @@ pub fn sync() {
         } else if screen.is_some() && visible {
             let _ = ShowWindow(video, SW_SHOWNA);
             if !has_player && gst::available() {
-                let player = Player::new(video);
+                let player = Player::new(video, false);
                 macview::with_mac(|m| m.set_phone_player(player));
             }
             // GStreamer'ın çizim penceresi de devre dışı kalır: fare ve klavye bu pencereye gelsin.

@@ -146,6 +146,11 @@ fn shares_files() -> bool {
     features::Feature::ClipFiles.on() && crate::clipboard::enabled()
 }
 
+/// Mac'e bildirilen çözücü yetenekleri (MSG_QUALITY'nin ikinci baytı): 1 = HEVC.
+pub(super) fn decoders() -> u8 {
+    u8::from(crate::gst::hevc_available())
+}
+
 /// Oturum açılışında yinelenenler.
 pub(super) fn session_opened(shared: &Shared, tx: &Sender<Vec<u8>>) {
     let m = &shared.more;
@@ -319,7 +324,7 @@ pub(super) fn receive(shared: &Arc<Shared>, m: &[u8], notify: isize) -> bool {
         }
         MSG_APPWIN_VIDEO if m.len() > 2 => {
             if let Some(p) = more.app_player.lock().unwrap().as_ref() {
-                p.push(&m[2..]);
+                p.push(&m[2..], false);
             }
         }
         MSG_APPWIN_STATE if m.len() >= 5 => {
