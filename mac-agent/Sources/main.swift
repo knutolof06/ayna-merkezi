@@ -299,6 +299,24 @@ final class Discovery {
 
 // MARK: - Ekran yakalama + H.264
 
+/// Kodlayıcının 10 sn'lik ölçümü: gelen ve kodlanan kare, kodlama süresi (ns).
+struct Meter {
+    var since = Date()
+    var captured = 0, encoded = 0, dropped = 0
+    /// `call`: kodlama çağrısının sürdüğü, `wait`: karenin kodlanmış olarak dönmesine dek geçen süre.
+    var call: UInt64 = 0, wait: UInt64 = 0, waitMax: UInt64 = 0
+}
+
+/// İşlemcinin adı (ör. "Apple M2").
+func chipName() -> String {
+    var n = 0
+    sysctlbyname("machdep.cpu.brand_string", nil, &n, nil, 0)
+    guard n > 0 else { return "?" }
+    var b = [CChar](repeating: 0, count: n + 1)
+    sysctlbyname("machdep.cpu.brand_string", &b, &n, nil, 0)
+    return String(cString: b)
+}
+
 /// Ana ekranı yakalar, donanımla H.264'e kodlar; her kareyi Annex-B olarak verir.
 final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Yalnız `queue` üzerinde okunur/yazılır.
@@ -312,6 +330,21 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
     private var frameIndex: Int64 = 0
     /// 120 kare/sn: ekran o hıza çıkmayabilir, veri hızı gerçek zamana göre hesaplansın.
     private var realTime = false
+    /// Windows günlüğüne not (kodlayıcının kipi ve ölçümü); başlamadan önce atanır.
+    var onNote: ((String) -> Void)?
+    /// Kodlayıcının dönüş işleyicisi başka iş parçacığında çalışır.
+    private let meterLock = NSLock()
+    private var meter = Meter()
+    /// Yalnız `queue` üzerinde: kodlayıcının kurulduğu boyut ve hız.
+    private var shape = (width: 0, height: 0, fps: 60)
+    /// Düşük gecikme kipi yerine olağan kodlayıcı (yetişmeyince denenir) ve şu an hangisinin çalıştığı.
+    private var plain = false
+    private var lowLatencyOn = false
+    /// Deneme: 0 yapılmadı, 1 öbür kodlayıcı ölçülüyor, 2 bitti. `tried`: ilk kodlayıcının kodladığı kare/sn.
+    private var trial = 0
+    private var tried = 0.0
+    private var wasBehind: Bool?
+    private var quiet = 0
     let onFrame: (Data, Bool) -> Void
     let onSize: (Int, Int) -> Void
     let onError: (String) -> Void
@@ -460,7 +493,8 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// Düşük gecikmeli kodlayıcı: kare biriktirmez (MaxFrameDelayCount = 0), önce Apple'ın düşük
     /// gecikme kipi denenir; açılmazsa olağan gerçek zamanlı kip.
-    private func makeEncoder(width: Int, height: Int, fps: Int) {
+    private func makeEncoder(width: Int, height: Int, fps: Int, loud: Bool = true) {
+        shape = (width, height, fps)
         func create(lowLatency: Bool) -> VTCompressionSession? {
             var session: VTCompressionSession?
             let spec: CFDictionary? = lowLatency
@@ -471,26 +505,98 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session)
             return status == noErr ? session : nil
         }
-        let lowLatency = create(lowLatency: true)
+        let lowLatency = plain ? nil : create(lowLatency: true)
+        lowLatencyOn = lowLatency != nil
         guard let s = lowLatency ?? create(lowLatency: false) else {
-            report(L("Görüntü kodlayıcı açılamadı.", "The video encoder could not be started."))
+            if loud { report(L("Görüntü kodlayıcı açılamadı.", "The video encoder could not be started.")) }
             return
         }
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel,
-                             value: lowLatency != nil ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_H264_Main_AutoLevel)
+                             value: lowLatency != nil || plain ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_H264_Main_AutoLevel)
         // 1080p için 15 Mbit/sn; daha büyük görüntüde alanla orantılı (4K'da 40 Mbit/sn'de durur). Kabloda iki katı.
         let base = min(40_000_000, max(15_000_000, 15_000_000 * width * height / (1920 * 1080)))
         var rate = wiredLink ? base * 2 : base
         if fps == 120 { rate += rate / 2 }
         realTime = fps == 120
+        // Büyük ve hızlı görüntü (4K; 2K'da 120 kare/sn): kodlayıcı her kareye yetişsin diye hız kaliteden önce
+        // gelir (veri hızı yüksek, fark görünmez). Anahtarlar adlarıyla: eski macOS bilmediğini yok sayar.
+        let heavy = width * height * fps > 1920 * 1080 * 120
+        var speed = false, ceiling = false
+        if heavy {
+            speed = VTSessionSetProperty(s, key: "PrioritizeEncodingSpeedOverQuality" as CFString, value: kCFBooleanTrue) == noErr
+            ceiling = VTSessionSetProperty(s, key: "MaximumRealTimeFrameRate" as CFString, value: NSNumber(value: fps)) == noErr
+        }
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: rate))
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: fps))
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: fps * 10))
         VTCompressionSessionPrepareToEncodeFrames(s)
         encoder = s
+        if region == nil, heavy || fps == 120 {
+            onNote?("Kodlayıcı: \(width)×\(height), \(fps) kare/sn, \(lowLatencyOn ? "düşük gecikme" : "olağan") kip, hız önceliği \(speed ? "açık" : "yok"), hız tavanı \(ceiling ? "açık" : "yok") (\(chipName()))")
+        }
+    }
+
+    /// Kuyrukta, her karede: 10 sn'de bir kodlayıcının 120 kare/sn'ye yetişip yetişmediğine bakılır (yalnız
+    /// ana ekran). Yetişmiyorsa öbür kodlayıcı kipi bir kez denenir; daha çok kare kodlayan kalır.
+    private func measure() {
+        guard region == nil, shape.fps == 120 else { return }
+        meterLock.lock()
+        let m = meter
+        let secs = Date().timeIntervalSince(m.since)
+        if secs >= 10 { meter = Meter() }
+        meterLock.unlock()
+        // Ekran az değişiyorsa (kare seyrek) ya da ölçüm aralığı uzadıysa ölçülecek bir şey yok.
+        guard secs >= 10, secs < 12, m.captured >= 400, m.encoded > 0 else { return }
+        let frame = 1e9 / Double(shape.fps)
+        let rate = Double(m.encoded) / secs
+        let call = Double(m.call) / Double(m.captured), wait = Double(m.wait) / Double(m.encoded)
+        let behind = rate < Double(shape.fps) * 0.85
+        // Durum değişince ve geride kalındıkça dakikada bir satır.
+        if wasBehind != behind { quiet = 0 }
+        if quiet % 6 == 0 {
+            onNote?(String(format: "Kare ölçümü: ekrandan %.0f, kodlanan %.0f kare/sn (atlanan %ld); kodlama ort %.1f ms en çok %.1f ms, çağrı ort %.1f ms",
+                           Double(m.captured) / secs, rate, m.dropped, wait / 1e6, Double(m.waitMax) / 1e6, call / 1e6))
+        }
+        quiet = behind ? quiet + 1 : 1
+        wasBehind = behind
+        // Kodlayıcının kendisi yetişmiyor: çağrı kare aralığının çoğunu tutuyor ya da kare atıyor. Ekran az
+        // kare üretiyorsa (oyun yavaş) kodlayıcı değiştirmenin yararı yok.
+        let bound = call > 0.7 * frame || m.dropped * 10 > m.encoded
+        switch trial {
+        case 0 where behind && bound && lowLatencyOn:
+            trial = 1
+            tried = rate
+            remake(plain: true)
+        case 1:
+            // Yalnız gerçekten daha çok kare kodlayabildiyse kalır.
+            trial = 2
+            if rate < tried * 1.1 { remake(plain: false) }
+        default:
+            break
+        }
+    }
+
+    /// Kodlayıcı öbür kipte yeniden kurulur; görüntü anahtar kareyle sürer.
+    private func remake(plain: Bool) {
+        self.plain = plain
+        if let e = encoder {
+            VTCompressionSessionCompleteFrames(e, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(e)
+        }
+        encoder = nil
+        makeEncoder(width: shape.width, height: shape.height, fps: shape.fps, loud: false)
+        if encoder == nil {
+            // Öbür kip açılamadı: önceki kiple sürer.
+            self.plain = !plain
+            makeEncoder(width: shape.width, height: shape.height, fps: shape.fps)
+        }
+        forceKey = true
+        meterLock.lock()
+        meter = Meter()
+        meterLock.unlock()
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -501,6 +607,7 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         lastBuffer = pb
         encode(pb)
+        measure()
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -518,11 +625,28 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
             forceKey = false
         }
         let time = realTime ? CMClockGetTime(CMClockGetHostTimeClock()) : CMTime(value: frameIndex, timescale: 60)
+        let began = DispatchTime.now().uptimeNanoseconds
         VTCompressionSessionEncodeFrame(e, imageBuffer: pb, presentationTimeStamp: time,
-                                        duration: .invalid, frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, sbuf in
-            guard let self, !self.isDead, status == noErr, let sbuf, let frame = Capturer.annexB(sbuf) else { return }
+                                        duration: .invalid, frameProperties: props, infoFlagsOut: nil) { [weak self] status, flags, sbuf in
+            guard let self else { return }
+            let took = DispatchTime.now().uptimeNanoseconds - began
+            self.meterLock.lock()
+            if status == noErr, sbuf != nil, !flags.contains(.frameDropped) {
+                self.meter.encoded += 1
+                self.meter.wait += took
+                self.meter.waitMax = max(self.meter.waitMax, took)
+            } else {
+                self.meter.dropped += 1
+            }
+            self.meterLock.unlock()
+            guard !self.isDead, status == noErr, let sbuf, let frame = Capturer.annexB(sbuf) else { return }
             self.onFrame(frame.0, frame.1)
         }
+        let call = DispatchTime.now().uptimeNanoseconds - began
+        meterLock.lock()
+        meter.captured += 1
+        meter.call += call
+        meterLock.unlock()
     }
 
     /// Son karenin PNG'si (Windows'un 16 MB çerçeve sınırını aşarsa ya da kare yoksa nil).
@@ -2593,6 +2717,7 @@ final class Session {
             onError: { [weak self] message in
                 DispatchQueue.main.async { self?.captureFailed(message) }
             })
+        cap.onNote = { [weak self] text in DispatchQueue.main.async { self?.remoteLog(text) } }
         capturer = cap
         cap.start()
     }
