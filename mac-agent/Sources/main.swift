@@ -310,7 +310,7 @@ final class Discovery {
 struct Meter {
     var since = Date()
     /// `held`: kodlayıcı doluyken sıraya alınmayan kare (HEVC).
-    var captured = 0, encoded = 0, dropped = 0, held = 0
+    var captured = 0, encoded = 0, dropped = 0, held = 0, calls = 0
     /// `call`: kodlama çağrısının sürdüğü, `wait`: karenin kodlanmış olarak dönmesine dek geçen süre.
     var call: UInt64 = 0, wait: UInt64 = 0, waitMax: UInt64 = 0
 }
@@ -632,8 +632,7 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let seen = Double(m.captured) / secs
             let wait = Double(m.wait) / Double(m.encoded) / 1e6
             let longest = Double(m.waitMax) / 1e6
-            // Sıraya alınmayan kareler çağrı yapmaz.
-            let call = Double(m.call) / Double(max(m.captured - m.held, 1)) / 1e6
+            let call = Double(m.call) / Double(max(m.calls, 1)) / 1e6
             onNote?(String(format: "Kare ölçümü (%@): ekrandan %.0f, kodlanan %.0f kare/sn (atlanan %ld, bekletilen %ld); kodlama ort %.1f ms en çok %.1f ms, çağrı ort %.1f ms",
                            codec, seen, rate, m.dropped, m.held, wait, longest, call))
         }
@@ -648,6 +647,9 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         lastBuffer = pb
+        meterLock.lock()
+        meter.captured += 1
+        meterLock.unlock()
         encode(pb)
         measure()
     }
@@ -667,7 +669,6 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
             meterLock.lock()
             if inFlight >= 2, Date().timeIntervalSince(flightSince) < 1 {
                 waiting = true
-                meter.captured += 1
                 meter.held += 1
                 meterLock.unlock()
                 return
@@ -739,7 +740,7 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         let call = DispatchTime.now().uptimeNanoseconds - began
         meterLock.lock()
-        meter.captured += 1
+        meter.calls += 1
         meter.call += call
         // Kare kodlayıcıya hiç girmedi: dönüş işleyicisi çağrılmaz.
         var broken = false
@@ -860,6 +861,30 @@ func systemCursorHidden() -> Bool {
     return isVisible() == 0
 }
 
+/// Yazarken gizlenen imleci geri getirir. macOS bunu yalnız gerçek fare oynayınca yapar; bizim gönderdiğimiz
+/// olayları saymaz (Chrome'da yazdıktan sonra imleç geri gelmiyordu). Bir oyunun gizlediği imlece dokunmaz.
+/// Pencere sunucusunun işlevleri çalışma anında adlarıyla bulunur; bulunamazsa yalnız AppKit yolu denenir.
+private let revealCursorFunction: () -> Void = {
+    typealias Connection = @convention(c) () -> Int32
+    typealias SetProperty = @convention(c) (Int32, Int32, CFString, CFTypeRef) -> Int32
+    typealias Reveal = @convention(c) (Int32) -> Int32
+    let all = UnsafeMutableRawPointer(bitPattern: -2)
+    guard let connection = dlsym(all, "_CGSDefaultConnection") else { return {} }
+    let id = unsafeBitCast(connection, to: Connection.self)()
+    // Önde olmayan uygulama da imleci gösterebilsin.
+    if let set = dlsym(all, "CGSSetConnectionProperty") {
+        _ = unsafeBitCast(set, to: SetProperty.self)(id, id, "SetsCursorInBackground" as CFString, kCFBooleanTrue as CFTypeRef)
+    }
+    guard let symbol = dlsym(all, "CGSRevealCursor") ?? dlsym(all, "SLSRevealCursor") else { return {} }
+    let reveal = unsafeBitCast(symbol, to: Reveal.self)
+    return { _ = reveal(id) }
+}()
+
+func revealObscuredCursor() {
+    NSCursor.setHiddenUntilMouseMoves(false)
+    revealCursorFunction()
+}
+
 final class Injector {
     private let source = CGEventSource(stateID: .hidSystemState)
     private var capsLock = false
@@ -928,12 +953,47 @@ final class Injector {
     /// Son 0,15 sn'de fare olayı gönderildi mi.
     var movedRecently: Bool { Date().timeIntervalSince(lastMoveTime) < 0.15 }
 
+    /// İmleç gönderilen olayları izliyor mu: her olaydan önce imlecin bir önceki hedefe vardığı ölçülür
+    /// (fare durmadan oynarken de). `followTravel`: imlecin gerçekte gittiği yol; `followOffset`: hedefe en
+    /// küçük uzaklık. Fareden ayrılmış imleç (oyun) yerinden oynamaz: yol sıfır kalır.
+    private var followSample: (at: CGPoint, time: Date)?
+    private var followTravel: CGFloat = 0
+    private var followOffset = CGFloat.infinity
+
+    private func sampleFollow() {
+        let now = Date()
+        guard let target = lastPoint, now.timeIntervalSince(lastMoveTime) >= 0.004,
+              let current = CGEvent(source: nil)?.location else { return }
+        if let last = followSample, now.timeIntervalSince(last.time) < 0.3 {
+            followTravel += hypot(current.x - last.at.x, current.y - last.at.y)
+        } else {
+            resetFollow()
+        }
+        followOffset = min(followOffset, hypot(current.x - target.x, current.y - target.y))
+        followSample = (current, now)
+    }
+
+    /// Ölçüm yeniden başlar (imleç yeni gizlendi).
+    func resetFollow() {
+        followSample = nil
+        followTravel = 0
+        followOffset = .infinity
+    }
+
+    /// İmleç son olaylarla birlikte en az 30 nokta gitti ve hedefine vardı.
+    var followed: Bool { followTravel >= 30 && followOffset <= 24 }
+
+    /// Son fare olayının hedefi ile imlecin gerçek yeri arasındaki uzaklık (olaydan 20-150 ms sonra; yoksa nil).
+    func cursorOffset() -> CGFloat? {
+        let age = Date().timeIntervalSince(lastMoveTime)
+        guard let target = lastPoint, age > 0.02, age < 0.15, let current = CGEvent(source: nil)?.location else { return nil }
+        return hypot(current.x - target.x, current.y - target.y)
+    }
+
     /// Fare olayları imleci taşımıyor (uygulama imleci fareden ayırmış ya da sürekli ortaya çekiyor).
     func cursorDetached() -> Bool {
-        let age = Date().timeIntervalSince(lastMoveTime)
-        guard let target = lastPoint, age > 0.02, age < 0.15, let current = CGEvent(source: nil)?.location else { return false }
         // Geniş eşik: yoğun anlarda imlecin hedefin biraz gerisinde kalması kilit sayılmasın.
-        return hypot(current.x - target.x, current.y - target.y) > 100
+        (cursorOffset() ?? 0) > 100
     }
 
     private func moveTypes() -> (CGEventType, CGMouseButton) {
@@ -989,6 +1049,7 @@ final class Injector {
     func move(_ x: UInt16, _ y: UInt16) {
         let (type, button) = moveTypes()
         guard let p = point(x, y) else { return }
+        sampleFollow()
         let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: button)
         // Delta alanları: hareket miktarını okuyan uygulamalar (oyunlar) için. Uzun aradan sonraki ilk
         // olayda delta yok (kamera sıçramasın).
@@ -2195,6 +2256,13 @@ final class Session {
     private var lockSignalSince: Date?
     /// Kilit imleç gizliyken başladı: imleç yeniden görünürse (envanter, menü) kilit hemen kalkar.
     private var lockedHidden = false
+    /// İmleç bir tuş basışının hemen ardından gizlendi ve fare olaylarını izliyor: yazarken gizlenen imleçtir
+    /// (oyun değil). Fare kilidi açılmaz, Windows imleci görünür kalır, imleç geri getirilir.
+    private var typingHidden = false
+    private var hiddenAfterKey = false
+    private var wasHidden = false
+    private var hiddenApp: pid_t = 0
+    private var lastKeyDown = Date.distantPast
     /// Kilit kaç ölçümdür sürüyor (takılı kalan kilidin nedeni günlükte görünsün).
     private var lockTicks = 0
     /// Art arda kaç ölçümde fare olayları imleci taşımadı.
@@ -2722,23 +2790,54 @@ final class Session {
         diagWindowStart = now
     }
 
+    /// Yazarken gizlenen imleç mi (bkz. `typingHidden`). Oyun da bir tuşla imleci gizleyebilir (envanteri
+    /// kapatmak): o zaman imleç fare olaylarını izlemez ve olağan kilit kuralı işler.
+    private func trackTyping(_ hidden: Bool) {
+        let app = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+        if hidden, !wasHidden {
+            hiddenAfterKey = Date().timeIntervalSince(lastKeyDown) < 0.5
+            hiddenApp = app
+            injector.resetFollow()
+        }
+        wasHidden = hidden
+        if !hidden || app != hiddenApp {
+            typingHidden = false
+            hiddenAfterKey = false
+        } else if pointerLocked || detachedTicks > 0 {
+            typingHidden = false
+        } else if hiddenAfterKey, !typingHidden, injector.followed {
+            typingHidden = true
+            remoteLog("İmleç yazarken gizlendi; gösteriliyor")
+        }
+        // Sistem bu imleci yalnız gerçek fare oynayınca geri getirir: fare oynadıysa biz getiririz. Kilit
+        // yine de açıldıysa (imlecin izlediği görülemeden) da denenir: imleç görününce kilit hemen kalkar.
+        // Oyunun gizlediği imleç bundan etkilenmez.
+        if hidden, hiddenAfterKey, injector.movedRecently, typingHidden || (pointerLocked && lockedHidden) {
+            revealObscuredCursor()
+        }
+    }
+
     /// Mac imlecinin şekli değiştiyse resmini (nokta başına 2 piksel) Windows'a gönderir.
     /// Fare kilidi: imleç gizliyken fare oynuyorsa ya da fare olayları imleci taşımıyorsa bir
-    /// uygulama fareyi kilitlemiştir (yazarken gizlenen imleç fare oynayınca görünür, sayılmaz).
+    /// uygulama fareyi kilitlemiştir (yazarken gizlenen imleç sayılmaz).
     private func updatePointerLock() {
         let signal: Bool
         let hidden = systemCursorHidden()
         if phoneMouse || appMouse {
             signal = false
             detachedTicks = 0
+            typingHidden = false
+            hiddenAfterKey = false
+            wasHidden = false
         } else {
             detachedTicks = injector.cursorDetached() ? detachedTicks + 1 : 0
+            trackTyping(hidden)
             if pointerLocked {
                 // Kilit, ancak fare olağan biçimde kullanılırken kalkar (imleç görünür ve olayları
                 // izliyor); fare dururken kilit sürer (açılıp kapanıp durmasın).
                 signal = !((injector.movedRecently || lockedHidden) && !hidden && detachedTicks == 0)
             } else {
-                signal = (hidden && injector.movedRecently) || detachedTicks >= 3
+                signal = (hidden && !typingHidden && injector.movedRecently) || detachedTicks >= 3
             }
         }
         guard signal != pointerLocked else {
@@ -2771,7 +2870,7 @@ final class Session {
     /// Tanı: kilidin neden açıldığı, kalktığı ya da sürdüğü (hangi uygulama öndeyken).
     private func logLock(_ what: String, hidden: Bool) {
         let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
-        remoteLog("Fare kilidi \(what): imleç \(hidden ? "gizli" : "görünür"), kopuk \(detachedTicks), hareket \(injector.movedRecently ? "var" : "yok"), öndeki \(app)")
+        remoteLog("Fare kilidi \(what): imleç \(hidden ? "gizli" : "görünür"), kopuk \(detachedTicks), hareket \(injector.movedRecently ? "var" : "yok"), tuş sonrası \(hiddenAfterKey ? "evet" : "hayır"), öndeki \(app)")
     }
 
     private func sendCursor() {
@@ -2784,7 +2883,8 @@ final class Session {
         // oynatıcı gizler) Windows imleci de görünmesin: saydam 2×2 imleç gönderilir. Eski Windows
         // sürümleri de bunu olağan bir imleç resmi olarak işler.
         hiddenTicks = systemCursorHidden() ? hiddenTicks + 1 : 0
-        let hidden = hiddenTicks >= 3
+        // Yazarken gizlenen imleç Windows'ta görünür kalır.
+        let hidden = hiddenTicks >= 3 && !typingHidden
         let current = hidden ? nil : NSCursor.currentSystem
         cursorUnreadable = !hidden && current == nil
         if hidden {
@@ -3489,6 +3589,7 @@ final class Session {
             // alınır, basış düşer); bırakış her zaman gider (tuş basılı kalmasın).
             if b[3] == 1, phoneKeyboard, !focusPhone() { return }
             if b[3] == 1 && appKeyboard { appMirror?.focus() }
+            if b[3] == 1 { lastKeyDown = Date() }
             injector.key(readBE16(m, 1), down: b[3] == 1)
         case 0x14:
             capturer?.requestKeyframe()
