@@ -2155,6 +2155,8 @@ final class Session {
     private var lockSignalSince: Date?
     /// Kilit imleç gizliyken başladı: imleç yeniden görünürse (envanter, menü) kilit hemen kalkar.
     private var lockedHidden = false
+    /// Kilit kaç ölçümdür sürüyor (takılı kalan kilidin nedeni günlükte görünsün).
+    private var lockTicks = 0
     /// Art arda kaç ölçümde fare olayları imleci taşımadı.
     private var detachedTicks = 0
     /// Tanı: ana iş parçacığının en uzun gecikmesi (10 sn'lik pencerede) ve imleç okunamadı mı.
@@ -2698,6 +2700,9 @@ final class Session {
         }
         guard signal != pointerLocked else {
             lockSignalSince = nil
+            lockTicks = pointerLocked ? lockTicks + 1 : 0
+            // 50 ms'lik ölçümle 30 sn'de bir.
+            if lockTicks > 0, lockTicks % 600 == 0 { logLock("sürüyor", hidden: hidden) }
             return
         }
         let since = lockSignalSince ?? Date()
@@ -2706,6 +2711,8 @@ final class Session {
         lockSignalSince = nil
         pointerLocked = signal
         lockedHidden = signal && hidden
+        lockTicks = 0
+        logLock(signal ? "açıldı" : "kalktı", hidden: hidden)
         injector.relative = signal
         var message: [UInt8] = [0x08, signal ? 1 : 0]
         // Oyun imleci kendi istediği yere koydu (envanterde pencerenin ortası): Windows imleci de orada
@@ -2716,6 +2723,12 @@ final class Session {
             message += be16(UInt16(clamping: Int((at.y - screen.minY) / screen.height * 65535)))
         }
         send(Data(message))
+    }
+
+    /// Tanı: kilidin neden açıldığı, kalktığı ya da sürdüğü (hangi uygulama öndeyken).
+    private func logLock(_ what: String, hidden: Bool) {
+        let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
+        remoteLog("Fare kilidi \(what): imleç \(hidden ? "gizli" : "görünür"), kopuk \(detachedTicks), hareket \(injector.movedRecently ? "var" : "yok"), öndeki \(app)")
     }
 
     private func sendCursor() {
