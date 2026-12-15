@@ -8,6 +8,10 @@
     <array>
         <string>en</string>
         <string>tr</string>
+        <string>zh-Hans</string>
+        <string>hi</string>
+        <string>es</string>
+        <string>fr</string>
     </array>
     <key>CFBundleExecutable</key>
     <string>AynaAjan</string>

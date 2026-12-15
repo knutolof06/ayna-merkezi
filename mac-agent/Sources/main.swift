@@ -103,10 +103,10 @@ func unhex(_ s: String) -> Data? {
     return out
 }
 
-/// Arayüz dili Mac'in diline göre: Türkçe ya da İngilizce.
+/// Arayüz dili Mac'in diline göre: Türkçe, İngilizce ya da Lang.swift'teki tablolardan biri.
 let turkishUI = Locale.preferredLanguages.first?.lowercased().hasPrefix("tr") ?? false
 
-func L(_ turkish: String, _ english: String) -> String { turkishUI ? turkish : english }
+func L(_ turkish: String, _ english: String) -> String { turkishUI ? turkish : translated(english) }
 
 func isHex(_ s: String, length: Int) -> Bool { s.count == length && s.allSatisfy(\.isHexDigit) }
 

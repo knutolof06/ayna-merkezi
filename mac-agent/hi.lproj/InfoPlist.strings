@@ -1,0 +1,3 @@
+/* İzin pencerelerindeki açıklamalar (Hintçe). */
+"NSAppleEventsUsageDescription" = "Windows से खींची गई फ़ाइलों को उस Finder विंडो के फ़ोल्डर में सहेजने के लिए, जिस पर उन्हें छोड़ा गया है।";
+"NSLocalNetworkUsageDescription" = "ताकि Windows पर Ayna इस Mac को लोकल नेटवर्क पर ढूँढ सके।";

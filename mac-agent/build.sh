@@ -19,13 +19,13 @@ for arch in arm64 x86_64; do
         -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CryptoKit -framework Security \
         -framework CoreGraphics -framework AudioToolbox -framework CoreAudio -framework CoreImage -framework IOKit -framework CoreServices \
         -wmo -import-objc-header Sources/VirtualDisplay.h \
-        -o "$OUT/AynaAjan-$arch" Sources/main.swift Sources/Extras.swift Sources/More.swift
+        -o "$OUT/AynaAjan-$arch" Sources/main.swift Sources/Extras.swift Sources/More.swift Sources/Lang.swift
 done
 lipo -create -output "$APP/Contents/MacOS/AynaAjan" "$OUT/AynaAjan-arm64" "$OUT/AynaAjan-x86_64"
 cp Info.plist "$APP/Contents/Info.plist"
-# İzin açıklamalarının Türkçesi (Mac Türkçeyse bunlar görünür).
+# İzin açıklamalarının çevirileri (Mac o dildeyse bunlar görünür).
 mkdir -p "$APP/Contents/Resources"
-cp -R tr.lproj "$APP/Contents/Resources/"
+cp -R tr.lproj zh-Hans.lproj hi.lproj es.lproj fr.lproj "$APP/Contents/Resources/"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" -c "Set :CFBundleShortVersionString 1.$VERSION" "$APP/Contents/Info.plist"
 
 if [ -n "${MAC_SIGN_P12:-}" ]; then

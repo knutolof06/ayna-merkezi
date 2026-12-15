@@ -1,0 +1,3 @@
+/* İzin pencerelerindeki açıklamalar (Fransızca). */
+"NSAppleEventsUsageDescription" = "Pour enregistrer les fichiers glissés depuis Windows dans le dossier de la fenêtre du Finder où ils sont déposés.";
+"NSLocalNetworkUsageDescription" = "Pour qu'Ayna sur Windows puisse trouver ce Mac sur le réseau local.";
