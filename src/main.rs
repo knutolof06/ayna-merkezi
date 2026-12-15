@@ -24,6 +24,7 @@ mod macscreens;
 mod macview;
 mod ocr;
 mod overlay;
+mod pccapture;
 mod record;
 mod shortcut;
 mod taskbar;
