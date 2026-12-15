@@ -17,7 +17,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gst::{self, Player};
 use crate::i18n::t;
-use crate::phoneview::{normalized, point, video_rect};
 use crate::{mac, macview, shortcut, taskbar, util};
 
 pub const CLASS: PCWSTR = w!("iPhoneAyna.MacUygulama");
@@ -43,6 +42,34 @@ struct App {
 
 thread_local! {
     static STATE: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Görüntü oranını koruyarak pencereye ortalar.
+fn video_rect(w: i32, h: i32, screen: Option<(u16, u16)>) -> RECT {
+    let Some((sw, sh)) = screen.filter(|s| s.0 > 0 && s.1 > 0) else {
+        return RECT { left: 0, top: 0, right: w, bottom: h };
+    };
+    let aspect = sw as f32 / sh as f32;
+    let (vw, vh) = if w as f32 / (h.max(1) as f32) > aspect {
+        ((h as f32 * aspect).round() as i32, h)
+    } else {
+        (w, (w as f32 / aspect).round() as i32)
+    };
+    let (x, y) = ((w - vw) / 2, (h - vh) / 2);
+    RECT { left: x, top: y, right: x + vw, bottom: y + vh }
+}
+
+/// Pencere noktası → görüntüde 0..65535 (görüntünün dışı kenara çekilir).
+fn normalized(r: &RECT, x: i32, y: i32) -> (u16, u16) {
+    let axis = |v: i32, a: i32, b: i32| {
+        let span = (b - a - 1).max(1) as f32;
+        (((v - a) as f32 / span).clamp(0.0, 1.0) * 65535.0).round() as u16
+    };
+    (axis(x, r.left, r.right), axis(y, r.top, r.bottom))
+}
+
+fn point(lp: LPARAM) -> (i32, i32) {
+    ((lp.0 & 0xFFFF) as u16 as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32)
 }
 
 fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -226,7 +253,7 @@ pub fn sync() {
         }
         if connected && screen.is_none() && sized.is_none() && opened.elapsed() > ANSWER {
             close();
-            macview::say(t("Mac'teki Ayna Ajan bu özelliği bilmiyor: Mac'te menüden \"Güncellemeleri denetle\".", "Ayna Ajan on the Mac does not support this yet: choose \"Check for updates\" in its menu."));
+            macview::say(t("Mac'teki Ayna bu özelliği bilmiyor: Mac'te menüden \"Güncellemeleri denetle\".", "Ayna on the Mac does not support this yet: choose \"Check for updates\" in its menu."));
             return;
         }
         macview::with_mac(|m| m.pause_app_window(IsIconic(hwnd).as_bool()));
@@ -512,5 +539,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => LRESULT(0),
         WM_SYSCOMMAND if (wp.0 & 0xFFF0) == SC_KEYMENU as usize => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_keeps_aspect_and_centres() {
+        // Geniş pencerede yanlardan boşluk kalır.
+        let r = video_rect(1000, 500, Some((500, 1000)));
+        assert_eq!((r.left, r.top, r.right, r.bottom), (375, 0, 625, 500));
+        // Dar pencerede üstten ve alttan.
+        let r = video_rect(250, 1000, Some((500, 500)));
+        assert_eq!((r.left, r.top, r.right, r.bottom), (0, 375, 250, 625));
+        // Boyut bilinmiyorsa tüm pencere.
+        let r = video_rect(300, 400, None);
+        assert_eq!((r.right, r.bottom), (300, 400));
+    }
+
+    #[test]
+    fn points_map_to_the_video_and_clamp() {
+        let r = RECT { left: 100, top: 0, right: 301, bottom: 201 };
+        assert_eq!(normalized(&r, 100, 0), (0, 0));
+        assert_eq!(normalized(&r, 300, 200), (65535, 65535));
+        assert_eq!(normalized(&r, 200, 100), (32768, 32768));
+        // Görüntünün dışı kenara çekilir.
+        assert_eq!(normalized(&r, 0, 500), (0, 65535));
     }
 }

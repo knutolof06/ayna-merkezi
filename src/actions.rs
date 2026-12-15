@@ -115,7 +115,7 @@ impl Action {
 fn ask(text: &str) -> bool {
     let text = util::wide(text);
     let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
-    unsafe { MessageBoxW(HWND::default(), PCWSTR(text.as_ptr()), w!("Ayna Merkezi"), style) == IDYES }
+    unsafe { MessageBoxW(HWND::default(), PCWSTR(text.as_ptr()), w!("Ayna"), style) == IDYES }
 }
 
 /// Arayüz iş parçacığında ve pencere durumu ödünç alınmadan çağrılır (soru kutusu ileti pompalar).

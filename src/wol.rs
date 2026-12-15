@@ -1,4 +1,4 @@
-//! Uyuyan Mac'i ağdan uyandırma (Wake-on-LAN). Mac'in donanım adresleri bağlıyken Ayna Ajan'dan gelir
+//! Uyuyan Mac'i ağdan uyandırma (Wake-on-LAN). Mac'in donanım adresleri bağlıyken Ayna'dan gelir
 //! ve saklanır. Apple çipli Mac tamamen kapalıyken ağdan açılamaz; yalnız uykudan uyanır (Mac'te "Ağ
 //! erişimi için uyandır" açık olmalı).
 

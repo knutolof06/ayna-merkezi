@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::features::Feature;
 use crate::i18n::{t, tf};
-use crate::{actions, appview, countdown, macscreens, macview, phoneview, util};
+use crate::{actions, appview, countdown, macscreens, macview, util};
 
 /// Kancadan Mac penceresine: wParam olay (`EV_*`), lParam tarama kodu ve basış (bit 16).
 pub const WM_APP_CONTROL: u32 = WM_APP + 60;
@@ -364,7 +364,6 @@ fn all_windows() -> Vec<HWND> {
     let mut all = vec![macview::main_hwnd()];
     all.extend(macscreens::windows());
     all.extend(appview::window());
-    all.extend(phoneview::window());
     all
 }
 
@@ -546,7 +545,6 @@ fn release_all() {
     macview::release_keys();
     macscreens::release_all();
     appview::release_input();
-    phoneview::release_input();
 }
 
 /// Pencereyi öne alır. Windows bunu arka plandaki uygulamalara izin vermez: gerekirse öndeki uygulamanın
@@ -834,7 +832,7 @@ unsafe fn retake(hwnd: HWND) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Mac pencereleri arasında (ayrı ekranlar, uygulama ve iPhone pencereleri)
+// Mac pencereleri arasında (ayrı ekranlar, uygulama pencereleri)
 
 /// Ham fare hareketi: imleç kenara dayanmışken itilince öbür pencereye geçilir.
 unsafe fn raw_input(on: bool) {

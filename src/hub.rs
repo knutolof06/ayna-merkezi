@@ -1,7 +1,7 @@
-//! Ayna Merkezi: uygulamanın ana penceresi.
+//! Ayna: uygulamanın ana penceresi.
 //!
-//! iPhone ve Mac'i açıp kapatma (kapalıyken görev çubuğu ikonları da kalkar), iPhone ekran boyutu,
-//! Mac bağlantı durumu ve genel ayarlar. Çerçevesiz, yuvarlak köşeli tek bir pencere; denetimler
+//! Mac'i açıp kapatma (kapalıyken görev çubuğu ikonu da kalkar), Mac bağlantı durumu ve genel
+//! ayarlar. Çerçevesiz, yuvarlak köşeli tek bir pencere; denetimler
 //! (anahtar, kaydırıcı, düğme) kendi çizilir. Buradaki çizim yardımcılarını Mac penceresi de kullanır.
 
 use std::cell::RefCell;
@@ -15,8 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, Tr
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::macview;
-use crate::mirror;
-use crate::taskbar::{self, draw_mac, draw_phone, fill, hex, round_rect_sdf, Canvas, Device, WM_APP_HUB};
+use crate::taskbar::{self, draw_mac, fill, hex, round_rect_sdf, Canvas, Device, WM_APP_HUB};
 use crate::i18n::t;
 use crate::update;
 use crate::util::{self, height, width};
@@ -24,27 +23,22 @@ use crate::util::{self, height, width};
 pub const CLASS: PCWSTR = w!("iPhoneAyna.Merkez");
 const TIMER_STATUS: usize = 1;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
-const ZOOM_SETTING: PCWSTR = w!("BuyutmeYenile");
 
 /// Pencere genişliği ve kart ölçüleri (96 DPI'da piksel).
 const W: f32 = 400.0;
 const PAD: f32 = 16.0;
 const TITLE_H: f32 = 56.0;
-const IPHONE_H: f32 = 142.0;
 const MAC_H: f32 = 196.0;
-const GENERAL_H: f32 = 216.0;
+const GENERAL_H: f32 = 162.0;
 const GAP: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ctl {
     Close,
-    IPhoneSwitch,
-    Slider,
     MacSwitch,
     MacButton,
     Features,
     AutostartSwitch,
-    ZoomSwitch,
     Language,
     Update,
 }
@@ -55,11 +49,10 @@ struct Hub {
     light: bool,
     hover: Option<Ctl>,
     pressed: Option<Ctl>,
-    dragging: bool,
     tracking: bool,
     fonts: Fonts,
     /// Son çizimdeki durum metinleri; değişmedikçe zamanlayıcı yeniden çizmez.
-    painted: (String, String, bool, bool),
+    painted: (String, bool),
     painted_update: Option<update::Status>,
 }
 
@@ -192,7 +185,7 @@ pub fn create() -> Option<HWND> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             CLASS,
-            w!("Ayna Merkezi"),
+            w!("Ayna"),
             WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU,
             0,
             0,
@@ -214,7 +207,6 @@ pub fn create() -> Option<HWND> {
             light: util::light_apps(),
             hover: None,
             pressed: None,
-            dragging: false,
             tracking: false,
             fonts: Fonts::new(scale),
             painted: Default::default(),
@@ -254,22 +246,18 @@ pub fn show(hwnd: HWND) {
 }
 
 fn total_height() -> f32 {
-    TITLE_H + IPHONE_H + GAP + MAC_H + GAP + GENERAL_H + PAD
+    TITLE_H + MAC_H + GAP + GENERAL_H + PAD
 }
 
 /// Kartların ve denetimlerin konumları (fiziksel piksel).
 struct Layout {
     close: [f32; 4],
-    iphone: [f32; 4],
-    iphone_switch: [f32; 4],
-    slider: [f32; 4],
     mac: [f32; 4],
     mac_switch: [f32; 4],
     mac_button: [f32; 4],
     features: [f32; 4],
     general: [f32; 4],
     autostart_switch: [f32; 4],
-    zoom_switch: [f32; 4],
     language: [f32; 4],
     update: [f32; 4],
 }
@@ -277,24 +265,19 @@ struct Layout {
 fn layout(s: f32) -> Layout {
     let x0 = PAD * s;
     let x1 = (W - PAD) * s;
-    let iy = TITLE_H * s;
-    let my = iy + (IPHONE_H + GAP) * s;
+    let my = TITLE_H * s;
     let gy = my + (MAC_H + GAP) * s;
     let sw = |y: f32| [x1 - (16.0 + 46.0) * s, y, x1 - 16.0 * s, y + 28.0 * s];
     Layout {
         close: [(W - 44.0) * s, 14.0 * s, (W - 16.0) * s, 42.0 * s],
-        iphone: [x0, iy, x1, iy + IPHONE_H * s],
-        iphone_switch: sw(iy + 18.0 * s),
-        slider: [x0 + 16.0 * s, iy + 106.0 * s, x1 - 16.0 * s, iy + 126.0 * s],
         mac: [x0, my, x1, my + MAC_H * s],
         mac_switch: sw(my + 18.0 * s),
         mac_button: [x0 + 16.0 * s, my + 78.0 * s, x1 - 16.0 * s, my + 112.0 * s],
         features: [x0 + 16.0 * s, my + 146.0 * s, x1 - 16.0 * s, my + 180.0 * s],
         general: [x0, gy, x1, gy + GENERAL_H * s],
         autostart_switch: sw(gy + 13.0 * s),
-        zoom_switch: sw(gy + 67.0 * s),
-        language: [x1 - (16.0 + 110.0) * s, gy + 121.0 * s, x1 - 16.0 * s, gy + 149.0 * s],
-        update: [x1 - (16.0 + 110.0) * s, gy + 175.0 * s, x1 - 16.0 * s, gy + 203.0 * s],
+        language: [x1 - (16.0 + 110.0) * s, gy + 67.0 * s, x1 - 16.0 * s, gy + 95.0 * s],
+        update: [x1 - (16.0 + 110.0) * s, gy + 121.0 * s, x1 - 16.0 * s, gy + 149.0 * s],
     }
 }
 
@@ -310,13 +293,10 @@ pub(crate) fn to_rect(b: &[f32; 4]) -> RECT {
 enum Action {
     None,
     Hide,
-    ToggleIPhone,
-    Size(u32),
     ToggleMac,
     MacButton,
     Features,
     Autostart,
-    Zoom,
     Language,
     Update,
     Paint,
@@ -366,10 +346,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_LBUTTONDOWN => with(|h| h.mouse_down(point(lp))).unwrap_or(Action::None),
         WM_LBUTTONUP => with(|h| h.mouse_up(point(lp))).unwrap_or(Action::None),
         WM_CAPTURECHANGED => {
-            with(|h| {
-                h.dragging = false;
-                h.pressed = None;
-            });
+            with(|h| h.pressed = None);
             Action::Paint
         }
         WM_KEYDOWN if wp.0 == 0x1B => Action::Hide,
@@ -410,14 +387,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         Action::Hide => {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
-        Action::ToggleIPhone => {
-            mirror::set_enabled(!mirror::enabled());
-            invalidate(hwnd);
-        }
-        Action::Size(pct) => {
-            mirror::set_size_percent(pct);
-            invalidate(hwnd);
-        }
         Action::ToggleMac => {
             macview::set_enabled(!macview::enabled());
             invalidate(hwnd);
@@ -435,16 +404,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             util::set_autostart(!util::autostart_enabled());
             invalidate(hwnd);
         }
-        Action::Zoom => {
-            let on = util::read_setting(ZOOM_SETTING) != Some(0);
-            util::write_setting(ZOOM_SETTING, u32::from(!on));
-            invalidate(hwnd);
-        }
-        Action::Language => {
-            crate::i18n::set_english(!crate::i18n::english());
-            taskbar::refresh();
-            invalidate(hwnd);
-        }
+        Action::Language => unsafe {
+            // Her dil kendi adıyla; seçili olan işaretli.
+            let Ok(menu) = CreatePopupMenu() else { return LRESULT(0) };
+            let now = crate::i18n::lang();
+            for (i, l) in crate::i18n::ALL.iter().enumerate() {
+                let flags = if *l == now { MF_STRING | MF_CHECKED } else { MF_STRING };
+                let _ = AppendMenuW(menu, flags, i + 1, PCWSTR(util::wide(l.name()).as_ptr()));
+            }
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None).0;
+            let _ = DestroyMenu(menu);
+            if let Some(l) = (picked as usize).checked_sub(1).and_then(|i| crate::i18n::ALL.get(i)) {
+                crate::i18n::set_lang(*l);
+                taskbar::refresh();
+                invalidate(hwnd);
+            }
+        },
         Action::Update => {
             if matches!(update::status(), update::Status::Ready(_)) {
                 install_update();
@@ -476,22 +453,15 @@ pub fn check_updates() {
 /// Kullanıcı "Yükle" dedi: indirilmiş sürüm hemen kurulur, uygulama yeniden başlar.
 fn install_update() {
     UPDATE_PENDING.with(|p| p.set(false));
-    unsafe {
-        if update::apply() {
-            match FindWindowW(mirror::CLASS, PCWSTR::null()) {
-                Ok(m) => {
-                    let _ = DestroyWindow(m);
-                }
-                Err(_) => PostQuitMessage(0),
-            }
-        } else {
-            // "Yükle" düğmesi takılı kalmasın: yeniden denetlenebilir.
-            update::mark_failed();
-        }
+    if update::apply() {
+        taskbar::quit();
+    } else {
+        // "Yükle" düğmesi takılı kalmasın: yeniden denetlenebilir.
+        update::mark_failed();
     }
 }
 
-/// İndirilmiş güncelleme, hiçbir pencere açık değilken (iPhone, Mac, Ayna Merkezi) uygulanır;
+/// İndirilmiş güncelleme, hiçbir pencere açık değilken (Mac, Ayna) uygulanır;
 /// uygulama yeni sürümle yeniden başlar.
 fn apply_update_when_idle() {
     if !UPDATE_PENDING.with(|p| p.get()) {
@@ -501,11 +471,11 @@ fn apply_update_when_idle() {
         let visible = |class: PCWSTR| {
             FindWindowW(class, PCWSTR::null()).is_ok_and(|h| IsWindowVisible(h).as_bool())
         };
-        if visible(mirror::CLASS) || visible(crate::macview::CLASS) || visible(CLASS) {
+        if visible(crate::macview::CLASS) || visible(CLASS) {
             return;
         }
-        // Pencere gizli olsa da süren iş kesilmez: yansıtma, ses, kayıt, dosya aktarımı.
-        if mirror::streaming() || macview::busy() || crate::transfer::active() {
+        // Pencere gizli olsa da süren iş kesilmez: ses, kayıt, dosya aktarımı.
+        if macview::busy() || crate::transfer::active() {
             return;
         }
         // Başarısız deneme bir dakika sonra yinelenir; üçüncüden sonra yeniden denetlenir.
@@ -527,12 +497,7 @@ fn apply_update_when_idle() {
         }
         if done {
             // Yeni sürüm bu süreç kapanınca açılır.
-            match FindWindowW(mirror::CLASS, PCWSTR::null()) {
-                Ok(m) => {
-                    let _ = DestroyWindow(m);
-                }
-                Err(_) => PostQuitMessage(0),
-            }
+            taskbar::quit();
         }
     }
 }
@@ -560,26 +525,16 @@ impl Hub {
         let l = layout(self.scale);
         [
             (Ctl::Close, l.close),
-            (Ctl::IPhoneSwitch, l.iphone_switch),
-            (Ctl::Slider, [l.slider[0] - 8.0 * self.scale, l.slider[1] - 6.0 * self.scale, l.slider[2] + 8.0 * self.scale, l.slider[3] + 6.0 * self.scale]),
             (Ctl::MacSwitch, l.mac_switch),
             (Ctl::MacButton, l.mac_button),
             (Ctl::Features, l.features),
             (Ctl::AutostartSwitch, l.autostart_switch),
-            (Ctl::ZoomSwitch, l.zoom_switch),
             (Ctl::Language, l.language),
             (Ctl::Update, if update::build() > 0 { l.update } else { [0.0; 4] }),
         ]
         .into_iter()
         .find(|(_, b)| hit(b, x, y))
         .map(|(c, _)| c)
-    }
-
-    fn slider_value(&self, x: i32) -> u32 {
-        let l = layout(self.scale);
-        let t = ((x as f32 - l.slider[0]) / (l.slider[2] - l.slider[0])).clamp(0.0, 1.0);
-        let (lo, hi) = (mirror::SIZE_MIN as f32, mirror::SIZE_MAX as f32);
-        ((lo + t * (hi - lo)) / 5.0).round() as u32 * 5
     }
 
     fn mouse_move(&mut self, (x, y): (i32, i32)) -> Action {
@@ -595,13 +550,6 @@ impl Hub {
                 let _ = TrackMouseEvent(&mut t);
             }
         }
-        if self.dragging {
-            let v = self.slider_value(x);
-            if v != mirror::size_percent() {
-                return Action::Size(v);
-            }
-            return Action::None;
-        }
         let hover = self.control_at(x, y);
         if hover != self.hover {
             self.hover = hover;
@@ -614,33 +562,23 @@ impl Hub {
         let c = self.control_at(x, y);
         self.pressed = c;
         unsafe { SetCapture(self.hwnd) };
-        if c == Some(Ctl::Slider) {
-            self.dragging = true;
-            return Action::Size(self.slider_value(x));
-        }
         Action::Paint
     }
 
     fn mouse_up(&mut self, (x, y): (i32, i32)) -> Action {
         let pressed = self.pressed.take();
-        let was_dragging = std::mem::take(&mut self.dragging);
         unsafe {
             let _ = ReleaseCapture();
-        }
-        if was_dragging {
-            return Action::Paint;
         }
         if pressed.is_none() || pressed != self.control_at(x, y) {
             return Action::Paint;
         }
         match pressed {
             Some(Ctl::Close) => Action::Hide,
-            Some(Ctl::IPhoneSwitch) => Action::ToggleIPhone,
             Some(Ctl::MacSwitch) => Action::ToggleMac,
             Some(Ctl::MacButton) => Action::MacButton,
             Some(Ctl::Features) => Action::Features,
             Some(Ctl::AutostartSwitch) => Action::Autostart,
-            Some(Ctl::ZoomSwitch) => Action::Zoom,
             Some(Ctl::Language) => Action::Language,
             Some(Ctl::Update) => Action::Update,
             _ => Action::Paint,
@@ -648,7 +586,7 @@ impl Hub {
     }
 
     fn refresh_if_changed(&mut self) {
-        let now = (mirror::status(), macview::status(), mirror::enabled(), macview::enabled());
+        let now = (macview::status(), macview::enabled());
         if now != self.painted || Some(update::status()) != self.painted_update {
             invalidate(self.hwnd);
         }
@@ -665,19 +603,17 @@ impl Hub {
             let s = self.scale;
             let p = palette(self.light);
             let l = layout(s);
-            let iphone_status = mirror::status();
             let mac_status = macview::status();
-            let iphone_on = mirror::enabled();
             let mac_on = macview::enabled();
             let mac_connected = macview::connected();
-            self.painted = (iphone_status.clone(), mac_status.clone(), iphone_on, mac_on);
+            self.painted = (mac_status.clone(), mac_on);
             let update_status = update::status();
             self.painted_update = Some(update_status.clone());
 
             // Şekiller: yazılım rasterleyicisi (kenar yumuşatmalı).
             let mut c = Canvas::new(w as usize, h as usize);
             c.fill_background(p.bg, 1.0);
-            for card in [l.iphone, l.mac, l.general] {
+            for card in [l.mac, l.general] {
                 card_bg(&mut c, card, p.card, 14.0 * s);
             }
             if self.hover == Some(Ctl::Close) {
@@ -686,15 +622,6 @@ impl Hub {
                 c.draw_in(b, p.field, 1.0, |x, y| fill(((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - 14.0 * s));
             }
             close_glyph(&mut c, l.close, p.secondary, s);
-
-            // iPhone kartı.
-            let ib = l.iphone;
-            badge(&mut c, ib[0] + 16.0 * s, ib[1] + 16.0 * s, s, p.accent, Device::IPhone);
-            separator(&mut c, ib[0] + 16.0 * s, ib[2], ib[1] + 64.0 * s, p.separator, s);
-            switch(&mut c, l.iphone_switch, iphone_on, p.accent, p.switch_off, s);
-            let pct = mirror::size_percent();
-            let frac = (pct - mirror::SIZE_MIN) as f32 / (mirror::SIZE_MAX - mirror::SIZE_MIN) as f32;
-            slider(&mut c, l.slider, frac, iphone_on, &p, s, self.dragging || self.hover == Some(Ctl::Slider));
 
             // Mac kartı.
             let mb = l.mac;
@@ -711,7 +638,6 @@ impl Hub {
             let gb = l.general;
             separator(&mut c, gb[0] + 16.0 * s, gb[2], gb[1] + 54.0 * s, p.separator, s);
             separator(&mut c, gb[0] + 16.0 * s, gb[2], gb[1] + 108.0 * s, p.separator, s);
-            separator(&mut c, gb[0] + 16.0 * s, gb[2], gb[1] + 162.0 * s, p.separator, s);
             let mut buttons = vec![(Ctl::Language, l.language), (Ctl::Features, l.features)];
             if update::build() > 0 {
                 buttons.push((Ctl::Update, l.update));
@@ -722,25 +648,18 @@ impl Hub {
                 card_bg_alpha(&mut c, b, if ready { p.accent } else { p.field }, 8.0 * s, alpha);
             }
             switch(&mut c, l.autostart_switch, util::autostart_enabled(), p.accent, p.switch_off, s);
-            switch(&mut c, l.zoom_switch, util::read_setting(ZOOM_SETTING) != Some(0), p.accent, p.switch_off, s);
 
             blit(self.hwnd, w, h, &c, |mem| {
                 // Metinler.
                 let f = &self.fonts;
-                text(mem, f.title, p.text, "Ayna Merkezi", [20.0 * s, 16.0 * s, 300.0 * s, 42.0 * s], DT_LEFT);
+                text(mem, f.title, p.text, "Ayna", [20.0 * s, 16.0 * s, 300.0 * s, 42.0 * s], DT_LEFT);
                 let version = match update::build() {
                     0 => t("geliştirme", "development").to_string(),
                     n => format!("{} {n}", t("sürüm", "version")),
                 };
                 text(mem, f.small, p.secondary, &version, [140.0 * s, 16.0 * s, (W - 52.0) * s, 42.0 * s], DT_RIGHT);
 
-                let tx = ib[0] + 62.0 * s;
-                text(mem, f.name, p.text, "iPhone", [tx, ib[1] + 13.0 * s, ib[2] - 80.0 * s, ib[1] + 34.0 * s], DT_LEFT);
-                text(mem, f.small, p.secondary, &iphone_status, [tx, ib[1] + 34.0 * s, ib[2] - 80.0 * s, ib[1] + 54.0 * s], DT_LEFT | DT_END_ELLIPSIS);
-                let size_color = if iphone_on { p.text } else { p.secondary };
-                text(mem, f.body, size_color, t("Ekran boyutu", "Screen size"), [ib[0] + 16.0 * s, ib[1] + 76.0 * s, ib[2] - 16.0 * s, ib[1] + 98.0 * s], DT_LEFT);
-                text(mem, f.body, p.secondary, &crate::i18n::tf("%{}", "{}%", &[&pct]), [ib[0] + 16.0 * s, ib[1] + 76.0 * s, ib[2] - 16.0 * s, ib[1] + 98.0 * s], DT_RIGHT);
-
+                let tx = mb[0] + 62.0 * s;
                 text(mem, f.name, p.text, "Mac", [tx, mb[1] + 13.0 * s, mb[2] - 80.0 * s, mb[1] + 34.0 * s], DT_LEFT);
                 text(mem, f.small, p.secondary, &mac_status, [tx, mb[1] + 34.0 * s, mb[2] - 80.0 * s, mb[1] + 54.0 * s], DT_LEFT | DT_END_ELLIPSIS);
                 text(mem, f.body, [1.0, 1.0, 1.0], label, l.mac_button, DT_CENTER);
@@ -748,15 +667,15 @@ impl Hub {
                     mem,
                     f.small,
                     p.secondary,
-                    t("Kod, Mac'teki Ayna Ajan menüsünde; Mac ekranında yazılır.", "Get the code from the Ayna Ajan menu on the Mac."),
+                    t("Kod, Mac'teki Ayna menüsünde; Mac ekranında yazılır.", "Get the code from the Ayna menu on the Mac."),
                     [mb[0] + 16.0 * s, mb[1] + 118.0 * s, mb[2] - 16.0 * s, mb[1] + 140.0 * s],
                     DT_LEFT,
                 );
 
                 text(mem, f.body, p.text, t("Özellikler: ses, kalite, güç, kısayollar…", "Features: sound, quality, power, shortcuts…"), l.features, DT_CENTER);
                 text(mem, f.body, p.text, t("Windows ile başlat", "Start with Windows"), [gb[0] + 16.0 * s, gb[1] + 14.0 * s, gb[2] - 80.0 * s, gb[1] + 40.0 * s], DT_LEFT);
-                text(mem, f.body, p.text, t("Dil", "Language"), [gb[0] + 16.0 * s, gb[1] + 122.0 * s, gb[2] - 140.0 * s, gb[1] + 148.0 * s], DT_LEFT);
-                text(mem, f.body, p.text, if crate::i18n::english() { "English" } else { "Türkçe" }, l.language, DT_CENTER);
+                text(mem, f.body, p.text, t("Dil", "Language"), [gb[0] + 16.0 * s, gb[1] + 68.0 * s, gb[2] - 140.0 * s, gb[1] + 94.0 * s], DT_LEFT);
+                text(mem, f.body, p.text, crate::i18n::lang().name(), l.language, DT_CENTER);
                 let (update_line, button) = match &update_status {
                     update::Status::Idle if update::build() == 0 => (t("Geliştirme sürümü", "Development build").to_string(), t("Denetle", "Check")),
                     update::Status::Idle => (format!("{} {}", t("Sürüm", "Version"), update::build()), t("Denetle", "Check")),
@@ -765,13 +684,12 @@ impl Hub {
                     update::Status::Ready(v) => (format!("{} {v} {}", t("Sürüm", "Version"), t("hazır", "is ready")), t("Yükle", "Install")),
                     update::Status::Failed => (t("Denetlenemedi", "Check failed").to_string(), t("Yeniden dene", "Retry")),
                 };
-                text(mem, f.body, p.text, t("Güncelleme", "Updates"), [gb[0] + 16.0 * s, gb[1] + 168.0 * s, gb[2] - 140.0 * s, gb[1] + 188.0 * s], DT_LEFT);
-                text(mem, f.small, p.secondary, &update_line, [gb[0] + 16.0 * s, gb[1] + 187.0 * s, gb[2] - 140.0 * s, gb[1] + 207.0 * s], DT_LEFT | DT_END_ELLIPSIS);
+                text(mem, f.body, p.text, t("Güncelleme", "Updates"), [gb[0] + 16.0 * s, gb[1] + 114.0 * s, gb[2] - 140.0 * s, gb[1] + 134.0 * s], DT_LEFT);
+                text(mem, f.small, p.secondary, &update_line, [gb[0] + 16.0 * s, gb[1] + 133.0 * s, gb[2] - 140.0 * s, gb[1] + 153.0 * s], DT_LEFT | DT_END_ELLIPSIS);
                 let ready = matches!(update_status, update::Status::Ready(_));
                 if update::build() > 0 {
                     text(mem, f.body, if ready { [1.0, 1.0, 1.0] } else { p.text }, button, l.update, DT_CENTER);
                 }
-                text(mem, f.body, p.text, t("Bağlanınca Büyütme'yi yenile", "Refresh Zoom on connect"), [gb[0] + 16.0 * s, gb[1] + 68.0 * s, gb[2] - 80.0 * s, gb[1] + 94.0 * s], DT_LEFT);
             });
         }
     }
@@ -844,7 +762,6 @@ pub(crate) fn badge(c: &mut Canvas, x: f32, y: f32, s: f32, rgb: [f32; 3], devic
         fill(round_rect_sdf(px, py, cx, cy, size / 2.0, size / 2.0, 8.0 * s))
     });
     match device {
-        Device::IPhone => draw_phone(c, cx, cy, s * 1.05, [1.0, 1.0, 1.0]),
         Device::Mac => draw_mac(c, cx, cy + 1.0 * s, s * 1.05, [1.0, 1.0, 1.0]),
     }
 }

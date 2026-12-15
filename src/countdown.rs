@@ -90,7 +90,7 @@ fn put(over: HWND, w: f32, h: f32, radius: f32, lines: &[Line], part: Option<f32
         let s = util::scale(over);
         let pixels = render(w, h, s, radius, lines, part);
         let (w, h) = ((w * s) as i32, (h * s) as i32);
-        // Dar pencerede (iPhone) monitörün dışına taşmasın.
+        // Dar pencerede monitörün dışına taşmasın.
         let mut m = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromWindow(over, MONITOR_DEFAULTTONEAREST), &mut m);
         let x = ((r.left + r.right - w) / 2).min(m.rcMonitor.right - w).max(m.rcMonitor.left);

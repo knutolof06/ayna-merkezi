@@ -319,7 +319,7 @@ unsafe fn create() -> Option<HWND> {
     RegisterClassExW(&wc);
     let style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
     let hwnd =
-        CreateWindowExW(style, CLASS, w!("Ayna Merkezi"), WS_POPUP, 0, 0, 100, 100, HWND::default(), HMENU::default(), instance, None).ok()?;
+        CreateWindowExW(style, CLASS, w!("Ayna"), WS_POPUP, 0, 0, 100, 100, HWND::default(), HMENU::default(), instance, None).ok()?;
     let corner = DWMWCP_ROUND;
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
     let scale = util::scale(hwnd);

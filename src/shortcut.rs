@@ -58,7 +58,7 @@ fn save(link: &Path, app: &App, window: bool) -> Result<()> {
         shell.SetPath(&HSTRING::from(util::exe_path().as_os_str()))?;
         let flag = if window { WINDOW_FLAG } else { APP_FLAG };
         shell.SetArguments(&HSTRING::from(format!("{flag} \"{}\"", app.path)))?;
-        shell.SetDescription(&HSTRING::from(t("Mac uygulamasını Ayna Merkezi ile açar", "Opens the Mac app with Ayna Merkezi")))?;
+        shell.SetDescription(&HSTRING::from(t("Mac uygulamasını Ayna ile açar", "Opens the Mac app with Ayna")))?;
         if let Some(icon) = icon_file(app) {
             shell.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
         }

@@ -2,7 +2,7 @@
 name = "iphone-ayna"
 version = "0.1.0"
 edition = "2021"
-description = "iPhone ekranını Windows'a yansıtır, PC'nin Bluetooth'uyla fare/klavye olarak kontrol eder"
+description = "Windows'tan Mac'i (ve yakında Windows bilgisayarları) görüp kontrol eder"
 
 [dependencies]
 windows-core = "0.58"
@@ -15,8 +15,6 @@ windows = { version = "0.58", features = [
   "Win32_UI_Shell_Common",
   "Foundation",
   "Foundation_Collections",
-  "Devices_Bluetooth",
-  "Devices_Bluetooth_GenericAttributeProfile",
   "Storage_Streams",
   "Media_Ocr",
   "Graphics_Imaging",
@@ -35,7 +33,6 @@ windows = { version = "0.58", features = [
   "Win32_System_Com",
   "Win32_System_Threading",
   "Win32_System_SystemInformation",
-  "Win32_System_JobObjects",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
   "Win32_System_Variant",
@@ -43,19 +40,18 @@ windows = { version = "0.58", features = [
   "Win32_Security_Cryptography",
   "Win32_Networking_WinHttp",
   "Win32_Storage_FileSystem",
-  "Win32_Storage_CloudFilters",
   "Win32_System_DataExchange",
   "Win32_System_EventLog",
-  "Win32_System_Console",
-  "Win32_System_Pipes",
-  "Win32_System_IO",
-  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Memory",
   "Win32_Media_Audio",
   "Win32_Media_MediaFoundation",
   "Win32_System_RemoteDesktop",
   "Win32_System_Power",
   "Win32_Graphics_Imaging",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
 ] }
 
 [profile.release]

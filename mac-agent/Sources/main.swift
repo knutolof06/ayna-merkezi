@@ -1,4 +1,4 @@
-// Ayna Ajan: Mac'in menü çubuğunda duran ve Mac'i Windows'taki Ayna Merkezi'ne açan program.
+// Ayna: Mac'in menü çubuğunda duran ve Mac'i Windows'taki Ayna'ya açan program.
 // Başka program gerekmez: ekran yakalama (ScreenCaptureKit), donanım H.264/HEVC kodlama (VideoToolbox),
 // fare/klavye (CGEvent) ve şifreli bağlantı (CryptoKit) burada.
 //
@@ -1379,7 +1379,7 @@ enum Files {
 
     /// Başka bilgisayardan gelen dosya: Gatekeeper açılışta indirilmiş dosya gibi denetler.
     static func quarantine(_ url: URL) {
-        let value = String(format: "0081;%08lx;Ayna Ajan;", Int(Date().timeIntervalSince1970))
+        let value = String(format: "0081;%08lx;Ayna;", Int(Date().timeIntervalSince1970))
         _ = value.withCString { setxattr(url.path, "com.apple.quarantine", $0, strlen($0), 0, 0) }
     }
 
@@ -1793,7 +1793,7 @@ final class PhoneMirror {
 
     func start() {
         guard AXIsProcessTrusted() else {
-            fail(L("Erişilebilirlik izni gerekli (Sistem Ayarları > Gizlilik ve Güvenlik > Erişilebilirlik > Ayna Ajan).", "Accessibility permission is required (System Settings > Privacy & Security > Accessibility > Ayna Ajan)."))
+            fail(L("Erişilebilirlik izni gerekli (Sistem Ayarları > Gizlilik ve Güvenlik > Erişilebilirlik > Ayna).", "Accessibility permission is required (System Settings > Privacy & Security > Accessibility > Ayna)."))
             return
         }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundleID) else {
@@ -1864,7 +1864,7 @@ final class PhoneMirror {
         check()
     }
 
-    /// Ayna Ajan kapanırken (sanal ekran süreçle birlikte gider): önce iPhone Mirroring kapatılır.
+    /// Ayna kapanırken (sanal ekran süreçle birlikte gider): önce iPhone Mirroring kapatılır.
     static func shutdown() {
         guard !parked.isEmpty else { return }
         let deadline = Date().addingTimeInterval(3)
@@ -3610,7 +3610,7 @@ final class Session {
             case 2: setPhoneMode(true)
             default:
                 // Eski Windows sürümü iPhone'u Mac penceresinde bekler; yeni görüntü iletisini tanımaz.
-                sendState(mode: 0, ok: false, L("Windows'taki Ayna Merkezi'ni güncelleyin.", "Update Ayna Merkezi on Windows."))
+                sendState(mode: 0, ok: false, L("Windows'taki Ayna'yı güncelleyin.", "Update Ayna on Windows."))
             }
         case 0x19 where b.count >= 3:
             setPhoneTarget(mouse: b[1] == 1, keyboard: b[2] == 1)
@@ -4310,8 +4310,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateIcon() {
         let symbol = active == nil ? "display" : "display.and.arrow.down"
-        statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Ayna Ajan")
-            ?? NSImage(systemSymbolName: "display", accessibilityDescription: "Ayna Ajan")
+        statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Ayna")
+            ?? NSImage(systemSymbolName: "display", accessibilityDescription: "Ayna")
     }
 
     private func formatted(_ code: String) -> String {

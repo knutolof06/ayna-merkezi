@@ -1,6 +1,6 @@
 //! Kısa süre görünen bildirim balonu ("3 dosya gönderildi" gibi).
 //!
-//! Yansıtma penceresi açıksa onun üst kenarında, kapalıysa görev çubuğu ikonunun üstünde
+//! Sahibi olan pencere açıksa onun üst kenarında, kapalıysa Mac ikonunun üstünde
 //! belirir; odak çalmaz, birkaç saniye sonra kaybolur. Tıklamaları altındaki pencereye geçirir. Oyun
 //! fareyi kilitliyken ileti kuyruğu ham fare iletileriyle dolar, Windows zamanlayıcı ve çizim iletilerini
 //! ancak kuyruk boşalınca üretir; balon o sırada gizlenemeyip ekranda görünmez bir engel olarak
@@ -115,7 +115,7 @@ unsafe fn position(owner: HWND, w: i32, h: i32, scale: f32) -> (i32, i32) {
         let _ = GetWindowRect(owner, &mut r);
         return (r.left + (width(&r) - w) / 2, r.top + gap * 3);
     }
-    if let Some(icon) = taskbar::icon_rect() {
+    if let Some(icon) = taskbar::icon_rect_for(taskbar::Device::Mac) {
         return ((icon.left + icon.right) / 2 - w / 2, icon.top - h - gap);
     }
     let mut work = RECT::default();

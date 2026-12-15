@@ -1,4 +1,4 @@
-// Ayna Ajan — dosya panosu (Ctrl+C / Ctrl+V ile dosya), dosya arama ve bir uygulamanın Windows'ta ayrı penceresi.
+// Ayna — dosya panosu (Ctrl+C / Ctrl+V ile dosya), dosya arama ve bir uygulamanın Windows'ta ayrı penceresi.
 //
 // Windows → Mac: 0x41 OFFER [panoda dosya var], 0x42 PASTE [toplu iş u32], 0x43 PASTE_END [toplu iş u32][tamam],
 // 0x44 LIST_COPIED, 0x45 FIND [sıra u32][metin], 0x46 FOUND_DO [sıra u32][no u16][0 aç | 1 indir | 2 göster],
@@ -247,7 +247,7 @@ final class AppMirror {
 
     func start() {
         guard AXIsProcessTrusted() else {
-            fail(L("Erişilebilirlik izni gerekli (Sistem Ayarları > Gizlilik ve Güvenlik > Erişilebilirlik > Ayna Ajan).", "Accessibility permission is required (System Settings > Privacy & Security > Accessibility > Ayna Ajan)."))
+            fail(L("Erişilebilirlik izni gerekli (Sistem Ayarları > Gizlilik ve Güvenlik > Erişilebilirlik > Ayna).", "Accessibility permission is required (System Settings > Privacy & Security > Accessibility > Ayna)."))
             return
         }
         let config = NSWorkspace.OpenConfiguration()

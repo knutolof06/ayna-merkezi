@@ -1,5 +1,5 @@
-// Ayna Ajan — ek özellikler: Mac sesi, PC mikrofonu, bildirimler, güç komutları, uyanık tutma, durum,
-// uygulama listesi, ekran görüntüsü. Hepsi Windows'taki Ayna Merkezi › Özellikler'den açılıp kapatılır.
+// Ayna — ek özellikler: Mac sesi, PC mikrofonu, bildirimler, güç komutları, uyanık tutma, durum,
+// uygulama listesi, ekran görüntüsü. Hepsi Windows'taki Ayna › Özellikler'den açılıp kapatılır.
 //
 // Windows → Mac: 0x2C POWER [1 uyut | 2 yeniden başlat | 3 kilitle | 4 kapat], 0x2D FEATURES [bitler: 1 ses,
 // 2 Mac hoparlörünü sustur, 4 bildirim, 8 uyanık tut, 16 mikrofon, 32 kullanılıyor], 0x2E MIC [s16le 48 kHz mono],
@@ -74,7 +74,7 @@ final class Extras {
             // Uyku sonrası yarı uyanık ("dark wake") Mac tam uyansın, ekran yakalanabilsin. Yalnız kullanılırken:
             // arka plandaki yeniden bağlanma Mac'i uyandırmaz.
             var id: IOPMAssertionID = 0
-            IOPMAssertionDeclareUserActivity("Ayna Merkezi" as CFString, kIOPMUserActiveRemote, &id)
+            IOPMAssertionDeclareUserActivity("Ayna" as CFString, kIOPMUserActiveRemote, &id)
         }
         bits = value
         if on(1) {
@@ -129,7 +129,7 @@ final class Extras {
             for kind in ["PreventUserIdleSystemSleep", "PreventUserIdleDisplaySleep"] {
                 var id: IOPMAssertionID = 0
                 if IOPMAssertionCreateWithName(kind as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                                               "Ayna Merkezi bağlı" as CFString, &id) == kIOReturnSuccess {
+                                               "Ayna bağlı" as CFString, &id) == kIOReturnSuccess {
                     awake.append(id)
                 }
             }
@@ -438,7 +438,7 @@ private func setDeviceMute(_ id: AudioDeviceID, _ on: Bool) {
     v.isFinite ? Int16(max(-1, min(1, v)) * 32767) : 0
 }
 
-/// Sistem sesini yakalar (Ayna Ajan'ın kendi sesi hariç). Ekran Kaydı izniyle çalışır; görüntü akışından
+/// Sistem sesini yakalar (Ayna'nın kendi sesi hariç). Ekran Kaydı izniyle çalışır; görüntü akışından
 /// ayrı bir akıştır, ekran yakalama yeniden başlasa da ses sürer.
 final class AudioTap: NSObject, SCStreamOutput, SCStreamDelegate {
     private let onPCM: (Data) -> Void

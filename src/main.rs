@@ -4,10 +4,7 @@ mod actions;
 mod appview;
 mod audio;
 mod auto;
-mod ble;
-mod buttons;
 mod clipboard;
-mod corners;
 mod crypto;
 mod control;
 mod countdown;
@@ -20,16 +17,13 @@ mod i18n;
 mod install;
 mod launcher;
 mod gst;
-mod hid;
 mod hub;
 mod mac;
 mod macextra;
 mod macscreens;
 mod macview;
-mod mirror;
 mod ocr;
 mod overlay;
-mod phoneview;
 mod record;
 mod shortcut;
 mod taskbar;
@@ -38,7 +32,6 @@ mod transfer;
 mod tray;
 mod util;
 mod update;
-mod uxplay;
 mod wol;
 
 use windows::core::{w, PCWSTR};
@@ -92,21 +85,19 @@ fn main() {
         // Sürükle-bırak (OLE) için.
         let _ = windows::Win32::System::Ole::OleInitialize(None);
 
-        let ble = ble::Ble::start();
-        let engine = uxplay::Engine::new();
-        let Some(hwnd) = mirror::create(ble, engine) else { return };
+        // Görünmeyen ana pencere ve görev çubuğu ikonları; ana pencere kapanınca uygulama biter.
+        let Some(host) = taskbar::ensure() else { return };
         let Some(hub) = hub::create() else { return };
         macview::create();
         // Çoklu ekran kipi: Mac'e bildirilecek düzen hazırlanır (bağlanınca gider).
         macscreens::apply();
-        taskbar::ensure(hwnd);
         update::start(hub);
         tray::create();
         if update::just_updated() {
-            toast::show(hwnd, &crate::i18n::tf("Ayna Merkezi güncellendi (sürüm {}).", "Ayna Merkezi was updated (version {}).", &[&update::build()]));
+            toast::show(host, &crate::i18n::tf("Ayna güncellendi (sürüm {}).", "Ayna was updated (version {}).", &[&update::build()]));
         }
 
-        // Uygulamayı açmak ana pencereyi açar; iPhone ekranı görev çubuğundaki ikondan.
+        // Uygulamayı açmak ayarlar penceresini açar; Mac ekranı görev çubuğundaki ikondan.
         if let Some((path, window)) = launch {
             auto::launch(&path, window);
         } else if !std::env::args().any(|a| a == BACKGROUND_FLAG) {

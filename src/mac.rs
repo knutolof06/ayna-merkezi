@@ -1,4 +1,4 @@
-//! Mac bağlantısı (AYNA2): aynı ağdaki Mac'i koduyla bulur, Mac'teki Ayna Ajan'la şifreli bir oturum
+//! Mac bağlantısı (AYNA2): aynı ağdaki Mac'i koduyla bulur, Mac'teki Ayna'yla şifreli bir oturum
 //! açar; Mac'in ekran görüntüsünü (H.264) alır, fareyi ve klavyeyi gönderir. Başka program gerekmez.
 //!
 //! 1. Bul (UDP 21130): `AYNA1 FIND <kod> <cihaz> <nonce>` →
@@ -21,6 +21,8 @@
 //!    Mac → Windows: Windows `DRAG_QUERY` sorar (Mac'te dosya sürüklenip pencere dışına çıkıldı),
 //!    Mac `DRAG_LIST` ile sürüklenen dosyaları bildirir, Windows her birini `GET` ile ister, Mac
 //!    `GET_BEGIN` · `GET_DATA` · `GET_END` ile gönderir.
+//! 5. Windows'un eski iPhone kipine ait iletiler (`0x09`, `0x0A`, `0x18`, `0x1C`, `0x1D`) artık
+//!    kullanılmıyor; numaraları ayrılmış kalır (Mac ajanıyla ortak protokol). Gelirse yok sayılır.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
@@ -42,11 +44,11 @@ use crate::macextra::{self, Extra};
 use crate::{features, util};
 
 mod more;
-pub use more::{Found as FoundFile, Purpose, LARGE_COPY, SMALL_COPY, TARGET_APP, TARGET_MAC, TARGET_PHONE};
+pub use more::{Found as FoundFile, Purpose, LARGE_COPY, SMALL_COPY, TARGET_APP, TARGET_MAC};
 
 /// Durum değişti (iş parçacığı → Mac penceresi).
 pub const WM_APP_MAC: u32 = WM_APP + 23;
-/// Ayna Ajan'ın UDP (bulma) ve TCP (oturum) bağlantı noktası.
+/// Ayna'nın UDP (bulma) ve TCP (oturum) bağlantı noktası.
 pub const AGENT_PORT: u16 = 21130;
 const DEVICE_SETTING: PCWSTR = w!("CihazKimligi");
 /// Son bağlanılan Mac'in kodu.
@@ -65,7 +67,8 @@ const MSG_VIDEO: u8 = 0x01;
 const MSG_SCREEN: u8 = 0x02;
 const MSG_PONG: u8 = 0x03;
 const MSG_BYE: u8 = 0x04;
-/// Mac → Windows: kip durumu [kip][başarılı][metin].
+/// Mac → Windows: durum [kip][başarılı][metin]. Eskiden iPhone kipinin yanıtıydı; Mac bunu başka
+/// uyarılar için de (ek ekran açılamadı) kullanır: metin varsa gösterilir, gerisi yok sayılır.
 const MSG_STATE: u8 = 0x05;
 /// Mac → Windows: imleç şekli [sıcak x][sıcak y][gen][yük][BGRA önceden çarpılmış]; gen 0 = ok.
 const MSG_CURSOR: u8 = 0x06;
@@ -79,16 +82,11 @@ const MOVE_INTERVAL: Duration = Duration::from_millis(5);
 const MSG_POINTER_LOCK: u8 = 0x08;
 /// Windows → Mac: göreli fare hareketi [dx i16][dy i16] (fare kilitliyken).
 const MSG_REL_MOVE: u8 = 0x1B;
-/// Mac → Windows: iPhone görüntüsü [bayraklar][Annex-B] (Mac görüntüsüyle aynı anda).
-const MSG_PHONE_VIDEO: u8 = 0x09;
-/// Mac → Windows: iPhone görüntüsünün boyutu [gen][yük].
-const MSG_PHONE_SCREEN: u8 = 0x0A;
-/// Windows → Mac: kullanılan pencere [fare][klavye]; 0 Mac, 1 iPhone, 2 ayrı uygulama penceresi.
+// 0x09, 0x0A (Mac → Windows: iPhone görüntüsü ve boyutu): eski iPhone kipi, ayrılmış.
+/// Windows → Mac: kullanılan pencere [fare][klavye]; 0 Mac, 2 ayrı uygulama penceresi (1 eski iPhone
+/// penceresiydi, ayrılmış).
 const MSG_TARGET: u8 = 0x19;
-/// Windows → Mac: iPhone görüntüsü için anahtar kare.
-const MSG_PHONE_KEYFRAME: u8 = 0x1C;
-/// Windows → Mac: iPhone penceresi gizli, görüntü dursun [açık].
-const MSG_PHONE_PAUSE: u8 = 0x1D;
+// 0x1C, 0x1D (Windows → Mac: iPhone anahtar karesi ve duraklatma): eski iPhone kipi, ayrılmış.
 /// Windows → Mac: ek monitörler [n][birincil gen u16][birincil yük u16]([sıra][gen u16][yük u16][x i16][y i16])×n
 /// (ayrı ekranlar kipi; yer birincil monitörün sol üstüne göre).
 const MSG_LAYOUT: u8 = 0x1E;
@@ -131,10 +129,7 @@ const MSG_KEYFRAME: u8 = 0x14;
 const MSG_PING: u8 = 0x15;
 const MSG_PAUSE: u8 = 0x16;
 const MSG_LEAVE: u8 = 0x17;
-/// Windows → Mac: [0 kapalı | 2 iPhone ayrı pencerede (Mac'teki iPhone Mirroring)]. 1 eski kipti:
-/// görüntü Mac penceresinin yerini alıyordu.
-const MSG_MODE: u8 = 0x18;
-const MODE_PHONE: u8 = 2;
+// 0x18 (Windows → Mac: iPhone kipi): artık gönderilmiyor, ayrılmış.
 const MSG_PUT_BEGIN: u8 = 0x20;
 const MSG_PUT_DATA: u8 = 0x21;
 const MSG_PUT_END: u8 = 0x22;
@@ -166,8 +161,7 @@ pub const WM_APP_FILES: u32 = WM_APP + 28;
 pub const WM_APP_CURSOR: u32 = WM_APP + 29;
 /// Mac'te fare kilidi açıldı/kapandı.
 pub const WM_APP_LOCK: u32 = WM_APP + 30;
-/// iPhone kipinin durumu ya da görüntü boyutu değişti.
-pub const WM_APP_PHONE: u32 = WM_APP + 31;
+// WM_APP + 31: eski iPhone kipi iletisiydi, boş.
 /// Mac'te bir şey kopyalandı (`Mac::take_clipboard`).
 pub const WM_APP_CLIP: u32 = WM_APP + 32;
 /// Bir ek ekranın görüntü boyutu geldi.
@@ -260,8 +254,6 @@ struct Shared {
     pointer_lock: AtomicBool,
     /// Kilit kalkınca Mac imlecinin bulunduğu yer (0..65535).
     lock_exit: Mutex<Option<(u16, u16)>>,
-    /// iPhone kipi istendi (Mac'teki iPhone Mirroring ayrı pencerede); ağ kopup yeniden bağlanınca da sürer.
-    phone: AtomicBool,
     /// Mac'ten gelen, panoya yazılmayı bekleyen içerik [tür][veri].
     clip_in: Mutex<Option<(u8, Vec<u8>)>>,
     /// Aynı anda tek pano gönderilir.
@@ -280,24 +272,13 @@ struct Shared {
     layout: Mutex<Vec<u8>>,
     screen_paused: Mutex<HashMap<u8, bool>>,
     screen_target: AtomicU32,
-    /// Mac'teki Ayna Ajan'ın sürümü (0: bildirmedi, yani eski).
+    /// Mac'teki Ayna'nın sürümü (0: bildirmedi, yani eski).
     agent_build: AtomicU32,
     /// Mac'in açamadığı ek ekranlar → o an Mac'teki etkin ekran sayısı.
     screen_failed: Mutex<HashMap<u8, u8>>,
-    /// iPhone penceresinin oynatıcısı ve görüntü boyutu.
-    phone_player: Mutex<Option<Player>>,
-    phone_screen: Mutex<Option<(u16, u16)>>,
-    /// iPhone penceresi gizli: Mac iPhone görüntüsünü göndermez.
-    phone_paused: AtomicBool,
-    /// Yanıtı henüz gelmemiş "kipi kapat" istekleri: hızlı kapat-aç'ta eski yanıt yeni kipi kapatmasın.
-    phone_offs: AtomicU32,
     /// Farenin ve klavyenin bulunduğu pencere (`TARGET_*`, Mac'e en son bildirilen).
     target_mouse: AtomicU8,
     target_keyboard: AtomicU8,
-    /// Kip istendi, Mac henüz yanıt vermedi (eski Ayna Ajan isteği tanımaz, hiç yanıt gelmez).
-    phone_asked: Mutex<Option<Instant>>,
-    /// Yeniden bağlanınca kendiliğinden yinelenen istek: yalnız hata bildirilir (bildirim yağmuru olmasın).
-    phone_quiet: AtomicBool,
     note: Mutex<Option<String>>,
     /// Ses, kayıt, durum, uygulamalar…
     extra: Arc<Extra>,
@@ -375,12 +356,6 @@ static NEXT_FILE_ID: AtomicU32 = AtomicU32::new(0);
 static NEXT_DRAG_DIR: AtomicU32 = AtomicU32::new(0);
 
 impl Shared {
-    /// iPhone penceresinin görüntü boyutu ve hedefi unutulur (kip kapandı ya da yeniden açılıyor).
-    fn reset_phone_view(&self) {
-        *self.phone_screen.lock().unwrap() = None;
-        self.reset_target(TARGET_PHONE);
-    }
-
     /// Kapanan pencere artık fare ve klavyenin hedefi değil.
     fn reset_target(&self, which: u8) {
         for t in [&self.target_mouse, &self.target_keyboard] {
@@ -443,15 +418,8 @@ impl Mac {
                 screen_target: AtomicU32::new(0),
                 agent_build: AtomicU32::new(0),
                 screen_failed: Mutex::new(HashMap::new()),
-                phone_player: Mutex::new(None),
-                phone_screen: Mutex::new(None),
-                phone_paused: AtomicBool::new(true),
-                phone_offs: AtomicU32::new(0),
                 target_mouse: AtomicU8::new(TARGET_MAC),
                 target_keyboard: AtomicU8::new(TARGET_MAC),
-                phone: AtomicBool::new(false),
-                phone_asked: Mutex::new(None),
-                phone_quiet: AtomicBool::new(false),
                 note: Mutex::new(None),
                 extra: Arc::new(Extra::new()),
                 in_use: AtomicBool::new(false),
@@ -524,15 +492,11 @@ impl Mac {
         let hevc_worked = crate::gst::hevc_available();
         let (want, want_screen) = (self.main_hevc(), self.screen_hevc());
         let main = self.shared.player.lock().unwrap().as_ref().is_some_and(|p| p.failed() || p.is_hevc() != want);
-        let phone = self.shared.phone_player.lock().unwrap().as_ref().is_some_and(|p| p.failed());
         let app = self.shared.more.app_player.lock().unwrap().as_ref().is_some_and(|p| p.failed());
         let screens: Vec<u8> =
             self.shared.screen_players.lock().unwrap().iter().filter(|(_, p)| p.failed() || p.is_hevc() != want_screen).map(|(i, _)| *i).collect();
         if main {
             self.set_player(None);
-        }
-        if phone {
-            self.set_phone_player(None);
         }
         if app {
             self.set_app_player(None);
@@ -540,7 +504,7 @@ impl Mac {
         for &i in &screens {
             self.set_screen_player(i, None);
         }
-        let any = main || phone || app || !screens.is_empty();
+        let any = main || app || !screens.is_empty();
         if any {
             util::log("Görüntü hattı yeniden kuruluyor (hata ya da kodek değişimi).");
         }
@@ -719,44 +683,10 @@ impl Mac {
         top
     }
 
-    /// iPhone kipi: Mac'teki iPhone Mirroring ayrı pencerede görünür, Mac penceresi Mac'i göstermeyi sürdürür.
-    pub fn set_phone(&self, on: bool) {
-        self.shared.phone.store(on, Ordering::SeqCst);
-        self.shared.phone_quiet.store(false, Ordering::SeqCst);
-        *self.shared.phone_asked.lock().unwrap() = on.then(Instant::now);
-        self.shared.reset_phone_view();
-        if !on && self.connected() {
-            self.shared.phone_offs.fetch_add(1, Ordering::SeqCst);
-        }
-        self.send(vec![MSG_MODE, if on { MODE_PHONE } else { 0 }]);
-        if on {
-            self.send(vec![MSG_PHONE_PAUSE, u8::from(self.shared.phone_paused.load(Ordering::SeqCst))]);
-        }
-    }
-
-    pub fn phone_paused(&self) -> bool {
-        self.shared.phone_paused.load(Ordering::SeqCst)
-    }
-
-    /// iPhone penceresi gizlendi ya da açıldı.
-    pub fn set_phone_paused(&self, paused: bool) {
-        self.shared.phone_paused.store(paused, Ordering::SeqCst);
-        if self.phone() {
-            self.send(vec![MSG_PHONE_PAUSE, u8::from(paused)]);
-        }
-    }
-
-    /// Kullanıcı bağlantıyı kesti: bir sonraki bağlanış iPhone kipi olmadan başlar.
-    pub fn clear_phone(&self) {
-        self.shared.phone.store(false, Ordering::SeqCst);
-        *self.shared.phone_asked.lock().unwrap() = None;
-        self.shared.reset_phone_view();
-    }
-
     /// Kullanılan pencereyi Mac'e bildirir (değiştiyse): fare imlecin üstünde olduğu, klavye etkin
     /// olan pencereyi izler (`TARGET_*`).
     pub fn set_target(&self, mouse: Option<u8>, keyboard: Option<u8>) {
-        if !self.phone() && !self.shared.more.app_open() {
+        if !self.shared.more.app_open() {
             return;
         }
         let s = &self.shared;
@@ -831,7 +761,7 @@ impl Mac {
         self.send(m);
     }
 
-    /// Mac'teki Ayna Ajan'ın sürümü (0: bilinmiyor, eski bir sürüm).
+    /// Mac'teki Ayna'nın sürümü (0: bilinmiyor, eski bir sürüm).
     pub fn agent_build(&self) -> u32 {
         self.shared.agent_build.load(Ordering::SeqCst)
     }
@@ -902,48 +832,6 @@ impl Mac {
     /// Mac'te kopyalanan, panoya yazılmayı bekleyen içerik.
     pub fn take_clipboard(&self) -> Option<(u8, Vec<u8>)> {
         self.shared.clip_in.lock().unwrap().take()
-    }
-
-    /// iPhone görüntüsünün boyutu (Mac bildirmediyse yok).
-    pub fn phone_screen(&self) -> Option<(u16, u16)> {
-        *self.shared.phone_screen.lock().unwrap()
-    }
-
-    pub fn has_phone_player(&self) -> bool {
-        self.shared.phone_player.lock().unwrap().is_some()
-    }
-
-    /// iPhone görüntüsünün çizileceği oynatıcı.
-    pub fn set_phone_player(&self, player: Option<Player>) {
-        let fresh = player.is_some();
-        let old = std::mem::replace(&mut *self.shared.phone_player.lock().unwrap(), player);
-        // Eski hat kilit dışında ve ayrı iş parçacığında kapatılır (kapanırken ağ ve arayüz beklemesin).
-        if let Some(old) = old {
-            std::thread::spawn(move || drop(old));
-        }
-        if fresh {
-            self.send(vec![MSG_PHONE_KEYFRAME]);
-        }
-    }
-
-    /// Zamanlayıcıdan: istek birkaç saniyede yanıtlanmadıysa Mac'teki ajan bu kipi bilmiyordur.
-    pub fn check_phone_answer(&self) {
-        let mut asked = self.shared.phone_asked.lock().unwrap();
-        // Uykudan yeni uyanan Mac geç yanıtlayabilir.
-        if asked.is_some_and(|t| t.elapsed() > Duration::from_secs(15)) && self.connected() {
-            *asked = None;
-            self.shared.phone.store(false, Ordering::SeqCst);
-            // Mac kipi sonradan açarsa boşuna göndermesin.
-            self.shared.phone_offs.fetch_add(1, Ordering::SeqCst);
-            self.send(vec![MSG_MODE, 0]);
-            *self.shared.note.lock().unwrap() =
-                Some(i18n::t("Mac'teki Ayna Ajan bu özelliği bilmiyor: Mac'te menüden \"Güncellemeleri denetle\".", "Ayna Ajan on the Mac does not support this yet: choose \"Check for updates\" in its menu.").into());
-            post_files(self.notify.0 as isize, FILES_NOTE);
-        }
-    }
-
-    pub fn phone(&self) -> bool {
-        self.shared.phone.load(Ordering::SeqCst)
     }
 
     pub fn take_note(&self) -> Option<String> {
@@ -1236,12 +1124,12 @@ pub(crate) fn local_ipv4() -> Vec<Ipv4Addr> {
 fn ask_repair(peer: &Peer) -> bool {
     let text = tf(
         "“{}” ({}) yanıt verdi ama bu bilgisayarla yapılmış eşleşmeyi kanıtlayamadı.\n\n\
-         Mac'te bu bilgisayarın güvenini kaldırdıysanız ya da Ayna Ajan'ı yeniden kurduysanız \
+         Mac'te bu bilgisayarın güvenini kaldırdıysanız ya da Ayna'yı yeniden kurduysanız \
          \"Evet\" deyin; Mac'te yeniden onay istenir.\n\n\
          Böyle bir şey yapmadıysanız \"Hayır\" deyin: ağdaki başka bir cihaz kendini bu Mac gibi \
          gösteriyor olabilir.\n\nYeniden eşleşilsin mi?",
         "\"{}\" ({}) replied but could not prove the pairing made with this computer.\n\n\
-         Choose \"Yes\" if you removed this computer's trust on the Mac or reinstalled Ayna Ajan; \
+         Choose \"Yes\" if you removed this computer's trust on the Mac or reinstalled Ayna; \
          the Mac will ask for approval again.\n\n\
          If you did not, choose \"No\": another device on the network may be posing as this Mac.\n\n\
          Pair again?",
@@ -1250,7 +1138,7 @@ fn ask_repair(peer: &Peer) -> bool {
     let text = util::wide(&text);
     // Sahipsiz: soru bu iş parçacığında, pencereler arayüzünkinde (girdi kuyrukları birbirine bağlanmasın).
     let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
-    unsafe { MessageBoxW(HWND::default(), PCWSTR(text.as_ptr()), w!("Ayna Merkezi"), style) == IDYES }
+    unsafe { MessageBoxW(HWND::default(), PCWSTR(text.as_ptr()), w!("Ayna"), style) == IDYES }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1287,7 +1175,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                 util::log(&format!("Bulma yanıtı yok; son bilinen adres deneniyor: {}:{}", peer.ip, peer.port));
                 peer
             }
-            None => return Err(i18n::t("Mac bulunamadı. Mac'te Ayna Ajan açık mı, iki cihaz aynı ağda mı?", "Mac not found. Is Ayna Ajan running on the Mac, and are both devices on the same network?").into()),
+            None => return Err(i18n::t("Mac bulunamadı. Mac'te Ayna açık mı, iki cihaz aynı ağda mı?", "Mac not found. Is Ayna running on the Mac, and are both devices on the same network?").into()),
         },
     };
     if !shared.publish(attempt, |i| i.state = State::Connecting(peer.name.clone())) {
@@ -1299,7 +1187,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     let stream = match open {
         Some(s) => s,
         None => TcpStream::connect_timeout(&addr, Duration::from_secs(4))
-            .map_err(|e| tf("Mac'teki Ayna Ajan'a bağlanılamadı ({}).", "Could not connect to Ayna Ajan on the Mac ({}).", &[&e]))?,
+            .map_err(|e| tf("Mac'teki Ayna'ya bağlanılamadı ({}).", "Could not connect to Ayna on the Mac ({}).", &[&e]))?,
     };
     // Mac donup okumayı bırakırsa yazıcı (ve onu bekleyen dosya/pano gönderimi) sonsuza dek asılmasın.
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
@@ -1388,7 +1276,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                 break;
             }
             ["AYNA2", "DENY"] => return Err(refused(i18n::t("Mac bu bilgisayarın bağlanmasını reddetti.", "The Mac refused this computer's connection."))),
-            ["AYNA2", "OFF"] => return Err(refused(i18n::t("Mac'te Ayna Ajan bağlantılara kapalı.", "Ayna Ajan on the Mac is not accepting connections."))),
+            ["AYNA2", "OFF"] => return Err(refused(i18n::t("Mac'te Ayna bağlantılara kapalı.", "Ayna on the Mac is not accepting connections."))),
             ["AYNA2", "BUSY"] => return Err(i18n::t("Mac'e şu an başka bir bilgisayar bağlı.", "Another computer is connected to the Mac right now.").into()),
             _ => return Err(tf("Mac'ten beklenmeyen yanıt: {}", "Unexpected reply from the Mac: {}", &[&clean_name(&line)]).into()),
         }
@@ -1412,7 +1300,6 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     // Mac her oturuma H.264 ile başlar: önceki oturumdan kalan HEVC hattı beklemeden yenilenir.
     shared.hevc.store(false, Ordering::SeqCst);
     shared.codec_changed.store(true, Ordering::SeqCst);
-    shared.phone_offs.store(0, Ordering::SeqCst);
     post_lock(notify);
     let saved = format!("{}:{} {}", peer.ip, peer.port, peer.name);
     let _ = util::write_text_setting(PCWSTR(util::wide(&address_setting(code)).as_ptr()), &saved);
@@ -1439,12 +1326,6 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     shared.screen_failed.lock().unwrap().clear();
     shared.screen_sizes.lock().unwrap().clear();
     apply_features(shared);
-    if shared.phone.load(Ordering::SeqCst) {
-        shared.phone_quiet.store(true, Ordering::SeqCst);
-        *shared.phone_asked.lock().unwrap() = Some(Instant::now());
-        let _ = tx.send(vec![MSG_MODE, MODE_PHONE]);
-        let _ = tx.send(vec![MSG_PHONE_PAUSE, u8::from(shared.phone_paused.load(Ordering::SeqCst))]);
-    }
     more::session_opened(shared, &tx);
     let (m, k) = (shared.target_mouse.load(Ordering::SeqCst), shared.target_keyboard.load(Ordering::SeqCst));
     if (m, k) != (TARGET_MAC, TARGET_MAC) {
@@ -1524,7 +1405,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
             MSG_AGENT if plain.len() >= 5 => {
                 let build = u32::from_be_bytes([plain[1], plain[2], plain[3], plain[4]]);
                 shared.agent_build.store(build, Ordering::SeqCst);
-                util::log(&format!("Mac'teki Ayna Ajan sürümü: {build}"));
+                util::log(&format!("Mac'teki Ayna sürümü: {build}"));
             }
             MSG_SCREEN_SIZE if plain.len() >= 6 => {
                 if shared.screen_sizes.lock().unwrap().get(&plain[1]).is_none() {
@@ -1542,18 +1423,6 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                 *shared.clip_in.lock().unwrap() = Some((plain[1], plain[2..].to_vec()));
                 unsafe {
                     let _ = PostMessageW(HWND(notify as _), WM_APP_CLIP, WPARAM(0), LPARAM(0));
-                }
-            }
-            MSG_PHONE_VIDEO if plain.len() > 2 => {
-                if let Some(p) = shared.phone_player.lock().unwrap().as_ref() {
-                    p.push(&plain[2..], false);
-                }
-            }
-            MSG_PHONE_SCREEN if plain.len() >= 5 => {
-                let size = (u16::from_be_bytes([plain[1], plain[2]]), u16::from_be_bytes([plain[3], plain[4]]));
-                if size.0 > 0 && size.1 > 0 {
-                    *shared.phone_screen.lock().unwrap() = Some(size);
-                    post_phone(notify);
                 }
             }
             MSG_SCREEN if plain.len() >= 5 => {
@@ -1607,28 +1476,11 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                     let _ = PostMessageW(HWND(notify as _), WM_APP_CURSOR, WPARAM(0), LPARAM(0));
                 }
             }
+            // Kip alanları artık anlamsız (iPhone kipi yok); metin varsa kullanıcıya gösterilir.
             MSG_STATE if plain.len() >= 3 => {
-                let (mode, ok) = (plain[1], plain[2] == 1);
-                // Kapatma isteğinin yanıtı: kip o sırada yeniden açılmış olabilir, hiçbir şey değişmez.
-                if ok && mode == 0 && shared.phone_offs.load(Ordering::SeqCst) > 0 {
-                    shared.phone_offs.fetch_sub(1, Ordering::SeqCst);
-                    continue;
-                }
-                let asked = shared.phone_asked.lock().unwrap().take().is_some();
-                // Mac iPhone kipini açamadıysa ya da kipten çıktıysa istek düşer.
-                if !ok || mode == 0 {
-                    shared.phone.store(false, Ordering::SeqCst);
-                    shared.reset_phone_view();
-                }
-                post_phone(notify);
-                let mut text: String = String::from_utf8_lossy(&plain[3..]).chars().take(200).collect();
-                // Eski Ayna Ajan ayrı pencere isteğini "kapat" sayar; kipi açmadan yanıtlar.
-                if asked && ok && mode == 0 {
-                    text = i18n::t("Mac'teki Ayna Ajan bu özelliği bilmiyor: Mac'te menüden \"Güncellemeleri denetle\".", "Ayna Ajan on the Mac does not support this yet: choose \"Check for updates\" in its menu.").into();
-                }
-                let quiet = ok && mode != 0 && shared.phone_quiet.load(Ordering::SeqCst);
-                if !text.is_empty() && !quiet {
-                    util::log(&format!("Mac iPhone kipi: {text}"));
+                let text: String = String::from_utf8_lossy(&plain[3..]).chars().take(200).collect();
+                if !text.is_empty() {
+                    util::log(&format!("Mac durumu: {text}"));
                     *shared.note.lock().unwrap() = Some(text);
                     post_files(notify, FILES_NOTE);
                 }
@@ -1912,12 +1764,6 @@ fn be32(b: &[u8], at: usize) -> Option<u32> {
 
 fn be64(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
-}
-
-fn post_phone(notify: isize) {
-    unsafe {
-        let _ = PostMessageW(HWND(notify as _), WM_APP_PHONE, WPARAM(0), LPARAM(0));
-    }
 }
 
 fn post_lock(notify: isize) {

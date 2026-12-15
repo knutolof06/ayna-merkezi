@@ -56,7 +56,7 @@ pub fn available() -> bool {
 }
 
 unsafe fn load() -> Option<Api> {
-    let dir = crate::uxplay::short_path(&util::find_uxplay_dir()?);
+    let dir = util::short_path(&util::find_uxplay_dir()?);
     let dir_s = dir.to_string_lossy().to_string();
     // Eklentiler bağımlı DLL'leri PATH'te arar; UxPlay'in kendi kaydı bozulmasın diye ayrı kayıt.
     let path = std::env::var("PATH").unwrap_or_default();
@@ -263,7 +263,7 @@ mod tests {
         }
         let name = |s: &str| CString::new(s).unwrap();
         unsafe {
-            let dir = crate::uxplay::short_path(&util::find_uxplay_dir().unwrap());
+            let dir = util::short_path(&util::find_uxplay_dir().unwrap());
             let p = util::wide(&dir.join("libgstapp-1.0-0.dll").to_string_lossy());
             let app = LoadLibraryExW(PCWSTR(p.as_ptr()), None, LOAD_WITH_ALTERED_SEARCH_PATH).unwrap();
             let pull: unsafe extern "C" fn(Ptr, u64) -> Ptr =

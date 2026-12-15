@@ -408,16 +408,16 @@ fn post(notify: isize, what: usize) {
 pub fn saved_text(ok: bool, path: &std::path::Path, video: bool) -> String {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     match (ok, video) {
-        (true, true) => tf("Kayıt Videolar › Ayna Merkezi'nde: {}", "Recording saved to Videos › Ayna Merkezi: {}", &[&name]),
-        (true, false) => tf("Ekran görüntüsü panoda ve Resimler › Ayna Merkezi'nde: {}", "Screenshot copied and saved to Pictures › Ayna Merkezi: {}", &[&name]),
+        (true, true) => tf("Kayıt Videolar › Ayna klasöründe: {}", "Recording saved to Videos › Ayna: {}", &[&name]),
+        (true, false) => tf("Ekran görüntüsü panoda ve Resimler › Ayna klasöründe: {}", "Screenshot copied and saved to Pictures › Ayna: {}", &[&name]),
         (false, true) => t("Kayıt oluşturulamadı.", "The recording could not be saved.").into(),
         (false, false) => t("Ekran görüntüsü alınamadı.", "Could not take the screenshot.").into(),
     }
 }
 
-/// `Videolar\Ayna Merkezi\Mac 2026-12-06 14.03.22.mp4` (ya da Resimler, .png).
+/// `Videolar\Ayna\Mac 2026-12-06 14.03.22.mp4` (ya da Resimler, .png).
 fn capture_path(video: bool) -> PathBuf {
-    let dir = util::media_dir(video).join("Ayna Merkezi");
+    let dir = util::media_dir(video).join("Ayna");
     let _ = std::fs::create_dir_all(&dir);
     let n = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let name = format!(

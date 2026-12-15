@@ -1,5 +1,5 @@
 //! Ekrandan yazı kopyala (Ctrl+Alt+C): ekran donar, fareyle alan seçilir, içindeki yazı panoya girer.
-//! Mac, iPhone ve Windows görüntüsünde çalışır. Windows'un kendi yazı tanıması kullanılır: görüntü
+//! Mac ve Windows görüntüsünde çalışır. Windows'un kendi yazı tanıması kullanılır: görüntü
 //! bilgisayardan çıkmaz, kaydedilmez.
 
 use std::cell::RefCell;
@@ -110,7 +110,7 @@ pub fn pick() {
         };
         RegisterClassExW(&wc);
         let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-        let Ok(hwnd) = CreateWindowExW(style, CLASS, w!("Ayna Merkezi"), WS_POPUP, x, y, w, h, HWND::default(), HMENU::default(), instance, None) else {
+        let Ok(hwnd) = CreateWindowExW(style, CLASS, w!("Ayna"), WS_POPUP, x, y, w, h, HWND::default(), HMENU::default(), instance, None) else {
             return;
         };
         let dim = shot.px.iter().map(|p| (p >> 1) & 0x007F_7F7F).collect();

@@ -1,11 +1,16 @@
-//! Görev çubuklarında Başlat düğmesinin soluna yerleşen cihaz ikonları: iPhone ve (bağlıyken) Mac.
+//! Görev çubuklarında Başlat düğmesinin soluna yerleşen cihaz ikonları: her cihazın (şimdilik
+//! yalnız Mac) kendi ikonu.
 //!
 //! Windows 11 uygulamaların Başlat'ın soluna sabitlenmesine izin vermez. Her ikon, sahibi bir
 //! görev çubuğu (`Shell_TrayWnd` ya da ikinci monitörlerdeki `Shell_SecondaryTrayWnd`) olan
 //! katmanlı (layered) bir açılır pencere: sahiplik onu görev çubuğunun hep üstünde tutar, konumu
 //! UI Automation ile okunan o görev çubuğundaki `StartButton` sınırlarından hesaplanır. Sıra
-//! soldan sağa [Mac] [iPhone] [Başlat]. UI Automation, Explorer'a eşzamanlı COM çağrısı yaptığı
-//! için ayrı bir iş parçacığında çalışır: Explorer yavaşlarsa yansıtma ve girdi iletimi donmaz.
+//! soldan sağa `DEVICES` dizisindeki gibi; sonuncusu Başlat'a bitişik. UI Automation, Explorer'a
+//! eşzamanlı COM çağrısı yaptığı için ayrı bir iş parçacığında çalışır: Explorer yavaşlarsa
+//! görüntü ve girdi iletimi donmaz.
+//!
+//! Uygulamanın görünmeyen ana penceresi de burada (`ensure`): ikonları kurar, Explorer yeniden
+//! başlayınca yeniler; kapanınca ileti döngüsü biter (`quit`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -19,18 +24,18 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPRO
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
-use windows::Win32::UI::Shell::{DragAcceptFiles, HDROP};
 
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::mirror::{self, WM_APP_PLACE, WM_APP_SHOW, WM_APP_TOGGLE};
-use crate::transfer;
 use crate::i18n::t;
 use crate::util;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const CLASS: PCWSTR = w!("iPhoneAyna.Ikon");
+/// Görünmeyen ana pencere (sınıf adı eski iPhone penceresinden kalma).
+const HOST_CLASS: PCWSTR = w!("iPhoneAyna.Ayna");
 const TIMER_POSITION: usize = 1;
+const TIMER_SYNC: usize = 2;
 const MENU_TOGGLE: usize = 1;
 const MENU_AUTOSTART: usize = 2;
 const MENU_EXIT: usize = 3;
@@ -38,18 +43,25 @@ const MENU_HUB: usize = 4;
 const MENU_DISCONNECT: usize = 5;
 const MENU_UPDATE: usize = 6;
 
-/// Cihazın hedef penceresine "bağlantıyı kes" isteği (Mac ikonunun menüsünden).
+/// Cihaz ikonuna tıklandı: cihaz penceresi açılır ya da gizlenir.
+pub const WM_APP_TOGGLE: u32 = WM_APP + 1;
+/// Cihaz penceresi yeniden yerleşsin (boyut değişti).
+pub const WM_APP_PLACE: u32 = WM_APP + 3;
+/// Cihaz penceresi açılsın (başka monitördeki ikona tıklandı: gizlenmez, oraya taşınır).
+pub const WM_APP_SHOW: u32 = WM_APP + 6;
+/// Cihazın hedef penceresine "bağlantıyı kes" isteği (ikonun menüsünden).
 pub const WM_APP_DISCONNECT: u32 = WM_APP + 21;
 /// Ana uygulama penceresini aç.
 pub const WM_APP_HUB: u32 = WM_APP + 22;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Device {
-    IPhone = 0,
-    Mac = 1,
+    Mac = 0,
 }
 
-const DEVICES: [Device; 2] = [Device::IPhone, Device::Mac];
+/// Görev çubuğundaki sıra, soldan sağa (sonuncusu Başlat'a bitişik).
+const DEVICES: [Device; 1] = [Device::Mac];
+const N: usize = DEVICES.len();
 
 struct Icon {
     hwnd: HWND,
@@ -66,14 +78,17 @@ struct Icon {
 thread_local! {
     static ICONS: RefCell<Vec<Icon>> = const { RefCell::new(Vec::new()) };
     static LAST_SYNC: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// Cihaz başına: tıklamaların gönderildiği pencere (iPhone: yansıtma, Mac: ana uygulama).
-    static TARGETS: Cell<[isize; 2]> = const { Cell::new([0; 2]) };
+    /// Cihaz başına: tıklamaların gönderildiği pencere (Mac: Mac penceresi).
+    static TARGETS: Cell<[isize; N]> = const { Cell::new([0; N]) };
     /// Cihaz başına: alt göstergenin izlediği pencere (açık mı, önde mi).
-    static VIEWS: Cell<[isize; 2]> = const { Cell::new([0; 2]) };
-    static ENABLED: Cell<[bool; 2]> = const { Cell::new([true, false]) };
+    static VIEWS: Cell<[isize; N]> = const { Cell::new([0; N]) };
+    static ENABLED: Cell<[bool; N]> = const { Cell::new([false; N]) };
     /// Cihaz başına: en son tıklanan ikonun görev çubuğu; pencere o monitörde açılır.
-    static ANCHORS: Cell<[isize; 2]> = const { Cell::new([0; 2]) };
+    static ANCHORS: Cell<[isize; N]> = const { Cell::new([0; N]) };
     static HUB: Cell<isize> = const { Cell::new(0) };
+    /// Görünmeyen ana pencere ve Explorer'ın "TaskbarCreated" iletisi.
+    static HOST: Cell<isize> = const { Cell::new(0) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     /// İlk kurulum zamanı: Başlat düğmesi okunamazsa bu kadar sonra yedek konuma geçilir.
     static FIRST_SYNC: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -83,10 +98,64 @@ thread_local! {
 static START_RECTS: Mutex<Vec<(isize, RECT)>> = Mutex::new(Vec::new());
 static WATCHER: std::sync::Once = std::sync::Once::new();
 
-/// iPhone ikonunun yansıtma penceresini kaydeder ve ikonları kurar.
-pub fn ensure(mirror: HWND) {
-    set_target(Device::IPhone, mirror);
-    sync(false);
+/// Görünmeyen ana pencereyi açar ve ikonları kurar. Ana pencere kapanınca uygulama biter.
+pub fn ensure() -> Option<HWND> {
+    unsafe {
+        let instance: HINSTANCE = GetModuleHandleW(None).ok()?.into();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(host_proc),
+            hInstance: instance,
+            hIcon: app_icon(32),
+            hIconSm: app_icon(16),
+            lpszClassName: HOST_CLASS,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        // Üst düzey (yalnız-ileti değil): "TaskbarCreated" yalnız üst düzey pencerelere yayınlanır.
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            HOST_CLASS,
+            w!("Ayna"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            HWND::default(),
+            HMENU::default(),
+            instance,
+            None,
+        )
+        .ok()?;
+        HOST.with(|h| h.set(hwnd.0 as isize));
+        TASKBAR_CREATED.with(|c| c.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
+        // Yeni monitörün görev çubuğu da ikonunu alsın.
+        SetTimer(hwnd, TIMER_SYNC, 500, None);
+        sync(false);
+        Some(hwnd)
+    }
+}
+
+unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == TASKBAR_CREATED.with(|c| c.get()) && msg != 0 {
+        recreate();
+        return LRESULT(0);
+    }
+    match msg {
+        WM_TIMER if wp.0 == TIMER_SYNC => {
+            sync(false);
+            LRESULT(0)
+        }
+        // Eski ana pencere gibi: WM_CLOSE uygulamayı kapatmaz (çıkış menüden).
+        WM_CLOSE => LRESULT(0),
+        WM_DESTROY => {
+            let _ = KillTimer(hwnd, TIMER_SYNC);
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
 }
 
 /// Cihaz ikonuna tıklanınca `WM_APP_TOGGLE`/`WM_APP_SHOW` alacak pencere.
@@ -112,7 +181,7 @@ pub fn set_hub(hwnd: HWND) {
     HUB.with(|h| h.set(hwnd.0 as isize));
 }
 
-/// İkonu gösterir/gizler (iPhone ana uygulamada kapatıldı, Mac bağlandı ya da koptu).
+/// İkonu gösterir/gizler (cihaz ana uygulamada kapatıldı ya da açıldı).
 pub fn set_enabled(device: Device, on: bool) {
     let changed = ENABLED.with(|e| {
         let mut a = e.get();
@@ -144,7 +213,7 @@ fn view(device: Device) -> HWND {
 }
 
 /// Explorer yeniden başladığında ("TaskbarCreated") eski ikonlar artık sahipsizdir.
-pub fn recreate(_mirror: HWND) {
+fn recreate() {
     let old: Vec<HWND> = ICONS.with(|c| c.borrow_mut().drain(..).map(|i| i.hwnd).collect());
     for h in old {
         unsafe {
@@ -179,25 +248,6 @@ pub fn icon_rect_for(device: Device) -> Option<RECT> {
             .or_else(|| v.iter().find(shown))
             .map(|i| i.bounds)
     })
-}
-
-/// Cihazın verilen monitördeki (görünür) ikonunun yeri.
-pub fn icon_rect_on(device: Device, monitor: &RECT) -> Option<RECT> {
-    ICONS.with(|c| {
-        let v = c.try_borrow().ok()?;
-        v.iter()
-            .filter(|i| i.device == device && i.shown)
-            .find(|i| {
-                let (x, y) = ((i.bounds.left + i.bounds.right) / 2, (i.bounds.top + i.bounds.bottom) / 2);
-                x >= monitor.left && x < monitor.right && y >= monitor.top && y < monitor.bottom
-            })
-            .map(|i| i.bounds)
-    })
-}
-
-/// iPhone ikonunun yeri (yansıtma penceresi ve bildirimler bunu kullanır).
-pub fn icon_rect() -> Option<RECT> {
-    icon_rect_for(Device::IPhone)
 }
 
 /// Açık görev çubuklarını bulur; eksik ikonları kurar, görev çubuğu kapanmış (monitör çıkarıldı)
@@ -276,7 +326,6 @@ unsafe fn create(tray: HWND, device: Device) {
     RegisterClassExW(&wc);
 
     let title = match device {
-        Device::IPhone => w!("iPhone"),
         Device::Mac => w!("Mac"),
     };
     let Ok(hwnd) = CreateWindowExW(
@@ -309,10 +358,6 @@ unsafe fn create(tray: HWND, device: Device) {
             drawn_key: None,
         })
     });
-    // iPhone ikonunun üzerine bırakılan dosyalar da iPhone'a gönderilir.
-    if device == Device::IPhone {
-        DragAcceptFiles(hwnd, true);
-    }
     SetTimer(hwnd, TIMER_POSITION, 500, None);
     update(hwnd);
 }
@@ -374,7 +419,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            // Mac ikonunda sağ tık boyut penceresini açar (menü onun "Ayna Merkezi" bağlantısında).
+            // Mac ikonunda sağ tık boyut penceresini açar (menü onun "Ayna" bağlantısında).
             match with(hwnd, |i| (i.device, i.tray)) {
                 Some((Device::Mac, tray)) => {
                     set_anchor(Device::Mac, tray);
@@ -382,11 +427,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 _ => show_menu(hwnd),
             }
-            LRESULT(0)
-        }
-        WM_DROPFILES => {
-            let paths = transfer::dropped_paths(HDROP(wp.0 as _));
-            mirror::send_dropped(target(Device::IPhone), paths);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -414,7 +454,7 @@ fn with<R>(hwnd: HWND, f: impl FnOnce(&mut Icon) -> R) -> Option<R> {
     ICONS.with(|c| c.try_borrow_mut().ok().and_then(|mut v| v.iter_mut().find(|i| i.hwnd == hwnd).map(f)))
 }
 
-/// Ayarlar (Ayna Merkezi) penceresini açar.
+/// Ayarlar (Ayna) penceresini açar.
 pub fn open_hub() {
     let hub = HWND(HUB.with(|h| h.get()) as _);
     unsafe {
@@ -422,10 +462,13 @@ pub fn open_hub() {
     }
 }
 
-/// Uygulamadan çıkar (iPhone penceresi kapanınca ileti döngüsü biter).
+/// Uygulamadan çıkar (ana pencere kapanınca ileti döngüsü biter).
 pub fn quit() {
+    let host = HWND(HOST.with(|h| h.get()) as _);
     unsafe {
-        let _ = DestroyWindow(target(Device::IPhone));
+        if host.is_invalid() || DestroyWindow(host).is_err() {
+            PostQuitMessage(0);
+        }
     }
 }
 
@@ -435,8 +478,6 @@ unsafe fn show_menu(hwnd: HWND) {
     let v = view(device);
     let open = IsWindowVisible(v).as_bool() && !IsIconic(v).as_bool();
     let label = match (device, open) {
-        (Device::IPhone, true) => t("iPhone ekranını gizle", "Hide iPhone screen"),
-        (Device::IPhone, false) => t("iPhone ekranını aç", "Show iPhone screen"),
         (Device::Mac, true) => t("Mac ekranını gizle", "Hide Mac screen"),
         (Device::Mac, false) => t("Mac ekranını göster", "Show Mac screen"),
     };
@@ -480,13 +521,9 @@ unsafe fn show_menu(hwnd: HWND) {
             set_anchor(device, tray);
             let _ = PostMessageW(target(device), WM_APP_TOGGLE, WPARAM(0), LPARAM(0));
         }
-        MENU_DISCONNECT => match device {
-            Device::Mac => {
-                let _ = PostMessageW(target(device), WM_APP_DISCONNECT, WPARAM(0), LPARAM(0));
-            }
-            Device::IPhone if crate::macview::phone_on() => crate::macview::stop_phone(),
-            Device::IPhone => mirror::disconnect(),
-        },
+        MENU_DISCONNECT => {
+            let _ = PostMessageW(target(device), WM_APP_DISCONNECT, WPARAM(0), LPARAM(0));
+        }
         MENU_HUB => open_hub(),
         MENU_UPDATE => {
             open_hub();
@@ -516,11 +553,8 @@ unsafe fn update(hwnd: HWND) {
     let scale = util::scale(tray);
     let w = (44.0 * scale).round() as i32;
     let h = util::height(&bar);
-    // Mac, iPhone ikonunun solunda; iPhone kapalıysa onun yerinde.
-    let slot = match device {
-        Device::IPhone => 0,
-        Device::Mac => i32::from(enabled(Device::IPhone)),
-    };
+    // Başlat'tan sola doğru sıra: sağındaki açık ikonlar kadar kayar (kapalı cihaz yer tutmaz).
+    let slot = DEVICES.iter().skip_while(|&&d| d != device).skip(1).filter(|&&d| enabled(d)).count() as i32;
     let count = DEVICES.iter().filter(|&&d| enabled(d)).count() as i32;
     let x = match start {
         // Görev çubuğu sola hizalı (Başlat'ın solunda bütün grup için yer yok): grup Başlat'ın
@@ -549,24 +583,17 @@ unsafe fn update(hwnd: HWND) {
         1
     };
 
-    let Some((hover, pressed, changed, moved)) = with(hwnd, |i| {
+    let Some((hover, pressed, changed)) = with(hwnd, |i| {
         let key = (x, y, i.hover, i.pressed, util::light_taskbar(), indicator);
         let moved = i.bounds != RECT { left: x, top: y, right: x + w, bottom: y + h };
         let changed = moved || i.drawn_key != Some(key) || i.shown != visible;
         i.drawn_key = Some(key);
         i.bounds = RECT { left: x, top: y, right: x + w, bottom: y + h };
         i.shown = visible;
-        (i.hover, i.pressed, changed, moved)
+        (i.hover, i.pressed, changed)
     }) else {
         return;
     };
-    // Orta hizalı görev çubuğu kaydıkça (uygulama açılıp kapandıkça) açık iPhone penceresi
-    // ikonun üstünde kalsın.
-    let anchored = ANCHORS.with(|a| a.get()[device as usize]) == tray.0 as isize
-        || FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default() == tray;
-    if device == Device::IPhone && moved && visible && anchored && IsWindowVisible(target(device)).as_bool() {
-        let _ = PostMessageW(target(device), WM_APP_PLACE, WPARAM(0), LPARAM(0));
-    }
 
     if !visible {
         let _ = ShowWindow(hwnd, SW_HIDE);
@@ -827,14 +854,6 @@ pub(crate) fn hex(v: u32) -> [f32; 3] {
     [((v >> 16) & 0xFF) as f32 / 255.0, ((v >> 8) & 0xFF) as f32 / 255.0, (v & 0xFF) as f32 / 255.0]
 }
 
-/// Telefon gövdesi (çerçeve + dinamik ada), (cx, cy) merkezli, `s` ölçekli.
-pub(crate) fn draw_phone(c: &mut Canvas, cx: f32, cy: f32, s: f32, rgb: [f32; 3]) {
-    let (hw, hh, r, sw) = (6.0 * s, 10.0 * s, 2.6 * s, 1.4 * s);
-    c.draw(rgb, 1.0, |x, y| stroke(round_rect_sdf(x, y, cx, cy, hw - sw / 2.0, hh - sw / 2.0, r), sw));
-    let iy = cy - hh + 3.0 * s;
-    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, iy, 1.9 * s, 0.65 * s, 0.65 * s)));
-}
-
 /// Mac ekranı: monitör çerçevesi ve ayak, (cx, cy) merkezli, `s` ölçekli.
 pub(crate) fn draw_mac(c: &mut Canvas, cx: f32, cy: f32, s: f32, rgb: [f32; 3]) {
     let (hw, hh, r, sw) = (9.0 * s, 6.2 * s, 1.6 * s, 1.4 * s);
@@ -875,7 +894,6 @@ fn render_taskbar_icon(
     let fg = if light { hex(0x1A1A1A) } else { hex(0xFFFFFF) };
     let glyph_s = if pressed { s * 0.92 } else { s };
     match device {
-        Device::IPhone => draw_phone(&mut c, cx, cy - 1.0 * s, glyph_s, fg),
         Device::Mac => draw_mac(&mut c, cx, cy - 1.0 * s, glyph_s, fg),
     }
 

@@ -24,7 +24,7 @@ env:
 
 jobs:
   windows:
-    name: Windows (Ayna Merkezi)
+    name: Windows (Ayna)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -79,7 +79,7 @@ jobs:
           $u = Get-ItemProperty $key
           "$($u.DisplayName) $($u.DisplayVersion) -> $($u.InstallLocation)"
           if ($u.DisplayVersion -ne $env:AYNA_BUILD) { throw 'wrong DisplayVersion' }
-          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Ayna Merkezi.lnk'))) { throw 'no Start menu shortcut' }
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Ayna.lnk'))) { throw 'no Start menu shortcut' }
           $p = Start-Process (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "uninstall exit code $($p.ExitCode)" }
           for ($i = 0; $i -lt 60 -and ((Test-Path $dir) -or (Test-Path $key)); $i++) { Start-Sleep 1 }
@@ -95,7 +95,7 @@ jobs:
             AynaMerkezi-Setup.exe
 
   mac:
-    name: macOS (Ayna Ajan)
+    name: macOS (Ayna for Mac)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -149,7 +149,7 @@ jobs:
         run: |
           cd dist
           {
-            echo "Ayna Merkezi (Windows) and Ayna Ajan (Mac), version ${AYNA_BUILD}."
+            echo "Ayna for Windows and Ayna for Mac, version ${AYNA_BUILD}."
             echo
             echo "- Windows: download and run **AynaMerkezi-Setup.exe** (no admin rights needed; uninstall from Control Panel > Programs and Features). Portable alternative: extract AynaMerkezi-Windows.zip and run iPhoneAyna.exe from it. iPhoneAyna.exe alone is the update file."
             echo "- Mac: AynaAjan.dmg"

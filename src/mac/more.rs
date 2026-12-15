@@ -43,9 +43,9 @@ pub const LARGE_COPY: u64 = 2 << 30;
 /// Arama sonucu en çok.
 const MAX_FOUND: usize = 30;
 
-/// Fare ve klavyenin bulunduğu pencere (0x19 TARGET).
+/// Fare ve klavyenin bulunduğu pencere (0x19 TARGET). 1 eski iPhone penceresiydi: ayrılmış, numaralar
+/// Mac ajanıyla ortak olduğu için değişmez.
 pub const TARGET_MAC: u8 = 0;
-pub const TARGET_PHONE: u8 = 1;
 pub const TARGET_APP: u8 = 2;
 
 /// Mac'ten alınan dosyalar ne için.

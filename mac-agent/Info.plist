@@ -14,9 +14,9 @@
     <key>CFBundleIdentifier</key>
     <string>tr.ayna.ajan</string>
     <key>CFBundleName</key>
-    <string>Ayna Ajan</string>
+    <string>Ayna</string>
     <key>CFBundleDisplayName</key>
-    <string>Ayna Ajan</string>
+    <string>Ayna</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -30,6 +30,6 @@
     <key>NSAppleEventsUsageDescription</key>
     <string>To save files dragged from Windows into the folder of the Finder window they are dropped on.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>So that Ayna Merkezi on Windows can find this Mac on the local network.</string>
+    <string>So that Ayna on Windows can find this Mac on the local network.</string>
 </dict>
 </plist>

@@ -31,7 +31,6 @@ const MODE_SETTING: PCWSTR = w!("MacEkranlar");
 /// Mac'ten kaldırılan monitörler (aygıt adları, virgülle).
 const OFF_SETTING: PCWSTR = w!("MacEkranKapali");
 const DEFAULT_ASPECT: f32 = 16.0 / 10.0;
-const MARGIN: f32 = 10.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -374,28 +373,17 @@ fn screen_size(index: u8) -> Option<(u16, u16)> {
     macview::with_mac(|m| if mode() == Mode::Mirror { m.screen() } else { m.screen_size(index) }).flatten()
 }
 
-/// Mac penceresi gibi: o monitördeki Mac ikonunun üstünde, ayarlı boyda, görüntünün oranında.
+/// Mac penceresi gibi: o monitörün ortasında, ayarlı boyda, görüntünün oranında (%100'de monitörü kaplar).
 unsafe fn place(hwnd: HWND, index: u8) {
     let Some(monitor) = with(index, |s| s.monitor.clone()) else { return };
     let Some(m) = monitors().into_iter().find(|x| x.name == monitor) else { return };
     let aspect = screen_size(index).map_or(DEFAULT_ASPECT, |(w, h)| w as f32 / h.max(1) as f32);
     let work = m.work;
-    let scale = util::scale(hwnd);
-    let margin = (MARGIN * scale) as i32;
-    let pct = macview::size_percent() as i32;
-    let max_w = (util::width(&work) - 2 * margin).max(200);
-    let mut h = ((util::height(&work) - 2 * margin) * pct / 100).max(150);
-    let mut w = (h as f32 * aspect) as i32;
-    if w > max_w {
-        w = max_w;
-        h = (w as f32 / aspect) as i32;
-    }
-    let anchor = taskbar::icon_rect_on(Device::Mac, &m.rect);
-    let lo = work.left + margin;
-    let hi = (work.right - margin - w).max(lo);
-    let x = anchor.map_or(work.left + (util::width(&work) - w) / 2, |a| a.left).clamp(lo, hi);
-    let y = work.bottom - margin - h;
+    let (w, h) = macview::centered_size(&work, macview::size_percent(), aspect, util::scale(hwnd));
+    let x = work.left + (util::width(&work) - w) / 2;
+    let y = work.top + (util::height(&work) - h) / 2;
     let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
+    macview::square_when_full(hwnd, macview::size_percent());
     layout_video(hwnd);
 }
 
@@ -619,7 +607,7 @@ unsafe fn paint(hwnd: HWND) {
         let old_agent = macview::with_mac(|m| m.connected() && m.agent_build() == 0).unwrap_or(false);
         let failed = macview::with_mac(|m| m.screen_failed(index)).flatten();
         let text = if mode() == Mode::Extended && old_agent {
-            t("Mac'teki Ayna Ajan güncel değil: Mac'te menüden güncelleyin.", "Ayna Ajan on the Mac is out of date: update it from its menu.").to_string()
+            t("Mac'teki Ayna güncel değil: Mac'te menüden güncelleyin.", "Ayna on the Mac is out of date: update it from its menu.").to_string()
         } else if let (Some(active), Mode::Extended) = (failed, mode()) {
             crate::i18n::tf(
                 "Mac bu ekranı açamadı: bu Mac aynı anda en çok {} ekran çalıştırabiliyor. Bu monitörü Mac'ten kaldırın (Mac simgesine sağ tık) ya da \"Aynı ekran\" kipini kullanın.",

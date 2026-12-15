@@ -1,7 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, HWND, RECT};
+use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -69,7 +70,9 @@ pub fn exe_path() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
 
-/// Exe'nin yanındaki (veya geliştirme sırasında üst klasörlerdeki) `bin\uxplay` klasörü.
+/// Exe'nin yanındaki (veya geliştirme sırasında üst klasörlerdeki) `bin\uxplay` klasörü: UxPlay
+/// paketinin GStreamer kütüphaneleri (Mac görüntüsü için). AirPlay alıcısı (uxplay-windows.exe)
+/// artık hiç çalıştırılmıyor; klasör yalnız onun yanında gelen kütüphaneler için aranır.
 pub fn find_uxplay_dir() -> Option<PathBuf> {
     let mut dir = exe_path().parent()?.to_path_buf();
     for _ in 0..5 {
@@ -80,6 +83,18 @@ pub fn find_uxplay_dir() -> Option<PathBuf> {
         dir = dir.parent()?.to_path_buf();
     }
     None
+}
+
+/// Yolun kısa (8.3) biçimi: GStreamer ASCII olmayan klasör adlarında kütüphane yükleyemiyor.
+/// Kısa ad alınamazsa yol olduğu gibi döner.
+pub fn short_path(path: &Path) -> PathBuf {
+    let long = wide(&path.to_string_lossy());
+    let mut buf = vec![0u16; 1024];
+    let n = unsafe { GetShortPathNameW(PCWSTR(long.as_ptr()), Some(&mut buf)) } as usize;
+    if n == 0 || n >= buf.len() {
+        return path.to_path_buf();
+    }
+    PathBuf::from(String::from_utf16_lossy(&buf[..n]))
 }
 
 pub const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");

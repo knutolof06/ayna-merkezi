@@ -194,7 +194,7 @@ unsafe fn create() -> Option<HWND> {
     let hwnd = CreateWindowExW(
         WS_EX_TOOLWINDOW,
         CLASS,
-        w!("Ayna Merkezi"),
+        w!("Ayna"),
         WS_POPUP | WS_SYSMENU,
         0,
         0,

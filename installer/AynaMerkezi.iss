@@ -1,4 +1,4 @@
-﻿; Ayna Merkezi kurulum programı (Inno Setup 6). CI derler:
+﻿; Ayna kurulum programı (Inno Setup 6). CI derler:
 ;   ISCC /DAppVer=<sürüm> installer\AynaMerkezi.iss   ->  AynaMerkezi-Setup.exe (depo kökünde)
 ; Kaynak klasör (SrcDir) iPhoneAyna.exe ile bin\uxplay\ içerir (iş akışının "Package" adımı hazırlar).
 ;
@@ -16,16 +16,17 @@
 
 [Setup]
 AppId={{15E0CF97-DA98-430C-BCFB-369CC239E8A0}
-AppName=Ayna Merkezi
+AppName=Ayna
 AppVersion={#AppVer}
-AppVerName=Ayna Merkezi {#AppVer}
-AppPublisher=Ayna Merkezi
+AppVerName=Ayna {#AppVer}
+AppPublisher=Ayna
 AppPublisherURL=https://github.com/knutolof06/ayna-merkezi
 AppSupportURL=https://github.com/knutolof06/ayna-merkezi/issues
 AppUpdatesURL=https://github.com/knutolof06/ayna-merkezi/releases
 VersionInfoVersion={#AppVer}.0.0.0
+; Klasör adı eski adla kalır: kurulu kopyalar ve kaldırma kaydı o yolu kullanıyor.
 DefaultDirName={localappdata}\Programs\Ayna Merkezi
-DefaultGroupName=Ayna Merkezi
+DefaultGroupName=Ayna
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -34,7 +35,7 @@ OutputDir=..
 OutputBaseFilename=AynaMerkezi-Setup
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\iPhoneAyna.exe
-UninstallDisplayName=Ayna Merkezi
+UninstallDisplayName=Ayna
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
@@ -48,8 +49,8 @@ Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
 [CustomMessages]
 en.AutoStart=Start with Windows
 tr.AutoStart=Windows ile başlat
-en.RemoveSettings=Also remove the settings of Ayna Merkezi (Mac pairing, window sizes, language)?
-tr.RemoveSettings=Ayna Merkezi ayarları da (Mac eşleşmesi, pencere boyutları, dil) silinsin mi?
+en.RemoveSettings=Also remove the settings of Ayna (Mac pairing, window sizes, language)?
+tr.RemoveSettings=Ayna ayarları da (Mac eşleşmesi, pencere boyutları, dil) silinsin mi?
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -60,15 +61,20 @@ Source: "{#SrcDir}\iPhoneAyna.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcDir}\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Ayna Merkezi"; Filename: "{app}\iPhoneAyna.exe"
-Name: "{autodesktop}\Ayna Merkezi"; Filename: "{app}\iPhoneAyna.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Ayna"; Filename: "{app}\iPhoneAyna.exe"
+Name: "{autodesktop}\Ayna"; Filename: "{app}\iPhoneAyna.exe"; Tasks: desktopicon
 
 [Registry]
 ; Uygulamanın kendi "Windows ile başlat" ayarıyla aynı değer (src/util.rs set_autostart).
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "iPhoneAyna"; ValueData: """{app}\iPhoneAyna.exe"" --arka-plan"; Tasks: autostart
 
 [Run]
-Filename: "{app}\iPhoneAyna.exe"; Description: "{cm:LaunchProgram,Ayna Merkezi}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\iPhoneAyna.exe"; Description: "{cm:LaunchProgram,Ayna}"; Flags: nowait postinstall skipifsilent
+
+[InstallDelete]
+; Eski adla (Ayna Merkezi) kurulmuş kısayollar: yenileri "Ayna" adıyla gelir, ikisi birden kalmasın.
+Type: files; Name: "{autoprograms}\Ayna Merkezi.lnk"
+Type: files; Name: "{autodesktop}\Ayna Merkezi.lnk"
 
 [UninstallDelete]
 ; Yalnız bize ait olanlar silinir (kullanıcı içinde başka dosyalar olan bir klasör seçmiş olabilir):

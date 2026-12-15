@@ -41,11 +41,9 @@ use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, sl
 use crate::launcher;
 use crate::mac::{self, Mac, State};
 use crate::macextra::{self, Power};
-use crate::mirror::{self, WM_APP_PLACE, WM_APP_SHOW, WM_APP_TOGGLE};
 use crate::macscreens;
 use crate::overlay;
-use crate::phoneview;
-use crate::taskbar::{self, draw_mac, Canvas, Device, WM_APP_DISCONNECT};
+use crate::taskbar::{self, draw_mac, Canvas, Device, WM_APP_DISCONNECT, WM_APP_PLACE, WM_APP_SHOW, WM_APP_TOGGLE};
 use crate::tray;
 use crate::util::{self, height, width};
 use crate::wol;
@@ -57,7 +55,7 @@ const SIZER_CLASS: PCWSTR = w!("iPhoneAyna.MacBoyut");
 pub const WM_APP_SIZER: u32 = WM_APP + 25;
 /// Kod alanında Enter.
 const WM_APP_GO: u32 = WM_APP + 26;
-/// Uygulamanın içinden açılış (Ayarlar düğmesi, iPhone kipi): ikon tıklaması değil, hep asıl pencere.
+/// Uygulamanın içinden açılış (Ayarlar düğmesi): ikon tıklaması değil, hep asıl pencere.
 const WM_APP_OPEN: u32 = WM_APP + 34;
 const TIMER_TICK: usize = 1;
 /// Pano başka bir uygulamada açıktı: okuma biraz sonra yeniden denenir.
@@ -435,7 +433,6 @@ pub fn in_use() -> bool {
     main
         || with(|v| v.mac.extra().recording().is_some() || v.mac.transferring()).unwrap_or(false)
         || macscreens::any_visible()
-        || visible(phoneview::CLASS)
         || visible(appview::CLASS)
 }
 
@@ -463,7 +460,6 @@ pub fn busy() -> bool {
     let visible = |class: PCWSTR| unsafe { FindWindowW(class, PCWSTR::null()).is_ok_and(|h| IsWindowVisible(h).as_bool()) };
     with(|v| v.mac.connected() && (v.still_playing() || v.mac.extra().recording().is_some() || v.mac.transferring())).unwrap_or(false)
         || macscreens::any_visible()
-        || visible(phoneview::CLASS)
         || visible(appview::CLASS)
 }
 
@@ -713,22 +709,9 @@ fn session_end(flags: u32) {
     }
 }
 
-/// Bağlantıya erişim (iPhone penceresi için).
+/// Bağlantıya erişim (Mac uygulama penceresi için).
 pub fn with_mac<R>(f: impl FnOnce(&Mac) -> R) -> Option<R> {
     with(|v| f(&v.mac))
-}
-
-/// iPhone görüntüsü Mac üzerinden mi geliyor.
-pub fn phone_on() -> bool {
-    with(|v| v.mac.phone()).unwrap_or(false)
-}
-
-/// Mac üzerinden kip kapatılır (iPhone ikonundaki "Bağlantıyı kes").
-pub fn stop_phone() {
-    // Basılı düğmeler Mac iPhone penceresini unutmadan önce bırakılır (yanlış yere düşmesin).
-    phoneview::release_input();
-    with(|v| v.mac.set_phone(false));
-    phoneview::sync();
 }
 
 pub fn main_hwnd() -> HWND {
@@ -767,7 +750,6 @@ pub fn disconnect() {
     with(|v| {
         v.user_closed = true;
         v.reconnect_at = None;
-        v.mac.clear_phone();
         v.mac.close_app_window();
         v.mac.disconnect();
     });
@@ -1066,23 +1048,39 @@ unsafe fn place(hwnd: HWND) {
     if !GetMonitorInfoW(mon, &mut info).as_bool() {
         return;
     }
+    let (w, h) = centered_size(&info.rcWork, size_percent(), aspect, util::scale(hwnd));
+    // Monitörün (görev çubuğu dışındaki alanın) ortasında; büyüdükçe dört yana eşit açılır.
     let work = info.rcWork;
-    let scale = util::scale(hwnd);
-    let m = (MARGIN * scale) as i32;
-    let pct = size_percent() as i32;
-    let max_w = (width(&work) - 2 * m).max(200);
-    let mut h = ((height(&work) - 2 * m) * pct / 100).max(150);
+    let x = work.left + (width(&work) - w) / 2;
+    let y = work.top + (height(&work) - h) / 2;
+    let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
+    square_when_full(hwnd, size_percent());
+    layout(hwnd);
+}
+
+/// %100'de pencere çalışma alanını kaplar: köşeler yuvarlak kalsa ekranın köşelerinde masaüstü görünürdü.
+pub(crate) unsafe fn square_when_full(hwnd: HWND, pct: u32) {
+    let corner = if pct >= SIZE_MAX { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
+}
+
+/// Pencere boyutu: `pct` çalışma alanı yüksekliğinin yüzdesi, oran Mac ekranınınki. Kenar payı büyüdükçe
+/// daralır; %100'de pencere çalışma alanının tamamını kaplar (görüntü oranı bozulmadan ortada, kalan şerit siyah).
+pub(crate) fn centered_size(work: &RECT, pct: u32, aspect: f32, scale: f32) -> (i32, i32) {
+    let (ww, wh) = (width(work), height(work));
+    if pct >= SIZE_MAX {
+        return (ww, wh);
+    }
+    let left = (SIZE_MAX - pct) as f32 / (SIZE_MAX - SIZE_MIN) as f32;
+    let m = (MARGIN * scale * left) as i32;
+    let max_w = (ww - 2 * m).max(200);
+    let mut h = ((wh - 2 * m) * pct as i32 / 100).max(150);
     let mut w = (h as f32 * aspect) as i32;
     if w > max_w {
         w = max_w;
         h = (w as f32 / aspect) as i32;
     }
-    let lo = work.left + m;
-    let hi = (work.right - m - w).max(lo);
-    let x = anchor.map_or(work.left + (width(&work) - w) / 2, |a| a.left).clamp(lo, hi);
-    let y = work.bottom - m - h;
-    let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
-    layout(hwnd);
+    (w, h)
 }
 
 /// Çocuk pencerelerin yerleşimi: görüntü tüm iç alanı kaplar; kod alanı formun ortasında.
@@ -1224,7 +1222,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 v.tick()
             })
             .unwrap_or(After::None);
-            phoneview::sync();
             macscreens::sync();
             appview::sync();
             control::sync();
@@ -1263,10 +1260,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         mac::WM_APP_SCREENS => {
             macscreens::sync();
-            return LRESULT(0);
-        }
-        mac::WM_APP_PHONE => {
-            phoneview::sync();
             return LRESULT(0);
         }
         WM_CLIPBOARDUPDATE => {
@@ -1392,7 +1385,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_ACTIVATE => {
             if wp.0 & 0xFFFF != 0 {
                 with(|v| {
-                    // Klavye yeniden Mac'e: iPhone Mirroring'den önceki uygulama öne gelir.
+                    // Klavye yeniden Mac'e (uygulama penceresinden dönüldü).
                     v.mac.set_target(None, Some(mac::TARGET_MAC));
                     if !control::windows_side() {
                         v.mac.prepare_paste();
@@ -1509,7 +1502,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         After::Mode => {
             // Bağlantı durumu değişti: fare kilidi de güncellenir (koptuysa hapis kalkar).
             with(|v| v.update_lock());
-            phoneview::sync();
             // Ekran boyutu gelmiş olabilir (oran).
             if IsWindowVisible(hwnd).as_bool() {
                 place(hwnd);
@@ -1582,13 +1574,14 @@ impl View {
         self.mac.screen().map_or(DEFAULT_ASPECT, |(w, h)| w as f32 / h as f32)
     }
 
-    /// Görüntünün pencere içindeki yeri: tam ekranda oranı bozulmadan ortada, yoksa tüm alan.
+    /// Görüntünün pencere içindeki yeri: oranı bozulmadan ortada. Pencere oranı görüntününkiyse tüm alan
+    /// (`fit` birkaç piksellik farkta şerit bırakmaz); tam ekranda ve %100 boyutta kenarlarda şerit kalır.
     fn video_rect(&self) -> RECT {
         let mut c = RECT::default();
         unsafe {
             let _ = GetClientRect(self.hwnd, &mut c);
         }
-        if self.look == Look::Full { fit(&c, self.aspect()) } else { c }
+        fit(&c, self.aspect())
     }
 
     /// Kullanıcı Mac'i istiyor: eşleşilmiş Mac'e hemen bağlanılır; `wake` ise uyuyorsa uyandırılır.
@@ -1612,7 +1605,6 @@ impl View {
     }
 
     fn tick(&mut self) -> After {
-        self.mac.check_phone_answer();
         // Ekran kartı sıfırlandıysa görüntü hattı durur: yenisi kurulur. Kodek değişince (4K'da HEVC) beklenmez.
         if self.mac.take_codec_changed() || self.players_checked.elapsed() > Duration::from_secs(2) {
             self.players_checked = Instant::now();
@@ -1674,7 +1666,7 @@ impl View {
                 self.decided = false;
                 let code = self.code();
                 if code.len() < 6 {
-                    self.mac.fail(t("Mac'teki Ayna Ajan menüsündeki kodu yazın.", "Enter the code shown in the Ayna Ajan menu on the Mac."));
+                    self.mac.fail(t("Mac'teki Ayna menüsündeki kodu yazın.", "Enter the code shown in the Ayna menu on the Mac."));
                     return;
                 }
                 self.user_closed = false;
@@ -1888,7 +1880,7 @@ impl View {
             }
             let (x, y) = self.normalized(pt);
             self.last_pos = (x, y);
-            // Fare iPhone penceresinden döndüyse olaylar yeniden Mac ekranına eşlensin.
+            // Fare uygulama penceresinden döndüyse olaylar yeniden Mac ekranına eşlensin.
             self.mac.set_target(Some(mac::TARGET_MAC), None);
             self.mac.set_screen_target(0);
             self.mac.send(mac::mouse_move(x, y));
@@ -2091,14 +2083,14 @@ impl View {
                 ),
                 State::Failed(why) => (
                     t("Mac'e bağlan", "Connect to Mac").to_string(),
-                    t("Mac'teki Ayna Ajan menüsündeki kodu yazın.", "Enter the code shown in the Ayna Ajan menu on the Mac.").to_string(),
+                    t("Mac'teki Ayna menüsündeki kodu yazın.", "Enter the code shown in the Ayna menu on the Mac.").to_string(),
                     t("Bağlan", "Connect"),
                     why.clone(),
                     p.danger,
                 ),
                 _ => (
                     t("Mac'e bağlan", "Connect to Mac").to_string(),
-                    t("Mac'teki Ayna Ajan menüsündeki kodu yazın.", "Enter the code shown in the Ayna Ajan menu on the Mac.").to_string(),
+                    t("Mac'teki Ayna menüsündeki kodu yazın.", "Enter the code shown in the Ayna menu on the Mac.").to_string(),
                     t("Bağlan", "Connect"),
                     if gst::available() { String::new() } else { t("Görüntü çözücü yok (bin\\uxplay): GitHub'daki AynaMerkezi-Windows.zip'i kullanın.", "Video decoder missing (bin\\uxplay): use AynaMerkezi-Windows.zip from GitHub.").into() },
                     p.danger,
@@ -2177,7 +2169,7 @@ pub fn drop_hover(x: i32, y: i32, count: usize, folder: bool, name: &str, enter:
         if !v.mac.connected() {
             return false;
         }
-        // OLE sürüklemesi fare iletisi üretmez: fare iPhone penceresinden geldiyse burada Mac'e dönülür.
+        // OLE sürüklemesi fare iletisi üretmez: fare uygulama penceresinden geldiyse burada Mac'e dönülür.
         v.mac.set_target(Some(mac::TARGET_MAC), None);
         v.mac.set_screen_target(0);
         if enter {
@@ -2425,13 +2417,12 @@ struct Sizer {
 }
 
 const SIZER_W: f32 = 300.0;
-const SIZER_H: f32 = 282.0;
+const SIZER_H: f32 = 238.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SizerButton {
     /// Mac'in sesini kapat / aç (başlıktaki simge).
     Speaker,
-    Phone,
     Connection,
     Full,
     Mini,
@@ -2463,14 +2454,14 @@ fn sizer_height() -> f32 {
     SIZER_H + if sizer_screen_row() { 44.0 } else { 0.0 }
 }
 
-/// Kaydırıcı ve düğmeler: hoparlör simgesi, iPhone kipi, bağlantı, (ek monitör), ayarlar | çık.
+/// Kaydırıcı ve düğmeler: hoparlör simgesi, bağlantı, tam | mini, (ek monitör), ayarlar | çık.
 fn sizer_layout(s: f32) -> ([f32; 4], Vec<(SizerButton, [f32; 4])>) {
     let slider = [20.0 * s, 64.0 * s, (SIZER_W - 20.0) * s, 84.0 * s];
     let mid = SIZER_W / 2.0;
     let row = |top: f32| [16.0 * s, top * s, (SIZER_W - 16.0) * s, (top + 34.0) * s];
     let speaker = [(SIZER_W - 50.0) * s, 11.0 * s, (SIZER_W - 16.0) * s, 41.0 * s];
-    let mut buttons = vec![(SizerButton::Speaker, speaker), (SizerButton::Phone, row(102.0)), (SizerButton::Connection, row(146.0))];
-    let mut y = 190.0;
+    let mut buttons = vec![(SizerButton::Speaker, speaker), (SizerButton::Connection, row(102.0))];
+    let mut y = 146.0;
     buttons.push((SizerButton::Full, [16.0 * s, y * s, (mid - 5.0) * s, (y + 34.0) * s]));
     buttons.push((SizerButton::Mini, [(mid + 5.0) * s, y * s, (SIZER_W - 16.0) * s, (y + 34.0) * s]));
     y += 44.0;
@@ -2485,41 +2476,6 @@ fn sizer_layout(s: f32) -> ([f32; 4], Vec<(SizerButton, [f32; 4])>) {
 
 fn sizer_button_at(s: f32, x: i32, y: i32) -> Option<SizerButton> {
     sizer_layout(s).1.into_iter().find(|(_, b)| hit(b, x, y)).map(|(k, _)| k)
-}
-
-/// iPhone kipini açar/kapatır; bağlı değilse önce bağlanılır (kip bağlanınca uygulanır).
-fn toggle_phone() {
-    // Eşleşilmiş bir Mac yoksa önce kod girilmeli: kip istenmez, yalnız pencere açılır.
-    if !connected() && saved_code().filter(|c| Mac::paired(c)).is_none() {
-        open();
-        return;
-    }
-    phoneview::release_input();
-    let on = with(|v| {
-        let on = !v.mac.phone();
-        v.mac.set_phone(on);
-        v.update_lock();
-        on
-    })
-    .unwrap_or(false);
-    if on {
-        // Hiçbir pencere açılmaz, yalnız Mac'te uygulama çalışır: görüntü iPhone ikonundan açılır.
-        // Bağlı değilse arka planda bağlanılır; kip bağlanınca uygulanır.
-        if !enabled() {
-            set_enabled(true);
-        }
-        with(|v| {
-            if matches!(v.mac.state(), State::Idle | State::Failed(_)) {
-                v.start_connecting(Feature::AutoWake.on());
-            }
-        });
-        // iPhone ikonu kapalıysa görüntü başka türlü açılamaz.
-        if !mirror::enabled() {
-            phoneview::show();
-        }
-    } else {
-        phoneview::sync();
-    }
 }
 
 fn hide_sizer() {
@@ -2663,7 +2619,6 @@ unsafe extern "system" fn sizer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let _ = ShowWindow(hwnd, SW_HIDE);
             match button {
                 SizerButton::Speaker => {}
-                SizerButton::Phone => toggle_phone(),
                 SizerButton::Connection => {
                     if connected() {
                         disconnect();
@@ -2739,7 +2694,6 @@ unsafe fn paint_sizer(hwnd: HWND, s: f32) {
     let pct = size_percent();
     let (sl, buttons) = sizer_layout(s);
     let (dragging, hover) = SIZER.with(|c| c.borrow().as_ref().map_or((false, None), |z| (z.dragging, z.hover)));
-    let phone_on = with(|v| v.mac.phone()).unwrap_or(false);
     let is_connected = connected();
     let mut c = Canvas::new(w as usize, h as usize);
     c.fill_background(p.card, 1.0);
@@ -2751,11 +2705,6 @@ unsafe fn paint_sizer(hwnd: HWND, s: f32) {
         let (fill_color, label, text_color) = match kind {
             SizerButton::Speaker if muted => (p.accent, "\u{E74F}", [1.0, 1.0, 1.0]),
             SizerButton::Speaker => (p.field, "\u{E767}", p.text),
-            SizerButton::Phone => (
-                p.field,
-                if phone_on { t("iPhone'u Mac üzerinden kapat", "Stop iPhone via Mac") } else { t("iPhone'u Mac üzerinden göster", "Show iPhone via Mac") },
-                p.text,
-            ),
             SizerButton::Connection => (
                 if is_connected { p.danger } else { p.accent },
                 if is_connected { t("Bağlantıyı kes", "Disconnect") } else { t("Mac ekranını aç", "Open Mac screen") },
@@ -2803,6 +2752,23 @@ unsafe fn paint_sizer(hwnd: HWND, s: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_grows_from_the_middle_to_the_whole_screen() {
+        let work = RECT { left: 0, top: 0, right: 3840, bottom: 2100 };
+        // Küçükken oranı korur, kenar payı bırakır.
+        let (w, h) = centered_size(&work, 50, 16.0 / 9.0, 1.0);
+        assert!((w as f32 / h as f32 - 16.0 / 9.0).abs() < 0.01 && h < 2100 / 2 + 10);
+        // %100: çalışma alanının tamamı.
+        assert_eq!(centered_size(&work, SIZE_MAX, 16.0 / 9.0, 1.0), (3840, 2100));
+        // Büyüdükçe hiç küçülmez.
+        let mut last = 0;
+        for pct in SIZE_MIN..=SIZE_MAX {
+            let (w, h) = centered_size(&work, pct, 16.0 / 9.0, 1.5);
+            assert!(w * h >= last, "{pct}");
+            last = w * h;
+        }
+    }
 
     #[test]
     fn the_cursor_returns_where_the_mac_left_it() {

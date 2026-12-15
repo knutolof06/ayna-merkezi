@@ -1,6 +1,8 @@
-"""Ayna Merkezi logosu: assets/icon.ico (16–256 px) ve exe'ye gömülecek assets/icon.res.
+"""Ayna logosu: assets/icon.ico (16–256 px), exe'ye gömülecek assets/icon.res ve assets/logo.png.
 
-Logo: yuvarlak köşeli mavi→mor zemin; arkada bir Mac ekranı, önde bir iPhone. Pillow ile 1024 px'te çizilip küçültülür.
+Logo: yuvarlak köşeli mavi→mor zemin üstünde iki ekran. Önde bu bilgisayarın ekranı (ayaklı), arkada yarı
+saydam ikinci ekran: aynı masaüstü başka bir bilgisayarda ("ayna"). Öndeki ekranın camında aynayı anlatan
+iki çapraz parıltı. Pillow ile 1024 px'te çizilip küçültülür; 16 px'te de iki ekran seçilsin diye çizgiler kalın.
 
 Kullanım: python -I tools/make_icon.py
 """
@@ -8,7 +10,7 @@ import io
 import os
 import struct
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "assets")
@@ -20,11 +22,15 @@ def lerp(a, b, t):
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(len(a)))
 
 
+def layer():
+    return Image.new("RGBA", (N, N), (0, 0, 0, 0))
+
+
 def draw_logo():
-    img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
-    # Zemin: çapraz gradyan, yuvarlak köşeli kare.
+    img = layer()
+    # Zemin: çapraz gradyan, yuvarlak köşeli kare; üst kenarda hafif ışık.
     grad = Image.new("RGBA", (N, N))
-    top, bottom = (10, 132, 255, 255), (94, 92, 230, 255)
+    top, bottom = (22, 131, 255, 255), (106, 76, 240, 255)
     gp = grad.load()
     for y in range(N):
         for x in range(N):
@@ -32,23 +38,38 @@ def draw_logo():
     mask = Image.new("L", (N, N), 0)
     ImageDraw.Draw(mask).rounded_rectangle([0, 0, N - 1, N - 1], radius=230, fill=255)
     img.paste(grad, (0, 0), mask)
+    shine = Image.new("L", (N, N), 0)
+    ImageDraw.Draw(shine).ellipse([-300, -760, N + 300, 360], fill=34)
+    img.alpha_composite(Image.merge("RGBA", (*[Image.new("L", (N, N), 255)] * 3, ImageChops.multiply(shine, mask))))
 
     white = (255, 255, 255, 255)
-    # Mac ekranı ayrı katmanda çizilir; iPhone'un çevresi bu katmandan oyulur (arkası gerçekten boş).
-    mac = Image.new("RGBA", (N, N), (0, 0, 0, 0))
-    m = ImageDraw.Draw(mac)
-    m.rounded_rectangle([140, 230, 720, 610], radius=44, outline=white, width=46)
-    m.rectangle([375, 610, 485, 700], fill=white)
-    m.rounded_rectangle([285, 690, 575, 736], radius=23, fill=white)
-    phone = [590, 360, 880, 860]
+    front = [150, 330, 720, 700]
+    # Arkadaki ekran: yarı saydam; öndeki ekranın çevresinden oyulur (üst üste binmesin, arası boş kalsın).
+    back = layer()
+    ImageDraw.Draw(back).rounded_rectangle([330, 190, 880, 545], radius=46, outline=white, width=44)
     hole = Image.new("L", (N, N), 255)
-    ImageDraw.Draw(hole).rounded_rectangle([phone[0] - 34, phone[1] - 34, phone[2] + 34, phone[3] + 34], radius=96, fill=0)
-    mac.putalpha(Image.composite(mac.getchannel("A"), Image.new("L", (N, N), 0), hole))
-    img.alpha_composite(mac)
+    ImageDraw.Draw(hole).rounded_rectangle([front[0] - 40, front[1] - 40, front[2] + 40, front[3] + 40], radius=88, fill=0)
+    alpha = ImageChops.multiply(back.getchannel("A"), hole).point(lambda v: v * 150 // 255)
+    back.putalpha(alpha)
+    img.alpha_composite(back)
+
     d = ImageDraw.Draw(img)
-    # iPhone (önde): çerçeve ve çentik.
-    d.rounded_rectangle(phone, radius=66, outline=white, width=42)
-    d.rounded_rectangle([690, 404, 780, 432], radius=14, fill=white)
+    # Öndeki ekran ve ayağı.
+    d.rounded_rectangle(front, radius=48, outline=white, width=48)
+    d.rectangle([385, 700, 485, 790], fill=white)
+    d.rounded_rectangle([280, 778, 590, 828], radius=25, fill=white)
+    # Camdaki parıltı: iki çapraz çizgi, ekranın içine kırpılır.
+    glint = layer()
+    g = ImageDraw.Draw(glint)
+    for (x0, y0, x1, y1), w, a in (((300, 618, 500, 418), 40, 210), ((430, 618, 570, 478), 26, 120)):
+        # Yuvarlak uçlu çizgi (Pillow'un çizgisi düz biter).
+        g.line([(x0, y0), (x1, y1)], fill=(255, 255, 255, a), width=w)
+        for x, y in ((x0, y0), (x1, y1)):
+            g.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=(255, 255, 255, a))
+    inside = Image.new("L", (N, N), 0)
+    ImageDraw.Draw(inside).rounded_rectangle([front[0] + 60, front[1] + 60, front[2] - 60, front[3] - 60], radius=20, fill=255)
+    glint.putalpha(ImageChops.multiply(glint.getchannel("A"), inside))
+    img.alpha_composite(glint)
     return img
 
 
