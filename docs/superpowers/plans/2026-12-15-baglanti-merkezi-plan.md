@@ -37,16 +37,18 @@
   kaynak koddaki her metnin bütün tablolarda olduğunu denetler; eksik metin İngilizce görünür.
 
 ## Aşamalar (her biri ayrı commit; push kullanıcı onayıyla)
-- [ ] **1. Telefonu kaldır.** Windows: `mirror, phoneview, ble, hid, buttons, corners, uxplay` silinir;
+- [x] **1. Telefonu kaldır.** (25496bc) Windows: `mirror, phoneview, ble, hid, buttons, corners, uxplay` silinir;
       `short_path` → `util`; `transfer`tan iCloud bölümü çıkar (`Busy`/`active` kalır); `macview`, `taskbar`,
       `hub`, `control`, `mac` temizlenir; Bluetooth bağımlılıkları düşer. Mac: `PhoneMirror` ve 0x18'in iPhone
       kipi kalkar (eski Windows isterse "desteklenmiyor" yanıtı).
-- [ ] **2. Mac penceresi ortada.** Bağlanınca tıklanan monitörün ortasında açılır, boyut arttıkça merkezden
+- [x] **2. Mac penceresi ortada.** (25496bc) Bağlanınca tıklanan monitörün ortasında açılır, boyut arttıkça merkezden
       büyür, %100'de ekranı kaplar.
 - [ ] **3. İkonlar ve RDP.** `Device::{Mac, Pc, Rdp}`; her ikon ayrı açılıp kapanır. RDP listesi: ad, adres,
       kullanıcı adı (parolasız), ağda 3389 taraması, çevrimiçi noktası, uyandırma.
-- [ ] **4a. Windows sunucusu** (`pchost`): DXGI Desktop Duplication → Media Foundation H.264 → protokol; fare ve
-      klavye `SendInput`.
+- [~] **4a. Windows sunucusu**: yakalama + kodlama + girdi modülü `src/pccapture.rs` hazır (0c78d8d, henüz
+      bağlı değil). Kalan: protokol sunucusu (`pchost`), ayar, onay, şerit. NOT: GStreamer d3d11 H.264 çözücüsü
+      her kareyi bir sonraki kareye dek tutuyor (Mac H.264 akışında da 1 kare gecikme olabilir); HEVC'de yok →
+      PC sunucusu NVIDIA/AMD HEVC MFT ile kodlasın ya da kareden sonra tekrar kare gönderilsin.
 - [ ] **4b. Windows istemcisi** (`pcview`): ikinci bağlantı penceresi, Mac ile aynı anda açık kalabilir.
 - [ ] **4c. Mac istemcisi:** Ayna Ajan menüsünden "Windows'a bağlan" penceresi (VideoToolbox çözme).
 - [ ] **5. Altı dil** (Windows + Mac) ve dil seçici.
@@ -61,5 +63,12 @@
   fare/sürükleme gönderilmez.
 
 ## Sonraki Adım
-Aşama 1: `macview.rs`'in `mirror`'dan kullandıkları (`frame`, `hide_for_mac`, `enabled`, `WM_APP_*`) taşınır,
-sonra telefon modülleri silinir.
+Arka planda: RDP ikonu + paneli (ajan), Mac yardımcısı 6 dil (ajan). Sonra: README çevirileri (5 dil),
+RDP metinlerinin çevirisi (`every_text_has_a_translation` ignore'u kaldır), inceleme, commit, push onayı.
+PC↔PC (4a protokol sunucusu, 4b istemci penceresi, 4c Mac istemcisi) bir sonraki tur; kullanıcıya söylendi.
+
+## Bitenler
+- 25496bc telefon kaldırma, Ayna adı, logo, Mac penceresi ortada, 6 dil altyapısı
+- 62d5710 dört dil çevirisi (270 metin)
+- 0c78d8d pccapture (yakalama/kodlama/girdi)
+- Yeni README (İngilizce, bayraklar, hareketli SVG'ler: hero, taskbar) — commit bekliyor

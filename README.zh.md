@@ -1,0 +1,144 @@
+<p align="center">
+  <a href="README.md"><img src="assets/readme/flags/gb.svg" width="30" alt="English" title="English"></a>&nbsp;
+  <a href="README.zh.md"><img src="assets/readme/flags/cn.svg" width="30" alt="中文" title="中文"></a>&nbsp;
+  <a href="README.hi.md"><img src="assets/readme/flags/in.svg" width="30" alt="हिन्दी" title="हिन्दी"></a>&nbsp;
+  <a href="README.es.md"><img src="assets/readme/flags/es.svg" width="30" alt="Español" title="Español"></a>&nbsp;
+  <a href="README.fr.md"><img src="assets/readme/flags/fr.svg" width="30" alt="Français" title="Français"></a>&nbsp;
+  <a href="README.tr.md"><img src="assets/readme/flags/tr.svg" width="30" alt="Türkçe" title="Türkçe"></a>
+</p>
+
+<p align="center"><img src="assets/logo.png" width="112" alt="Ayna 标志"></p>
+
+<h1 align="center">Ayna</h1>
+
+<p align="center">
+  <b>桌上的每一块屏幕，在 Windows 任务栏上一点即达。</b><br>
+  像打开一个窗口一样查看和控制局域网中的 Mac，无需四处查找地址就能进入远程桌面电脑。
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=5a5be8"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1683ff">
+  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111827">
+  <img alt="语言" src="https://img.shields.io/badge/languages-6-22c55e">
+</p>
+
+<p align="center"><img src="assets/readme/hero.svg" width="100%" alt="Ayna 将这台电脑连接到 Mac、其他 Windows 电脑和远程桌面主机"></p>
+
+> **Ayna** 在土耳其语里是 *镜子* 的意思；在印地语和乌尔都语里，*āīnā*（आईना）也是同样的意思。一个小小的词，连起了我们六种语言中的两种。
+
+## 功能
+
+| | |
+|---|---|
+| 🖥️ **窗口里的 Mac** | Mac 的屏幕实时传到 Windows（H.264；4K 时使用 HEVC，约 100 fps）。鼠标、键盘、剪贴板、文件和声音都是双向的。Mac 上不需要远程桌面服务器，只需一个小小的菜单栏助手。 |
+| 🗂️ **井井有条的远程桌面** | 你的 RDP 电脑列表：在线状态用实时圆点显示，网络扫描替你找到它们，支持 Wake-on-LAN，并通过 Windows 自带的远程桌面客户端一键连接。Ayna 从不会看到你的密码。 |
+| 📍 **常驻任务栏** | 每种连接都有自己的图标，位于每台显示器上“开始”按钮的左侧。点击打开，再点一次隐藏。 |
+| 🌍 **六种语言** | English, 中文, हिन्दी, Español, Français, Türkçe。默认使用你的 Windows 语言。 |
+| 🔒 **隐私从设计开始** | 仅限局域网，没有云端，不需要账户。每次会话都使用全新的密钥（ECDH P-256 + AES-256-GCM）；新设备需要在两边屏幕上确认。 |
+| 🔄 **自动更新** | 每个版本都经过签名；应用在替换自身之前会先校验签名。 |
+
+<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="点击 Mac 图标，Mac 会在屏幕中央打开；点击远程桌面图标，会打开电脑列表"></p>
+
+## 开始使用
+
+1. **Windows：**从[最新版本](../../releases/latest)下载 **`AynaMerkezi-Setup.exe`** 并运行。不需要管理员权限。*（安装程序没有代码签名，SmartScreen 可能会发出警告：更多信息 → 仍要运行。）*
+2. **Mac：**用同一版本中的 `AynaAjan.dmg` 安装 **Ayna**。在 系统设置 → 隐私与安全性 中允许 **录屏与系统录音** 和 **辅助功能**。菜单栏图标会显示这台 Mac 的 9 位代码。
+3. **连接：**点击 Windows 任务栏上的 **Mac** 图标，输入代码，按 **连接**。第一次连接时，两边屏幕会显示相同的 6 位校验码：在两边都确认即可。之后它们会自己找到对方。
+
+## Mac 窗口
+
+<details open>
+<summary><b>查看与控制</b></summary>
+
+- 在**显示器中央**打开；拖动大小滑块（右键点击 Mac 图标），窗口从中心向外放大，**到 100% 时铺满屏幕**。
+- **全屏**（Ctrl+Alt+F），以及始终置顶的**迷你窗口**（Ctrl+Alt+K）。
+- **画质：**标准（1080p）、2K、4K，以及可选的 **120 FPS** 模式。在 4K 下，只要这台电脑能解码 HEVC，Mac 就会自动切换到 HEVC（Apple M4 在 4K 下约可达到每秒 100 帧）。
+- **一个指针：**Windows 光标零延迟地变成 Mac 光标的形状。会捕获鼠标的游戏（Minecraft 之类）得到原始的相对移动，视角可以自由转动。
+- **按键像在 Windows 上一样：**Ctrl 相当于 Command，Alt 相当于 Option。在 Finder 中，Delete 移到废纸篓，Enter 打开，F2 重命名；在文本中，Home/End 和 Ctrl+←/→ 照常工作。
+- **按键切换**（可选）：鼠标不会再不小心跑到 Mac 上。按一下 Right Ctrl 进入 Mac，再按一下（或按住 5 秒，由你选择）回来。
+- **多台显示器：**一个窗口、每台显示器显示同一画面，或者每台显示器各作为一块独立的 Mac 显示屏。
+</details>
+
+<details>
+<summary><b>在两台电脑之间传送</b></summary>
+
+- **剪贴板**双向互通：文字、图片和复制的文件（一边 Ctrl+C，另一边 Ctrl+V）。
+- 把文件**拖放**到 Mac 窗口，或者从窗口里拖出到 Windows。
+- **声音：**Mac 的声音通过这台电脑播放；也可以选择让 Mac 自己的扬声器静音。
+- **麦克风：**把这台电脑的麦克风传给 Mac（需要 [BlackHole](https://github.com/ExistentialAudio/BlackHole)）。
+</details>
+
+<details>
+<summary><b>更多功能</b></summary>
+
+- **应用启动器**（Ctrl+Alt+L）：打开 Mac 应用、命令、网址，并搜索 Mac 上的文件。
+- **截图**（Ctrl+Alt+P）、**录屏**（Ctrl+Alt+R），内存中保留**最近 30 秒**（Ctrl+Alt+B）。
+- **屏幕取字**（Ctrl+Alt+C）：框选任意区域即可复制其中的文字，无需联网。
+- **剪贴板历史记录**（Ctrl+Alt+V）、**游戏模式**（Ctrl+Alt+O）。
+- **电源：**睡眠、唤醒、锁定、重新启动、关机；定时睡眠；随这台电脑一起锁定和睡眠。
+- **在独立窗口中显示单个 Mac 应用**（实验性），在 Windows 上显示 Mac 通知（实验性）。
+</details>
+
+| 快捷键 | 操作 |
+|---|---|
+| Ctrl+Alt+M | 显示 / 隐藏 Mac 窗口 |
+| Ctrl+Alt+F | 全屏 |
+| Ctrl+Alt+K | 迷你窗口 |
+| Ctrl+Alt+P | 截图 |
+| Ctrl+Alt+R | 开始 / 停止录屏 |
+| Ctrl+Alt+L | 应用启动器和文件搜索 |
+| Ctrl+Alt+B | 保存最近 30 秒 |
+| Ctrl+Alt+C | 从屏幕复制文字 |
+| Ctrl+Alt+V | 剪贴板历史记录 |
+| Ctrl+Alt+O | 游戏模式 |
+
+## 远程桌面
+
+**远程桌面** 图标会打开你的 RDP 电脑列表。
+
+- 按名称或地址**添加**电脑（愿意的话也可以加上用户名）。密码交给 Windows 自带的远程桌面客户端和凭据管理器处理；Ayna 从不询问、查看或保存密码。
+- **扫描网络：**Ayna 会在你的局域网中寻找在远程桌面端口上有响应的电脑，并提议把它们加进来。
+- **实时状态：**电脑有响应时显示绿点，没有响应时显示灰点。
+- **唤醒：**Ayna 只要见过某台电脑在线，就会记住它的网络地址，之后可以用 Wake-on-LAN 唤醒它。
+- 以全屏或窗口方式**连接**；剪贴板也会一起带过去。
+
+目标电脑需要开启远程桌面（Windows 专业版、企业版或 Server）。
+
+## Windows 到 Windows，Mac 到 Windows
+
+接下来：同一网络中的另一台 Windows 电脑，以及 Mac 本身，都将能在窗口中打开*这台*电脑，就像今天 Windows 打开 Mac 一样（包括 Windows 家庭版，而且不会锁定被查看电脑的屏幕）。共享功能在你打开之前保持关闭，每台新设备都必须在屏幕上确认。
+
+## 安全
+
+- 只在你的局域网内工作。没有服务器，没有账户，没有遥测。
+- 每次会话：临时 **ECDH P-256**、**HKDF-SHA256**，每个方向各自使用 **AES-256-GCM**。
+- 首次配对需要在两边屏幕上用 6 位代码确认；之后设备用配对密钥证明自己的身份。
+- 更新：每个版本都附带一份用本项目 RSA 密钥签名的清单（manifest）；应用会拒绝任何与之不符的内容，也绝不会安装更旧的版本。
+
+协议细节写在 [`src/mac.rs`](src/mac.rs) 和 [`mac-agent/Sources/main.swift`](mac-agent/Sources/main.swift) 的开头。
+
+## 语言
+
+Windows：设置 → 语言（English, 中文, हिन्दी, Español, Français, Türkçe）。默认跟随 Windows 显示语言。Mac 助手跟随 macOS 的语言。
+
+翻译放在 [`src/i18n_data.rs`](src/i18n_data.rs) 中；只要有任何界面文字缺少翻译，测试就会失败。非常欢迎指正。
+
+## 自己构建
+
+```
+cargo build --release
+copy target\release\iphone-ayna.exe iPhoneAyna.exe
+```
+
+- **Windows 应用：**Rust + `windows` crate。视频由随附的 `bin\uxplay` 文件夹中的 GStreamer 解码。
+- **Mac 助手：**Swift（`mac-agent/`）；`build.sh` 会生成通用（universal）应用、`.zip` 和 `.dmg`。
+- **标志：**`tools/make_icon.py` 绘制 `assets/logo.png`、`icon.ico` 和 `icon.res`。
+- **安装程序：**`installer/AynaMerkezi.iss`（Inno Setup 6）。
+- **CI：**每次推送到 `main` 都会构建两个应用、测试安装程序、为清单签名并发布 `vN`（[`build.yml`](.github/workflows/build.yml)）。
+
+日志：Windows 上为 `%TEMP%\iPhoneAyna.log`。文件名和路径沿用了项目早先的名字，这样已安装的副本才能继续更新。
+
+## 致谢
+
+视频解码使用来自 [leapbtw/uxplay-windows](https://github.com/leapbtw/uxplay-windows) 的 GStreamer（以 `bin\uxplay` 形式随附，版本 2.0.0.1736；UxPlay 采用 GPL-3.0 许可，见 `bin\uxplay\LICENSE.rtf`）。

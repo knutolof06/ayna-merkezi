@@ -100,7 +100,7 @@
   <text x="560" y="304" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#6ee7b7">Remote Desktop</text>
 
   <!-- başlık -->
-  <text x="40" y="270" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="34" font-weight="700" fill="#f8fafc">Ayna Merkezi</text>
+  <text x="40" y="270" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="34" font-weight="700" fill="#f8fafc">Ayna</text>
   <text x="40" y="298" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#94a3b8">Every screen on your desk,</text>
   <text x="40" y="318" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#94a3b8">one click from the taskbar.</text>
 </svg>

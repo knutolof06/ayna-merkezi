@@ -1,139 +1,84 @@
-<p align="center"><img src="assets/logo.png" width="128" alt="Ayna Merkezi logo"></p>
+<p align="center">
+  <a href="README.md"><img src="assets/readme/flags/gb.svg" width="30" alt="English" title="English"></a>&nbsp;
+  <a href="README.zh.md"><img src="assets/readme/flags/cn.svg" width="30" alt="中文" title="中文"></a>&nbsp;
+  <a href="README.hi.md"><img src="assets/readme/flags/in.svg" width="30" alt="हिन्दी" title="हिन्दी"></a>&nbsp;
+  <a href="README.es.md"><img src="assets/readme/flags/es.svg" width="30" alt="Español" title="Español"></a>&nbsp;
+  <a href="README.fr.md"><img src="assets/readme/flags/fr.svg" width="30" alt="Français" title="Français"></a>&nbsp;
+  <a href="README.tr.md"><img src="assets/readme/flags/tr.svg" width="30" alt="Türkçe" title="Türkçe"></a>
+</p>
 
-# Ayna Merkezi (iPhone + Mac)
+<p align="center"><img src="assets/logo.png" width="112" alt="Ayna logo"></p>
 
-*[Türkçe](README.tr.md)*
+<h1 align="center">Ayna</h1>
 
-Mirror your iPhone on Windows and control it with the PC's mouse and keyboard. Connect to a Mac on the same
-network (e.g. a Mac mini) with its code, and see and control its screen. The iPhone needs no extra hardware or
-app; the Mac only runs this project's small menu-bar helper (**Ayna Ajan**) — no other remote-desktop software.
+<p align="center">
+  <b>Every screen on your desk, one click from the Windows taskbar.</b><br>
+  See and control a Mac on your network as if it were a window, and jump into Remote Desktop PCs without hunting for addresses.
+</p>
 
-- **Main window (Ayna Merkezi / Settings):** turn iPhone on/off (when off, the receiver stops and its icon
-  disappears), screen size, Mac connection, language (English / Türkçe), *Start with Windows*, *Refresh Zoom on
-  connect* and **Check for updates / Install**. Opens from the notification-area icon, the right-click menu of
-  the taskbar icons (*Settings*), or by starting the exe again.
-- **Notification area:** the app's own icon (left click: Settings; right click: Settings, Check for updates,
-  Quit). The icon of the bundled AirPlay receiver (uxplay-windows) is removed from there.
-- **Taskbar icons on every monitor:** an iPhone icon left of Start and a Mac icon left of it. Windows open on the
-  monitor of the icon you click. Right click: show/hide, **Disconnect**, **Settings**, **Check for updates**,
-  *Start with Windows*, **Quit**.
+<p align="center">
+  <a href="../../releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=5a5be8"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1683ff">
+  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111827">
+  <img alt="Languages" src="https://img.shields.io/badge/languages-6-22c55e">
+</p>
 
-## iPhone
+<p align="center"><img src="assets/readme/hero.svg" width="100%" alt="Ayna connects this PC to a Mac, other Windows PCs and Remote Desktop hosts"></p>
 
-- **Mirroring:** AirPlay (UxPlay receiver). The image appears in a borderless window with iPhone-like rounded
-  corners right above the taskbar icon. **Ctrl + wheel** resizes it.
-- **Control:** the PC's own Bluetooth connects to the iPhone as a **touch screen**; a click in the window is a
-  finger tap at the same spot. No pointer, no AssistiveTouch.
-- **Keyboard and clipboard:** typing goes to the iPhone; **Ctrl+V** types the Windows clipboard text.
-- **Side buttons:** volume +/− on the left edge, power on the right edge (wakes / locks the iPhone).
-- **Sending files:** drop files onto the iPhone window or icon; they go to iCloud Drive › *iPhone Ayna*
-  (requires iCloud for Windows).
+> **Ayna** means *mirror* in Turkish, and *āīnā* (आईना) means the same in Hindi and Urdu. One small word, two of our six languages.
 
-### Setup (once)
+## What it does
 
-1. Download **`AynaMerkezi-Setup.exe`** from the [latest release](../../releases/latest) and run it. It installs
-   for the current user (no admin rights) into `%LOCALAPPDATA%\Programs\Ayna Merkezi`, adds a Start menu entry
-   (optionally a desktop icon and *Start with Windows*) and starts the app. To remove it: **Control Panel ›
-   Programs and Features › Ayna Merkezi › Uninstall** (or Settings › Apps); it can also remove the settings.
-   Windows may show a SmartScreen warning because the installer isn't code-signed (*More info › Run anyway*).
-   Portable alternative: extract `AynaMerkezi-Windows.zip` and run `iPhoneAyna.exe` from it (it needs the
-   `bin\uxplay` folder next to it); `iPhoneAyna.exe` alone in the release is the update file.
-2. **Mirroring:** same Wi-Fi; on the iPhone, Control Center → Screen Mirroring → **Ayna**.
-3. **Control:** iPhone Settings → Bluetooth → pair the PC. Settings → Accessibility → **Zoom: On** (iOS only
-   accepts external touch input while Zoom is on; triple-finger double tap to zoom out again). Choose the same
-   hardware keyboard layout as on Windows.
+| | |
+|---|---|
+| 🖥️ **Mac in a window** | Your Mac's screen streams to Windows in real time (H.264, or HEVC at 4K for ~100 fps). Mouse, keyboard, clipboard, files and sound go both ways. No remote-desktop server on the Mac, just a tiny menu-bar helper. |
+| 🗂️ **Remote Desktop, organised** | A list of your RDP machines with live online dots, a network scan that finds them for you, Wake-on-LAN and one-click connect through Windows' own Remote Desktop client. Ayna never sees your password. |
+| 📍 **Lives on the taskbar** | Each kind of connection has its own icon left of Start, on every monitor. Click to open, click again to hide. |
+| 🌍 **Six languages** | English, 中文, हिन्दी, Español, Français, Türkçe. Picks your Windows language by default. |
+| 🔒 **Private by design** | Local network only, no cloud, no account. Every session uses fresh keys (ECDH P-256 + AES-256-GCM); new devices are approved on both screens. |
+| 🔄 **Updates itself** | Every release is signed; the apps check the signature before they replace themselves. |
 
-| On the PC | On the iPhone |
-| --- | --- |
-| Left click / drag | Tap / swipe |
-| Wheel | Scroll |
-| Right click | Long press |
-| Middle click | Home screen |
-| Keyboard | Typing (Ctrl acts as Cmd) |
-| Ctrl+V | Types the clipboard text |
-| Esc | Hides the window |
+<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Clicking the Mac icon opens the Mac in the middle of the screen; clicking the Remote Desktop icon opens the list of PCs"></p>
 
-## Mac
+## Get started
 
-Same local network only; no server or internet needed.
+1. **Windows:** download **`AynaMerkezi-Setup.exe`** from the [latest release](../../releases/latest) and run it. No admin rights needed. *(SmartScreen may warn because the installer isn't code-signed: More info → Run anyway.)*
+2. **Mac:** install **Ayna** from `AynaAjan.dmg` in the same release. In System Settings → Privacy & Security, allow **Screen Recording** and **Accessibility**. The menu-bar icon shows the Mac's 9-digit code.
+3. **Connect:** click the **Mac** icon on the Windows taskbar, type the code, press **Connect**. The first time both screens show the same 6-digit check code: approve it on both sides. After that they find each other on their own.
 
-**On the Mac (once):** install **Ayna Ajan** from `AynaAjan.dmg` (release assets), allow **Screen Recording** and
-**Accessibility** in System Settings › Privacy & Security, and read the Mac's 9-digit **code** in the menu bar.
+## The Mac window
 
-**On Windows:** click the **Mac icon**, type the code, **Connect**. The first time, both screens show a 6-digit
-verification code: if they match, press **Allow** on the Mac and **Codes match** on Windows. After that the
-devices prove their identity with a pairing key and connect automatically.
+<details open>
+<summary><b>Seeing and controlling</b></summary>
 
-- **Mac window:** borderless, rounded, opens to the right of the Mac icon. **Ctrl → Command**, **Alt → Option**,
-  Windows key → Control. Hiding the window keeps the connection; it reconnects by itself after sleep or network
-  loss. If the Mac stops answering discovery, the last known address is tried directly.
-- **Windows shortcuts on the Mac:** in Finder **Delete** moves to Trash, **Enter** opens, **F2** renames,
-  **Backspace** goes back, **Ctrl+X / Ctrl+V** moves; in text **Home/End**, **Ctrl+←/→** word by word,
-  **Ctrl+Y** redo, **Alt+F4** close window.
-- **Drag and drop files** both ways: drop onto the Mac window to copy into the Finder folder under the pointer
-  (or the Desktop); drag a file out of the Mac window to drop it anywhere on Windows. The file icon and name
-  follow the pointer on both sides.
-- **Shared clipboard:** text and images copied on either side are available on the other while connected.
-  Copied files work too: Ctrl+C on one side, Ctrl+V on the other (up to 2 GB from the Mac; drag larger ones).
-  Content password managers mark as hidden is not shared. Turn it off in Settings › *Features*.
-- **One pointer:** the Mac cursor isn't drawn into the video; the Windows cursor stays lag-free but takes the
-  Mac cursor's shape.
-- **Games (pointer lock):** when a game hides and captures the mouse, the Windows cursor is confined to the Mac
-  window and raw mouse movement is sent as relative motion, so the camera turns freely. To release the mouse,
-  **hold the switch key (Right Ctrl) for 5 seconds** (a countdown appears; one press if *5-second hold to return*
-  is off). Click the window to capture again;
-  leaving the window also releases it (with Alt+Tab, if *Switch to the Mac by key* is off).
-- **Switch to the Mac by key (off by default):** with Settings › *Features* › *Switch to the Mac by key* on, nothing reaches the Mac
-  when the mouse is over its window. **Press Right Ctrl once** to go to the Mac: the pointer stays inside the Mac
-  window, the Windows key and Alt+Tab go to the Mac too, and the window gets a blue border. **Hold the same key for
-  5 seconds** to return (one press if *5-second hold to return* is off); the pointer and the front window come back as you left them. Dragging files works both ways
-  as before. With separate screens, push the pointer against an edge to reach the other Mac window. Change the key
-  under *Key for the Mac*; Right Ctrl and Right Shift still work in shortcuts, any other key only switches while the
-  Mac window is open. On the Mac side, volume keys stay with Windows and Print Screen takes a Mac screenshot. If the connection drops or the window closes you are back on Windows; Ctrl+Alt+Del
-  always works.
-- **Mac icon right-click:** Mac screen size, *Show iPhone via Mac*, *Disconnect*, *Settings*, *Quit*.
-- **Several monitors:** Settings › *Features* › *Screens*: *Single window* (default), *Same screen* (the Mac icon on each
-  extra monitor opens a window with the same Mac screen) or *Separate screens* (each extra monitor becomes its own
-  Mac display, arranged like the Windows monitors; the Mac desktop spans them). Windows open only from that
-  monitor's Mac icon; its right-click menu can remove the monitor from the Mac or add it back. Separate screens
-  need the current Ayna Ajan and use more bandwidth (one video stream per screen).
-- **iPhone via Mac (experimental):** *Show iPhone via Mac* starts the Mac's iPhone Mirroring without opening a
-  window; the **iPhone taskbar icon** then shows it in the usual iPhone window, next to the Mac window, while the
-  iPhone stays locked with its screen off. The mouse follows the window under the pointer, the keyboard follows
-  the active window. The Mac has one pointer and one frontmost app, so the two are used in turn: typing on the
-  iPhone moves the Mac's current app to the background until you return to the Mac window. *Stop iPhone via Mac*
-  ends it. The Mac never shows it on its own screen: Ayna Ajan opens it on a hidden virtual
-  display. Requires macOS 15 on Apple silicon, iOS 18, the same Apple Account, and iPhone Mirroring set to
-  authenticate automatically.
+- Opens in the **middle of the monitor**; drag the size slider (right-click the Mac icon) and it grows from the centre until it **fills the screen at 100%**.
+- **Full screen** (Ctrl+Alt+F) and a **mini window** that stays on top (Ctrl+Alt+K).
+- **Picture quality:** Normal (1080p), 2K, 4K, and an optional **120 FPS** mode. At 4K the Mac switches to HEVC automatically when this PC can decode it (an Apple M4 reaches about 100 frames a second at 4K).
+- **One pointer:** the Windows cursor takes the Mac cursor's shape with zero lag. Games that capture the mouse (Minecraft and friends) get raw relative movement, so the camera turns freely.
+- **Keys feel like Windows:** Ctrl acts as Command, Alt as Option. In Finder, Delete moves to Trash, Enter opens, F2 renames; in text, Home/End and Ctrl+←/→ work as expected.
+- **Switch by key** (optional): the mouse no longer wanders onto the Mac by accident. Press Right Ctrl once to go to the Mac, press it again (or hold 5 s, your choice) to come back.
+- **Several monitors:** one window, the same screen on every monitor, or each monitor as its own Mac display.
+</details>
 
-### Features window
+<details>
+<summary><b>Moving things between the two</b></summary>
 
-Settings › *Features* switches each of these on or off and shows the Mac's CPU, memory, disk and temperature.
+- **Clipboard** both ways: text, images, and copied files (Ctrl+C on one side, Ctrl+V on the other).
+- **Drag and drop** files onto the Mac window, or drag files out of it onto Windows.
+- **Sound:** the Mac plays through this PC; optionally mute the Mac's own speaker.
+- **Microphone:** send this PC's microphone to the Mac (needs [BlackHole](https://github.com/ExistentialAudio/BlackHole)).
+</details>
 
-- **Sound:** the Mac's audio plays on this PC; its own speaker can be muted meanwhile. The speaker icon in the Mac icon's right-click menu silences the Mac everywhere.
-- **Microphone** (off by default): sends this PC's microphone to the Mac. Needs the free
-  [BlackHole](https://github.com/ExistentialAudio/BlackHole) driver, selected as the microphone in the Mac app.
-- **Full screen and mini window:** full screen shows frame rate and latency in the corner; the mini window stays on
-  top at the bottom right.
-- **App launcher:** type to open a Mac app, a command or a web address on the Mac. Three or more letters also search
-  the files in your Mac home folder: Enter opens, Ctrl+Enter downloads. Right-click an app to put a shortcut on the
-  Windows desktop or to open it in its own window.
-- **Mac app in its own window** (experimental): shows only that app, without its menu bar.
-- **Last 30 seconds:** kept in memory; Ctrl+Alt+B saves them as MP4.
-- **Text from screen:** select any area to copy its text. Uses Windows' own text recognition, offline.
-- **Clipboard history** (off by default): kept in memory only.
-- **120 FPS** (experimental, off by default): a Mac without a monitor runs its desktop at 120 Hz. At 4K the picture is
-  sent as HEVC (the H.264 encoder cannot keep up with 4K frames); the Mac's chip may still fall short of 120 (about
-  100 frames a second measured on an Apple M4).
-- **Game mode:** full screen, 1080p stream, no notifications.
-- **Scheduled sleep:** puts the Mac to sleep nightly at the chosen time, or once when the current transfer ends.
-- **Screenshot and recording:** saved to Pictures / Videos › *Ayna Merkezi* (PNG and MP4). The pointer is not
-  included; recordings have sound only while *Mac sound on this PC* is on.
-- **Power:** sleep, wake, lock, restart, shut down. Waking is reliable over Ethernet and varies on Wi-Fi. An Apple
-  silicon Mac that is shut down cannot be turned on over the network; use *Sleep*.
-- **Lock together / sleep together** (off by default): the Mac follows this PC.
-- **Sleep the Mac at shutdown** (on by default): a connected Mac goes to sleep when this PC shuts down, not when it restarts.
-- **Mac notifications** (experimental, off by default).
+<details>
+<summary><b>Extras</b></summary>
+
+- **App launcher** (Ctrl+Alt+L): open Mac apps, commands, web addresses, and search Mac files.
+- **Screenshot** (Ctrl+Alt+P), **recording** (Ctrl+Alt+R), **last 30 seconds** kept in memory (Ctrl+Alt+B).
+- **Text from screen** (Ctrl+Alt+C): select any area to copy its text, offline.
+- **Clipboard history** (Ctrl+Alt+V), **game mode** (Ctrl+Alt+O).
+- **Power:** sleep, wake, lock, restart, shut down; scheduled sleep; lock and sleep together with this PC.
+- **A Mac app in its own window** (experimental), Mac notifications on Windows (experimental).
+</details>
 
 | Shortcut | Action |
 |---|---|
@@ -148,42 +93,52 @@ Settings › *Features* switches each of these on or off and shows the Mac's CPU
 | Ctrl+Alt+V | Clipboard history |
 | Ctrl+Alt+O | Game mode |
 
-**Security:** each session uses ephemeral ECDH P-256, HKDF-SHA256 and AES-256-GCM per direction; pairing needs
-confirmation on both screens. Protocol details are at the top of `src/mac.rs` and
-`mac-agent/Sources/main.swift`.
+## Remote Desktop
 
-## Updates
+The **Remote Desktop** icon opens a list of your RDP machines.
 
-Every push to `main` builds a signed release (`vN`). Windows and the Mac helper check for updates on their own
-(or **Check for updates** / **Install**), verify the RSA-signed manifest and file hashes, and replace
-themselves. Windows installs while no window is open; the Mac helper installs while nobody is connected,
-or right away with **Install Version N** in its menu (Windows reconnects by itself).
+- **Add** a PC by name or address (and, if you like, a user name). Passwords are handled by Windows' own Remote Desktop client and Credential Manager; Ayna never asks for, sees or stores them.
+- **Scan the network:** Ayna looks for machines answering on the Remote Desktop port in your local network and offers to add them.
+- **Live status:** a green dot when a machine answers, grey when it doesn't.
+- **Wake it up:** once Ayna has seen a machine online it remembers its network address and can wake it with Wake-on-LAN.
+- **Connect** full screen or in a window; the clipboard comes along.
 
-## Language
+The target PC needs Remote Desktop turned on (Windows Pro, Enterprise or Server).
 
-Windows: Settings › Language (English / Türkçe); default follows the Windows display language. Mac: follows the
-macOS language.
+## Windows to Windows, Mac to Windows
 
-## Known limitations
+Coming next: a second Windows PC on the same network, and the Mac itself, will be able to open *this* PC in a window, the same way Windows opens the Mac today (Windows Home included, without locking the screen of the PC being viewed). Sharing will be off until you switch it on, and every new device will have to be approved on screen.
 
-- AirPlay compresses with H.264; not lossless.
-- The Bluetooth adapter must support the *peripheral* role.
-- Logs: `%TEMP%\iPhoneAyna.log`, `%TEMP%\iPhoneAyna-uxplay.log`.
+## Security
 
-## Development
+- Works only on your local network. No server, no account, no telemetry.
+- Each session: ephemeral **ECDH P-256**, **HKDF-SHA256**, **AES-256-GCM** in each direction.
+- First pairing is confirmed on both screens with a 6-digit code; afterwards devices prove who they are with the pairing key.
+- Updates: every release carries a manifest signed with the project's RSA key; the apps refuse anything that doesn't match it, and never install an older version.
+
+Protocol details are at the top of [`src/mac.rs`](src/mac.rs) and [`mac-agent/Sources/main.swift`](mac-agent/Sources/main.swift).
+
+## Languages
+
+Windows: Settings → Language (English, 中文, हिन्दी, Español, Français, Türkçe). The default follows the Windows display language. The Mac helper follows the macOS language.
+
+Translations live in [`src/i18n_data.rs`](src/i18n_data.rs); a test fails if any interface text is missing a translation. Corrections are very welcome.
+
+## Build it yourself
 
 ```
 cargo build --release
 copy target\release\iphone-ayna.exe iPhoneAyna.exe
 ```
 
-Rust + `windows` crate (Windows app), Swift (`mac-agent/`, `build.sh` makes a universal .app and .dmg).
-`tools/make_icon.py` regenerates the logo (`assets/`). `bin\` (UxPlay binaries) is not in the repository.
-`installer/AynaMerkezi.iss` (Inno Setup 6) builds `AynaMerkezi-Setup.exe`.
-GitHub Actions builds both, tests the installer (silent install + uninstall) and publishes the release
-(`.github/workflows/build.yml`).
+- **Windows app:** Rust + the `windows` crate. Video is decoded with GStreamer from the bundled `bin\uxplay` folder.
+- **Mac helper:** Swift (`mac-agent/`); `build.sh` makes a universal app, `.zip` and `.dmg`.
+- **Logo:** `tools/make_icon.py` draws `assets/logo.png`, `icon.ico` and `icon.res`.
+- **Installer:** `installer/AynaMerkezi.iss` (Inno Setup 6).
+- **CI:** every push to `main` builds both apps, tests the installer, signs the manifest and publishes `vN` ([`build.yml`](.github/workflows/build.yml)).
 
-Built on: [abhishek-raj/windows-ble-hid](https://github.com/abhishek-raj/windows-ble-hid),
-[sakx7/iOSBleDigitizer](https://github.com/sakx7/iOSBleDigitizer),
-[leapbtw/uxplay-windows](https://github.com/leapbtw/uxplay-windows) (bundled in the release zip as `bin\uxplay`,
-version 2.0.0.1736; UxPlay is GPL-3.0, see `bin\uxplay\LICENSE.rtf`).
+Logs: `%TEMP%\iPhoneAyna.log` on Windows. File names and paths keep the project's earlier name so installed copies keep updating.
+
+## Credits
+
+Video decoding uses GStreamer from [leapbtw/uxplay-windows](https://github.com/leapbtw/uxplay-windows) (bundled as `bin\uxplay`, version 2.0.0.1736; UxPlay is GPL-3.0, see `bin\uxplay\LICENSE.rtf`).

@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" aria-label="The Mac and Remote Desktop icons sit left of Start; a click opens the Mac in the middle of the screen, another click opens the Remote Desktop list">
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d4ed8"/>
+      <stop offset="0.55" stop-color="#4338ca"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="macScreen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f472b6"/>
+      <stop offset="0.5" stop-color="#a855f7"/>
+      <stop offset="1" stop-color="#3b82f6"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+    <clipPath id="screen"><rect width="960" height="420" rx="20"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#screen)">
+    <!-- masaüstü -->
+    <rect width="960" height="420" fill="url(#wall)"/>
+    <circle cx="820" cy="80" r="160" fill="#60a5fa" opacity="0.12"/>
+    <circle cx="140" cy="300" r="200" fill="#a78bfa" opacity="0.10"/>
+
+    <!-- Mac penceresi: ortadan büyür, bekler, küçülür (10 sn döngü) -->
+    <g filter="url(#shadow)">
+      <g transform="translate(480 185)">
+        <g>
+          <animateTransform attributeName="transform" type="scale" dur="10s" repeatCount="indefinite"
+            keyTimes="0;0.1;0.18;0.42;0.5;1" values="0;0;1;1;0;0" calcMode="spline"
+            keySplines="0 0 1 1;0.2 0.8 0.2 1;0 0 1 1;0.6 0 1 1;0 0 1 1"/>
+          <rect x="-230" y="-130" width="460" height="260" rx="14" fill="#0b1220"/>
+          <rect x="-222" y="-122" width="444" height="244" rx="9" fill="url(#macScreen)"/>
+          <!-- Mac menü çubuğu ve Dock -->
+          <rect x="-222" y="-122" width="444" height="16" rx="0" fill="#ffffff" opacity="0.35"/>
+          <path d="M-206 -114.5c-1.4 0-2.4.9-3.3.9s-1.9-.9-3.3-.9c-1.9 0-3.4 1.4-3.4 4.3 0 3.3 2.4 6.6 3.8 6.6.9 0 1.4-.5 2.9-.5s1.9.5 2.9.5c1.4 0 3.3-2.8 3.8-5.2-1.9-.9-2.4-3.3-.9-4.7-.9-.5-1.4-1-2.5-1z" fill="#0b1220" transform="translate(0 -2) scale(0.8)"/>
+          <rect x="-110" y="92" width="220" height="22" rx="8" fill="#ffffff" opacity="0.4"/>
+          <g fill="#ffffff">
+            <circle cx="-84" cy="103" r="7" fill="#38bdf8"/><circle cx="-56" cy="103" r="7" fill="#f97316"/>
+            <circle cx="-28" cy="103" r="7" fill="#22c55e"/><circle cx="0" cy="103" r="7" fill="#eab308"/>
+            <circle cx="28" cy="103" r="7" fill="#ef4444"/><circle cx="56" cy="103" r="7" fill="#a855f7"/>
+            <circle cx="84" cy="103" r="7" fill="#94a3b8"/>
+          </g>
+          <!-- Mac penceresi içinde bir pencere -->
+          <rect x="-150" y="-80" width="200" height="130" rx="8" fill="#ffffff" opacity="0.85"/>
+          <rect x="-150" y="-80" width="200" height="18" rx="8" fill="#e2e8f0"/>
+          <circle cx="-138" cy="-71" r="3.5" fill="#ef4444"/><circle cx="-127" cy="-71" r="3.5" fill="#eab308"/><circle cx="-116" cy="-71" r="3.5" fill="#22c55e"/>
+          <rect x="-136" y="-50" width="120" height="8" rx="4" fill="#cbd5e1"/>
+          <rect x="-136" y="-34" width="160" height="8" rx="4" fill="#e2e8f0"/>
+          <rect x="-136" y="-18" width="140" height="8" rx="4" fill="#e2e8f0"/>
+          <rect x="70" y="-60" width="130" height="90" rx="8" fill="#0b1220" opacity="0.55"/>
+          <text x="135" y="-8" text-anchor="middle" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#ffffff">Mac</text>
+        </g>
+      </g>
+    </g>
+
+    <!-- RDP paneli: ikonun üstünde açılır -->
+    <g filter="url(#shadow)" opacity="0">
+      <animate attributeName="opacity" dur="10s" repeatCount="indefinite" keyTimes="0;0.58;0.62;0.9;0.94;1" values="0;0;1;1;0;0"/>
+      <animateTransform attributeName="transform" type="translate" dur="10s" repeatCount="indefinite" keyTimes="0;0.58;0.64;1" values="0 18;0 18;0 0;0 0"/>
+      <rect x="40" y="150" width="300" height="196" rx="14" fill="#111827" stroke="#334155"/>
+      <text x="60" y="180" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#f8fafc">Remote Desktop</text>
+      <g font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13">
+        <rect x="52" y="194" width="276" height="40" rx="9" fill="#1f2937"/>
+        <circle cx="70" cy="214" r="5" fill="#22c55e"><animate attributeName="opacity" values="1;0.4;1" dur="1.6s" repeatCount="indefinite"/></circle>
+        <text x="84" y="211" fill="#f1f5f9">Office PC</text><text x="84" y="226" fill="#94a3b8" font-size="11">10.0.0.24 · burak</text>
+        <rect x="52" y="240" width="276" height="40" rx="9" fill="#1f2937"/>
+        <circle cx="70" cy="260" r="5" fill="#22c55e"/>
+        <text x="84" y="257" fill="#f1f5f9">Build server</text><text x="84" y="272" fill="#94a3b8" font-size="11">build.lan</text>
+        <rect x="52" y="286" width="276" height="40" rx="9" fill="#1f2937"/>
+        <circle cx="70" cy="306" r="5" fill="#64748b"/>
+        <text x="84" y="303" fill="#cbd5e1">Living room</text><text x="84" y="318" fill="#94a3b8" font-size="11">asleep · wake it</text>
+      </g>
+    </g>
+
+    <!-- görev çubuğu -->
+    <rect x="0" y="372" width="960" height="48" fill="#0b1220" opacity="0.92"/>
+    <!-- RDP ikonu -->
+    <g transform="translate(420 380)">
+      <rect width="32" height="32" rx="7" fill="#ffffff" opacity="0.08">
+        <animate attributeName="opacity" dur="10s" repeatCount="indefinite" keyTimes="0;0.52;0.56;0.94;0.98;1" values="0.08;0.08;0.25;0.25;0.08;0.08"/>
+      </rect>
+      <rect x="6" y="7" width="15" height="11" rx="2" fill="none" stroke="#6ee7b7" stroke-width="2"/>
+      <rect x="11" y="13" width="15" height="11" rx="2" fill="#0b1220" stroke="#6ee7b7" stroke-width="2"/>
+    </g>
+    <!-- Mac ikonu -->
+    <g transform="translate(458 380)">
+      <rect width="32" height="32" rx="7" fill="#ffffff" opacity="0.08">
+        <animate attributeName="opacity" dur="10s" repeatCount="indefinite" keyTimes="0;0.06;0.1;0.46;0.5;1" values="0.08;0.08;0.25;0.25;0.08;0.08"/>
+      </rect>
+      <rect x="6" y="7" width="20" height="14" rx="2.5" fill="none" stroke="#93c5fd" stroke-width="2"/>
+      <rect x="13" y="22" width="6" height="3" fill="#93c5fd"/><rect x="10" y="25" width="12" height="2" rx="1" fill="#93c5fd"/>
+    </g>
+    <!-- Başlat -->
+    <g transform="translate(500 386)" fill="#60a5fa">
+      <rect width="9" height="9" rx="1"/><rect x="11" width="9" height="9" rx="1"/>
+      <rect y="11" width="9" height="9" rx="1"/><rect x="11" y="11" width="9" height="9" rx="1"/>
+    </g>
+    <g fill="#475569">
+      <rect x="538" y="388" width="18" height="16" rx="3"/><rect x="568" y="388" width="18" height="16" rx="3"/><rect x="598" y="388" width="18" height="16" rx="3"/>
+    </g>
+    <text x="900" y="401" text-anchor="end" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="12" fill="#94a3b8">12:00</text>
+
+    <!-- tıklama halkaları -->
+    <circle cx="474" cy="396" r="4" fill="none" stroke="#ffffff" stroke-width="2" opacity="0">
+      <animate attributeName="r" dur="10s" repeatCount="indefinite" keyTimes="0;0.07;0.12;1" values="4;4;22;22"/>
+      <animate attributeName="opacity" dur="10s" repeatCount="indefinite" keyTimes="0;0.07;0.12;1" values="0;0.9;0;0"/>
+    </circle>
+    <circle cx="436" cy="396" r="4" fill="none" stroke="#ffffff" stroke-width="2" opacity="0">
+      <animate attributeName="r" dur="10s" repeatCount="indefinite" keyTimes="0;0.55;0.6;1" values="4;4;22;22"/>
+      <animate attributeName="opacity" dur="10s" repeatCount="indefinite" keyTimes="0;0.55;0.6;1" values="0;0.9;0;0"/>
+    </circle>
+
+    <!-- imleç -->
+    <g>
+      <animateTransform attributeName="transform" type="translate" dur="10s" repeatCount="indefinite"
+        keyTimes="0;0.06;0.3;0.5;0.55;0.8;1" values="700 300;474 396;520 200;520 200;436 396;210 250;700 300" calcMode="spline"
+        keySplines="0.4 0 0.2 1;0.4 0 0.2 1;0 0 1 1;0.4 0 0.2 1;0.4 0 0.2 1;0.4 0 0.2 1"/>
+      <path d="M0 0 L0 18 L5 13.5 L8.5 21 L11.5 19.6 L8 12.4 L14 12.4 Z" fill="#ffffff" stroke="#0b1220" stroke-width="1.2"/>
+    </g>
+  </g>
+</svg>

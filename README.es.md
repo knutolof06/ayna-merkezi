@@ -1,0 +1,144 @@
+<p align="center">
+  <a href="README.md"><img src="assets/readme/flags/gb.svg" width="30" alt="English" title="English"></a>&nbsp;
+  <a href="README.zh.md"><img src="assets/readme/flags/cn.svg" width="30" alt="中文" title="中文"></a>&nbsp;
+  <a href="README.hi.md"><img src="assets/readme/flags/in.svg" width="30" alt="हिन्दी" title="हिन्दी"></a>&nbsp;
+  <a href="README.es.md"><img src="assets/readme/flags/es.svg" width="30" alt="Español" title="Español"></a>&nbsp;
+  <a href="README.fr.md"><img src="assets/readme/flags/fr.svg" width="30" alt="Français" title="Français"></a>&nbsp;
+  <a href="README.tr.md"><img src="assets/readme/flags/tr.svg" width="30" alt="Türkçe" title="Türkçe"></a>
+</p>
+
+<p align="center"><img src="assets/logo.png" width="112" alt="Logotipo de Ayna"></p>
+
+<h1 align="center">Ayna</h1>
+
+<p align="center">
+  <b>Cada pantalla de su escritorio, a un clic desde la barra de tareas de Windows.</b><br>
+  Vea y controle un Mac de su red como si fuera una ventana, y entre en los PC con Escritorio remoto sin buscar direcciones.
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><img alt="Última versión" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=5a5be8"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1683ff">
+  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111827">
+  <img alt="Idiomas" src="https://img.shields.io/badge/languages-6-22c55e">
+</p>
+
+<p align="center"><img src="assets/readme/hero.svg" width="100%" alt="Ayna conecta este PC con un Mac, con otros PC con Windows y con equipos de Escritorio remoto"></p>
+
+> **Ayna** significa *espejo* en turco, y *āīnā* (आईना) significa lo mismo en hindi y en urdu. Una palabra pequeña, compartida por dos de nuestros seis idiomas.
+
+## Qué hace
+
+| | |
+|---|---|
+| 🖥️ **El Mac en una ventana** | La pantalla de su Mac llega a Windows en tiempo real (H.264, o HEVC en 4K para unos 100 fps). Ratón, teclado, portapapeles, archivos y sonido van en los dos sentidos. No hace falta ningún servidor de escritorio remoto en el Mac, solo un pequeño asistente en la barra de menús. |
+| 🗂️ **Escritorio remoto, ordenado** | Una lista de sus equipos RDP con un punto que indica en directo si están en línea, un escaneo de red que los encuentra por usted, Wake-on-LAN y conexión con un clic mediante el propio cliente de Escritorio remoto de Windows. Ayna nunca ve su contraseña. |
+| 📍 **Vive en la barra de tareas** | Cada tipo de conexión tiene su propio icono a la izquierda de Inicio, en cada monitor. Un clic para abrir, otro para ocultar. |
+| 🌍 **Seis idiomas** | English, 中文, हिन्दी, Español, Français, Türkçe. Por defecto usa el idioma de Windows. |
+| 🔒 **Privado desde el diseño** | Solo red local: sin nube y sin cuenta. Cada sesión usa claves nuevas (ECDH P-256 + AES-256-GCM); los dispositivos nuevos se aprueban en las dos pantallas. |
+| 🔄 **Se actualiza solo** | Cada versión va firmada; las aplicaciones comprueban la firma antes de reemplazarse. |
+
+<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Al hacer clic en el icono del Mac, el Mac se abre en el centro de la pantalla; al hacer clic en el icono de Escritorio remoto, se abre la lista de PC"></p>
+
+## Primeros pasos
+
+1. **Windows:** descargue **`AynaMerkezi-Setup.exe`** de la [última versión](../../releases/latest) y ejecútelo. No necesita permisos de administrador. *(SmartScreen puede mostrar un aviso porque el instalador no tiene firma de código: Más información → Ejecutar de todas formas.)*
+2. **Mac:** instale **Ayna** con `AynaAjan.dmg` de la misma versión. En Ajustes del Sistema → Privacidad y seguridad, permita **Grabación de pantalla** y **Accesibilidad**. El icono de la barra de menús muestra el código de 9 dígitos del Mac.
+3. **Conectar:** haga clic en el icono **Mac** de la barra de tareas de Windows, escriba el código y pulse **Conectar**. La primera vez, las dos pantallas muestran el mismo código de verificación de 6 dígitos: apruébelo en ambos lados. Después se encuentran solos.
+
+## La ventana del Mac
+
+<details open>
+<summary><b>Ver y controlar</b></summary>
+
+- Se abre en el **centro del monitor**; arrastre el control de tamaño (clic derecho en el icono del Mac) y crece desde el centro hasta **llenar la pantalla al 100 %**.
+- **Pantalla completa** (Ctrl+Alt+F) y una **miniventana** que se mantiene encima (Ctrl+Alt+K).
+- **Calidad de imagen:** Normal (1080p), 2K, 4K y un modo opcional de **120 FPS**. En 4K el Mac pasa a HEVC automáticamente cuando este PC puede decodificarlo (un Apple M4 llega a unos 100 fotogramas por segundo en 4K).
+- **Un solo puntero:** el cursor de Windows toma la forma del cursor del Mac sin ningún retraso. Los juegos que capturan el ratón (Minecraft y compañía) reciben el movimiento relativo en bruto, así que la cámara gira con libertad.
+- **Las teclas se comportan como en Windows:** Ctrl hace de Command y Alt de Option. En Finder, Delete mueve a la Papelera, Enter abre y F2 cambia el nombre; en el texto, Home/End y Ctrl+←/→ funcionan como espera.
+- **Cambio con una tecla** (opcional): el ratón ya no se escapa al Mac por accidente. Pulse Right Ctrl una vez para ir al Mac y otra vez (o manténgala 5 s, como prefiera) para volver.
+- **Varios monitores:** una sola ventana, la misma pantalla en cada monitor, o cada monitor como una pantalla independiente del Mac.
+</details>
+
+<details>
+<summary><b>Pasar cosas de uno a otro</b></summary>
+
+- **Portapapeles** en los dos sentidos: texto, imágenes y archivos copiados (Ctrl+C en un lado, Ctrl+V en el otro).
+- **Arrastre y suelte** archivos sobre la ventana del Mac, o arrástrelos desde ella a Windows.
+- **Sonido:** el Mac suena a través de este PC; si quiere, puede silenciar el altavoz del propio Mac.
+- **Micrófono:** envíe el micrófono de este PC al Mac (necesita [BlackHole](https://github.com/ExistentialAudio/BlackHole)).
+</details>
+
+<details>
+<summary><b>Extras</b></summary>
+
+- **Lanzador de aplicaciones** (Ctrl+Alt+L): abra aplicaciones del Mac, comandos y direcciones web, y busque archivos del Mac.
+- **Captura de pantalla** (Ctrl+Alt+P), **grabación** (Ctrl+Alt+R) y los **últimos 30 segundos** guardados en memoria (Ctrl+Alt+B).
+- **Texto de la pantalla** (Ctrl+Alt+C): seleccione cualquier zona para copiar su texto, sin conexión.
+- **Historial del Portapapeles** (Ctrl+Alt+V), **modo juego** (Ctrl+Alt+O).
+- **Energía:** suspender, activar, bloquear, reiniciar, apagar; suspensión programada; bloqueo y suspensión a la vez que este PC.
+- **Una aplicación del Mac en su propia ventana** (experimental), notificaciones del Mac en Windows (experimental).
+</details>
+
+| Atajo | Acción |
+|---|---|
+| Ctrl+Alt+M | Mostrar / ocultar la ventana del Mac |
+| Ctrl+Alt+F | Pantalla completa |
+| Ctrl+Alt+K | Miniventana |
+| Ctrl+Alt+P | Captura de pantalla |
+| Ctrl+Alt+R | Iniciar / detener la grabación |
+| Ctrl+Alt+L | Lanzador de aplicaciones y búsqueda de archivos |
+| Ctrl+Alt+B | Guardar los últimos 30 segundos |
+| Ctrl+Alt+C | Copiar texto de la pantalla |
+| Ctrl+Alt+V | Historial del Portapapeles |
+| Ctrl+Alt+O | Modo juego |
+
+## Escritorio remoto
+
+El icono de **Escritorio remoto** abre una lista de sus equipos RDP.
+
+- **Agregue** un PC por nombre o dirección (y, si quiere, un nombre de usuario). Las contraseñas las gestionan el propio cliente de Escritorio remoto de Windows y el Administrador de credenciales; Ayna nunca las pide, las ve ni las guarda.
+- **Escanear la red:** Ayna busca en su red local equipos que respondan en el puerto de Escritorio remoto y le propone agregarlos.
+- **Estado en directo:** un punto verde cuando un equipo responde, gris cuando no.
+- **Despertarlo:** en cuanto Ayna ha visto un equipo en línea, recuerda su dirección de red y puede despertarlo con Wake-on-LAN.
+- **Conéctese** a pantalla completa o en una ventana; el portapapeles viaja con usted.
+
+El PC de destino necesita tener activado Escritorio remoto (Windows Pro, Enterprise o Server).
+
+## De Windows a Windows, de Mac a Windows
+
+Lo siguiente: un segundo PC con Windows de la misma red, y el propio Mac, podrán abrir *este* PC en una ventana, igual que hoy Windows abre el Mac (también con Windows Home, y sin bloquear la pantalla del PC que se está viendo). Compartir estará desactivado hasta que usted lo active, y cada dispositivo nuevo tendrá que aprobarse en pantalla.
+
+## Seguridad
+
+- Funciona solo en su red local. Sin servidor, sin cuenta, sin telemetría.
+- En cada sesión: **ECDH P-256** efímero, **HKDF-SHA256** y **AES-256-GCM** en cada dirección.
+- El primer emparejamiento se confirma en las dos pantallas con un código de 6 dígitos; después, los dispositivos demuestran quiénes son con la clave de emparejamiento.
+- Actualizaciones: cada versión incluye un manifiesto firmado con la clave RSA del proyecto; las aplicaciones rechazan todo lo que no coincida con él y nunca instalan una versión más antigua.
+
+Los detalles del protocolo están al principio de [`src/mac.rs`](src/mac.rs) y de [`mac-agent/Sources/main.swift`](mac-agent/Sources/main.swift).
+
+## Idiomas
+
+Windows: Configuración → Idioma (English, 中文, हिन्दी, Español, Français, Türkçe). Por defecto sigue el idioma de visualización de Windows. El asistente del Mac sigue el idioma de macOS.
+
+Las traducciones están en [`src/i18n_data.rs`](src/i18n_data.rs); una prueba falla si a algún texto de la interfaz le falta la traducción. Las correcciones son muy bienvenidas.
+
+## Compílelo usted mismo
+
+```
+cargo build --release
+copy target\release\iphone-ayna.exe iPhoneAyna.exe
+```
+
+- **Aplicación de Windows:** Rust + el crate `windows`. El vídeo se decodifica con GStreamer desde la carpeta incluida `bin\uxplay`.
+- **Asistente del Mac:** Swift (`mac-agent/`); `build.sh` genera una aplicación universal, un `.zip` y un `.dmg`.
+- **Logotipo:** `tools/make_icon.py` dibuja `assets/logo.png`, `icon.ico` e `icon.res`.
+- **Instalador:** `installer/AynaMerkezi.iss` (Inno Setup 6).
+- **CI:** cada push a `main` compila las dos aplicaciones, prueba el instalador, firma el manifiesto y publica `vN` ([`build.yml`](.github/workflows/build.yml)).
+
+Registros: `%TEMP%\iPhoneAyna.log` en Windows. Los nombres de archivo y las rutas conservan el nombre anterior del proyecto para que las copias instaladas sigan actualizándose.
+
+## Créditos
+
+La decodificación de vídeo usa GStreamer de [leapbtw/uxplay-windows](https://github.com/leapbtw/uxplay-windows) (incluido como `bin\uxplay`, versión 2.0.0.1736; UxPlay es GPL-3.0, consulte `bin\uxplay\LICENSE.rtf`).
