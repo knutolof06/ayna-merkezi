@@ -234,7 +234,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "çeviri tabloları dolunca açılır"]
     fn every_text_has_a_translation() {
         let texts = english_texts();
         assert!(texts.len() > 100, "kaynak taraması metin bulamadı");

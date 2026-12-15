@@ -56,6 +56,17 @@ pub fn wake(last_ip: Option<Ipv4Addr>) -> bool {
         return false;
     }
     util::log("Mac'e uyandırma paketi gönderiliyor.");
+    broadcast(macs, last_ip);
+    true
+}
+
+/// Tek bir bilgisayarı (ör. Uzak Masaüstü listesindeki) uyandırır; Mac'teki gibi yayınlanır.
+pub fn wake_addr(mac: HwAddr, last_ip: Option<Ipv4Addr>) {
+    broadcast(vec![mac], last_ip);
+}
+
+/// Arka planda birkaç kez: tüm yerel adreslerden genel yayına, hedefin /24 yayınına ve son adresine.
+fn broadcast(macs: Vec<HwAddr>, last_ip: Option<Ipv4Addr>) {
     std::thread::spawn(move || {
         let mut targets = vec![Ipv4Addr::BROADCAST];
         if let Some(ip) = last_ip {
@@ -77,7 +88,6 @@ pub fn wake(last_ip: Option<Ipv4Addr>) -> bool {
             std::thread::sleep(std::time::Duration::from_millis(700));
         }
     });
-    true
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
-//! Görev çubuklarında Başlat düğmesinin soluna yerleşen cihaz ikonları: her cihazın (şimdilik
-//! yalnız Mac) kendi ikonu.
+//! Görev çubuklarında Başlat düğmesinin soluna yerleşen cihaz ikonları: her cihazın (Uzak Masaüstü
+//! bilgisayarları, Mac) kendi ikonu.
 //!
 //! Windows 11 uygulamaların Başlat'ın soluna sabitlenmesine izin vermez. Her ikon, sahibi bir
 //! görev çubuğu (`Shell_TrayWnd` ya da ikinci monitörlerdeki `Shell_SecondaryTrayWnd`) olan
@@ -36,12 +36,9 @@ const CLASS: PCWSTR = w!("iPhoneAyna.Ikon");
 const HOST_CLASS: PCWSTR = w!("iPhoneAyna.Ayna");
 const TIMER_POSITION: usize = 1;
 const TIMER_SYNC: usize = 2;
-const MENU_TOGGLE: usize = 1;
-const MENU_AUTOSTART: usize = 2;
-const MENU_EXIT: usize = 3;
-const MENU_HUB: usize = 4;
-const MENU_DISCONNECT: usize = 5;
-const MENU_UPDATE: usize = 6;
+const MENU_OPEN: usize = 1;
+const MENU_EXIT: usize = 2;
+const MENU_HUB: usize = 3;
 
 /// Cihaz ikonuna tıklandı: cihaz penceresi açılır ya da gizlenir.
 pub const WM_APP_TOGGLE: u32 = WM_APP + 1;
@@ -57,10 +54,12 @@ pub const WM_APP_HUB: u32 = WM_APP + 22;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Device {
     Mac = 0,
+    /// Uzak Masaüstü (RDP) bilgisayarları: ikon bir bilgisayar listesi paneli açar.
+    Rdp = 1,
 }
 
 /// Görev çubuğundaki sıra, soldan sağa (sonuncusu Başlat'a bitişik).
-const DEVICES: [Device; 1] = [Device::Mac];
+const DEVICES: [Device; 2] = [Device::Rdp, Device::Mac];
 const N: usize = DEVICES.len();
 
 struct Icon {
@@ -327,6 +326,7 @@ unsafe fn create(tray: HWND, device: Device) {
 
     let title = match device {
         Device::Mac => w!("Mac"),
+        Device::Rdp => w!("RDP"),
     };
     let Ok(hwnd) = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
@@ -419,7 +419,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            // Mac ikonunda sağ tık boyut penceresini açar (menü onun "Ayna" bağlantısında).
+            // Mac ikonunda sağ tık boyut penceresini açar (menü onun "Ayna" bağlantısında); Uzak
+            // Masaüstü ikonunda küçük bir menü.
             match with(hwnd, |i| (i.device, i.tray)) {
                 Some((Device::Mac, tray)) => {
                     set_anchor(Device::Mac, tray);
@@ -472,34 +473,17 @@ pub fn quit() {
     }
 }
 
+/// Uzak Masaüstü ikonunun sağ tık menüsü: panel, ayarlar, çıkış.
 unsafe fn show_menu(hwnd: HWND) {
     let Some((device, tray)) = with(hwnd, |i| (i.device, i.tray)) else { return };
     let Ok(menu) = CreatePopupMenu() else { return };
-    let v = view(device);
-    let open = IsWindowVisible(v).as_bool() && !IsIconic(v).as_bool();
-    let label = match (device, open) {
-        (Device::Mac, true) => t("Mac ekranını gizle", "Hide Mac screen"),
-        (Device::Mac, false) => t("Mac ekranını göster", "Show Mac screen"),
-    };
-    // Menü metinleri menü yaşadıkça bellekte kalmalı.
-    let items = [
-        util::wide(label),
-        util::wide(t("Bağlantıyı kes", "Disconnect")),
-        util::wide(t("Ayarları aç", "Settings")),
-        util::wide(t("Güncellemeleri denetle", "Check for updates")),
-        util::wide(t("Windows ile başlat", "Start with Windows")),
-        util::wide(t("Çık", "Quit")),
-    ];
+    // Menü odağı aldığında açık panel zaten kapanır: seçenek hep "aç".
+    let items = [util::wide(t("Paneli aç", "Open panel")), util::wide(t("Ayarlar", "Settings")), util::wide(t("Çık", "Quit"))];
     let item = |i: usize| PCWSTR(items[i].as_ptr());
-    let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE, item(0));
-    let _ = AppendMenuW(menu, MF_STRING, MENU_DISCONNECT, item(1));
+    let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, item(0));
+    let _ = AppendMenuW(menu, MF_STRING, MENU_HUB, item(1));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, MENU_HUB, item(2));
-    let _ = AppendMenuW(menu, MF_STRING, MENU_UPDATE, item(3));
-    let auto = if util::autostart_enabled() { MF_STRING | MF_CHECKED } else { MF_STRING };
-    let _ = AppendMenuW(menu, auto, MENU_AUTOSTART, item(4));
-    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, item(5));
+    let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, item(2));
 
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
@@ -517,19 +501,11 @@ unsafe fn show_menu(hwnd: HWND) {
     let _ = DestroyMenu(menu);
 
     match cmd.0 as usize {
-        MENU_TOGGLE => {
+        MENU_OPEN => {
             set_anchor(device, tray);
-            let _ = PostMessageW(target(device), WM_APP_TOGGLE, WPARAM(0), LPARAM(0));
-        }
-        MENU_DISCONNECT => {
-            let _ = PostMessageW(target(device), WM_APP_DISCONNECT, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(target(device), WM_APP_SHOW, WPARAM(0), LPARAM(0));
         }
         MENU_HUB => open_hub(),
-        MENU_UPDATE => {
-            open_hub();
-            crate::hub::check_updates();
-        }
-        MENU_AUTOSTART => util::set_autostart(!util::autostart_enabled()),
         MENU_EXIT => quit(),
         _ => {}
     }
@@ -865,6 +841,48 @@ pub(crate) fn draw_mac(c: &mut Canvas, cx: f32, cy: f32, s: f32, rgb: [f32; 3]) 
     c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, foot, 4.2 * s, 0.7 * s, 0.7 * s)));
 }
 
+/// Uzak Masaüstü: arkada bir ekran, önünde ayaklı bir ekran ve içinde ona doğru çapraz bir ok.
+/// Öndeki ekranın çevresinde arkadakinin çizgisi kesilir: üst üste binen iki çerçeve küçük boyutta
+/// tek bir karmaşık şekle dönmesin.
+pub(crate) fn draw_rdp(c: &mut Canvas, cx: f32, cy: f32, s: f32, rgb: [f32; 3]) {
+    let sw = 1.4 * s;
+    let (bx, by, bhw, bhh) = (cx + 3.4 * s, cy - 4.3 * s, 6.6 * s, 4.4 * s);
+    let (fx, fy, fhw, fhh) = (cx - 2.4 * s, cy + 0.4 * s, 7.2 * s, 4.9 * s);
+    let gap = 1.3 * s;
+    c.draw(rgb, 1.0, |x, y| {
+        let back = stroke(round_rect_sdf(x, y, bx, by, bhw - sw / 2.0, bhh - sw / 2.0, 1.3 * s), sw);
+        // Öndeki ekranın dış sınırı + boşluk içinde kalan kısım silinir.
+        let mask = fill(round_rect_sdf(x, y, fx, fy, fhw + gap, fhh + gap, 1.6 * s + gap));
+        back * (1.0 - mask)
+    });
+    c.draw(rgb, 1.0, |x, y| stroke(round_rect_sdf(x, y, fx, fy, fhw - sw / 2.0, fhh - sw / 2.0, 1.5 * s), sw));
+    // Ayak.
+    let neck = fy + fhh + 1.1 * s;
+    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, fx, neck, 1.0 * s, 1.1 * s, 0.3 * s)));
+    let foot = neck + 1.6 * s;
+    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, fx, foot, 3.6 * s, 0.65 * s, 0.65 * s)));
+    // Ekranın içinde sağ üste (arkadaki bilgisayara) giden ok.
+    let (t0, t1) = ((fx - 2.6 * s, fy + 2.0 * s), (fx + 2.4 * s, fy - 2.0 * s));
+    let head = 2.4 * s;
+    let w = 1.25 * s;
+    c.draw(rgb, 1.0, |x, y| {
+        let d = segment_sdf(x, y, t0, t1)
+            .min(segment_sdf(x, y, t1, (t1.0 - head, t1.1)))
+            .min(segment_sdf(x, y, t1, (t1.0, t1.1 + head)));
+        fill(d - w / 2.0)
+    });
+}
+
+/// Noktanın (a, b) doğru parçasına uzaklığı.
+fn segment_sdf(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (vx, vy) = (b.0 - a.0, b.1 - a.1);
+    let (wx, wy) = (px - a.0, py - a.1);
+    let len2 = vx * vx + vy * vy;
+    let t = if len2 > 0.0 { ((wx * vx + wy * vy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let (dx, dy) = (wx - vx * t, wy - vy * t);
+    (dx * dx + dy * dy).sqrt()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_taskbar_icon(
     device: Device,
@@ -895,6 +913,7 @@ fn render_taskbar_icon(
     let glyph_s = if pressed { s * 0.92 } else { s };
     match device {
         Device::Mac => draw_mac(&mut c, cx, cy - 1.0 * s, glyph_s, fg),
+        Device::Rdp => draw_rdp(&mut c, cx, cy - 1.0 * s, glyph_s, fg),
     }
 
     if indicator > 0 {

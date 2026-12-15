@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, ERROR_MORE_DATA, ERROR_SUCCESS, HWND, RECT};
 use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -130,18 +130,25 @@ pub fn write_setting(name: PCWSTR, value: u32) {
     }
 }
 
-/// Kullanıcı kayıt defterindeki (HKCU) bir metin değeri.
+/// Kullanıcı kayıt defterindeki (HKCU) bir metin değeri. Uzun değerde (ör. Uzak Masaüstü listesi)
+/// tampon gereken boya büyütülür; 1 MB'ı geçen değer okunmaz.
 pub fn read_text(key: PCWSTR, name: PCWSTR) -> Option<String> {
-    let mut buf = [0u16; 512];
-    let mut size = (buf.len() * 2) as u32;
-    let r = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size))
-    };
-    if r != ERROR_SUCCESS {
-        return None;
+    let mut buf = vec![0u16; 512];
+    loop {
+        let mut size = (buf.len() * 2) as u32;
+        let r = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut size))
+        };
+        if r == ERROR_MORE_DATA && (size as usize) / 2 > buf.len() && size < 1 << 20 {
+            buf.resize(size as usize / 2 + 1, 0);
+            continue;
+        }
+        if r != ERROR_SUCCESS {
+            return None;
+        }
+        let n = (size as usize / 2).saturating_sub(1).min(buf.len());
+        return Some(String::from_utf16_lossy(&buf[..n]));
     }
-    let n = (size as usize / 2).saturating_sub(1).min(buf.len());
-    Some(String::from_utf16_lossy(&buf[..n]))
 }
 
 pub fn write_text(key: PCWSTR, name: PCWSTR, value: &str) -> bool {

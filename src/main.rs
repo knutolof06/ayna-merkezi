@@ -25,6 +25,7 @@ mod macview;
 mod ocr;
 mod overlay;
 mod pccapture;
+mod rdp;
 mod record;
 mod shortcut;
 mod taskbar;
@@ -90,6 +91,8 @@ fn main() {
         let Some(host) = taskbar::ensure() else { return };
         let Some(hub) = hub::create() else { return };
         macview::create();
+        // Uzak Masaüstü paneli (görev çubuğundaki ikonu).
+        rdp::create();
         // Çoklu ekran kipi: Mac'e bildirilecek düzen hazırlanır (bağlanınca gider).
         macscreens::apply();
         update::start(hub);

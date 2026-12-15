@@ -1,7 +1,7 @@
 //! Ayna: uygulamanın ana penceresi.
 //!
-//! Mac'i açıp kapatma (kapalıyken görev çubuğu ikonu da kalkar), Mac bağlantı durumu ve genel
-//! ayarlar. Çerçevesiz, yuvarlak köşeli tek bir pencere; denetimler
+//! Mac'i açıp kapatma (kapalıyken görev çubuğu ikonu da kalkar), Mac bağlantı durumu, Uzak
+//! Masaüstü ikonu ve genel ayarlar. Çerçevesiz, yuvarlak köşeli tek bir pencere; denetimler
 //! (anahtar, kaydırıcı, düğme) kendi çizilir. Buradaki çizim yardımcılarını Mac penceresi de kullanır.
 
 use std::cell::RefCell;
@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, Tr
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::macview;
-use crate::taskbar::{self, draw_mac, fill, hex, round_rect_sdf, Canvas, Device, WM_APP_HUB};
+use crate::taskbar::{self, draw_mac, draw_rdp, fill, hex, round_rect_sdf, Canvas, Device, WM_APP_HUB};
 use crate::i18n::t;
 use crate::update;
 use crate::util::{self, height, width};
@@ -29,6 +29,7 @@ const W: f32 = 400.0;
 const PAD: f32 = 16.0;
 const TITLE_H: f32 = 56.0;
 const MAC_H: f32 = 196.0;
+const RDP_H: f32 = 64.0;
 const GENERAL_H: f32 = 162.0;
 const GAP: f32 = 12.0;
 
@@ -37,6 +38,7 @@ enum Ctl {
     Close,
     MacSwitch,
     MacButton,
+    RdpSwitch,
     Features,
     AutostartSwitch,
     Language,
@@ -53,6 +55,7 @@ struct Hub {
     fonts: Fonts,
     /// Son çizimdeki durum metinleri; değişmedikçe zamanlayıcı yeniden çizmez.
     painted: (String, bool),
+    painted_rdp: String,
     painted_update: Option<update::Status>,
 }
 
@@ -210,6 +213,7 @@ pub fn create() -> Option<HWND> {
             tracking: false,
             fonts: Fonts::new(scale),
             painted: Default::default(),
+            painted_rdp: String::new(),
             painted_update: None,
         };
         STATE.with(|c| *c.borrow_mut() = Some(hub));
@@ -246,7 +250,7 @@ pub fn show(hwnd: HWND) {
 }
 
 fn total_height() -> f32 {
-    TITLE_H + MAC_H + GAP + GENERAL_H + PAD
+    TITLE_H + MAC_H + GAP + RDP_H + GAP + GENERAL_H + PAD
 }
 
 /// Kartların ve denetimlerin konumları (fiziksel piksel).
@@ -256,6 +260,8 @@ struct Layout {
     mac_switch: [f32; 4],
     mac_button: [f32; 4],
     features: [f32; 4],
+    rdp: [f32; 4],
+    rdp_switch: [f32; 4],
     general: [f32; 4],
     autostart_switch: [f32; 4],
     language: [f32; 4],
@@ -266,7 +272,8 @@ fn layout(s: f32) -> Layout {
     let x0 = PAD * s;
     let x1 = (W - PAD) * s;
     let my = TITLE_H * s;
-    let gy = my + (MAC_H + GAP) * s;
+    let ry = my + (MAC_H + GAP) * s;
+    let gy = ry + (RDP_H + GAP) * s;
     let sw = |y: f32| [x1 - (16.0 + 46.0) * s, y, x1 - 16.0 * s, y + 28.0 * s];
     Layout {
         close: [(W - 44.0) * s, 14.0 * s, (W - 16.0) * s, 42.0 * s],
@@ -274,6 +281,8 @@ fn layout(s: f32) -> Layout {
         mac_switch: sw(my + 18.0 * s),
         mac_button: [x0 + 16.0 * s, my + 78.0 * s, x1 - 16.0 * s, my + 112.0 * s],
         features: [x0 + 16.0 * s, my + 146.0 * s, x1 - 16.0 * s, my + 180.0 * s],
+        rdp: [x0, ry, x1, ry + RDP_H * s],
+        rdp_switch: sw(ry + 18.0 * s),
         general: [x0, gy, x1, gy + GENERAL_H * s],
         autostart_switch: sw(gy + 13.0 * s),
         language: [x1 - (16.0 + 110.0) * s, gy + 67.0 * s, x1 - 16.0 * s, gy + 95.0 * s],
@@ -295,6 +304,7 @@ enum Action {
     Hide,
     ToggleMac,
     MacButton,
+    ToggleRdp,
     Features,
     Autostart,
     Language,
@@ -397,6 +407,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             } else {
                 macview::open();
             }
+            invalidate(hwnd);
+        }
+        Action::ToggleRdp => {
+            crate::rdp::set_enabled(!crate::rdp::enabled());
             invalidate(hwnd);
         }
         Action::Features => crate::featview::show(),
@@ -527,6 +541,7 @@ impl Hub {
             (Ctl::Close, l.close),
             (Ctl::MacSwitch, l.mac_switch),
             (Ctl::MacButton, l.mac_button),
+            (Ctl::RdpSwitch, l.rdp_switch),
             (Ctl::Features, l.features),
             (Ctl::AutostartSwitch, l.autostart_switch),
             (Ctl::Language, l.language),
@@ -577,6 +592,7 @@ impl Hub {
             Some(Ctl::Close) => Action::Hide,
             Some(Ctl::MacSwitch) => Action::ToggleMac,
             Some(Ctl::MacButton) => Action::MacButton,
+            Some(Ctl::RdpSwitch) => Action::ToggleRdp,
             Some(Ctl::Features) => Action::Features,
             Some(Ctl::AutostartSwitch) => Action::Autostart,
             Some(Ctl::Language) => Action::Language,
@@ -587,7 +603,7 @@ impl Hub {
 
     fn refresh_if_changed(&mut self) {
         let now = (macview::status(), macview::enabled());
-        if now != self.painted || Some(update::status()) != self.painted_update {
+        if now != self.painted || crate::rdp::summary() != self.painted_rdp || Some(update::status()) != self.painted_update {
             invalidate(self.hwnd);
         }
     }
@@ -607,13 +623,15 @@ impl Hub {
             let mac_on = macview::enabled();
             let mac_connected = macview::connected();
             self.painted = (mac_status.clone(), mac_on);
+            let rdp_status = crate::rdp::summary();
+            self.painted_rdp = rdp_status.clone();
             let update_status = update::status();
             self.painted_update = Some(update_status.clone());
 
             // Şekiller: yazılım rasterleyicisi (kenar yumuşatmalı).
             let mut c = Canvas::new(w as usize, h as usize);
             c.fill_background(p.bg, 1.0);
-            for card in [l.mac, l.general] {
+            for card in [l.mac, l.rdp, l.general] {
                 card_bg(&mut c, card, p.card, 14.0 * s);
             }
             if self.hover == Some(Ctl::Close) {
@@ -633,6 +651,11 @@ impl Hub {
             let hover = self.hover == Some(Ctl::MacButton);
             let alpha = if pressed { 0.75 } else if hover { 0.9 } else { 1.0 };
             card_bg_alpha(&mut c, l.mac_button, if mac_on { color } else { p.switch_off }, 10.0 * s, alpha);
+
+            // Uzak Masaüstü kartı: yalnız görev çubuğu ikonunun anahtarı.
+            let rb = l.rdp;
+            badge(&mut c, rb[0] + 16.0 * s, rb[1] + 15.0 * s, s, hex(0x0078D4), Device::Rdp);
+            switch(&mut c, l.rdp_switch, crate::rdp::enabled(), p.accent, p.switch_off, s);
 
             // Genel kart.
             let gb = l.general;
@@ -671,6 +694,10 @@ impl Hub {
                     [mb[0] + 16.0 * s, mb[1] + 118.0 * s, mb[2] - 16.0 * s, mb[1] + 140.0 * s],
                     DT_LEFT,
                 );
+
+                let tx = rb[0] + 62.0 * s;
+                text(mem, f.name, p.text, t("Uzak Masaüstü", "Remote Desktop"), [tx, rb[1] + 12.0 * s, rb[2] - 80.0 * s, rb[1] + 33.0 * s], DT_LEFT);
+                text(mem, f.small, p.secondary, &rdp_status, [tx, rb[1] + 33.0 * s, rb[2] - 80.0 * s, rb[1] + 53.0 * s], DT_LEFT | DT_END_ELLIPSIS);
 
                 text(mem, f.body, p.text, t("Özellikler: ses, kalite, güç, kısayollar…", "Features: sound, quality, power, shortcuts…"), l.features, DT_CENTER);
                 text(mem, f.body, p.text, t("Windows ile başlat", "Start with Windows"), [gb[0] + 16.0 * s, gb[1] + 14.0 * s, gb[2] - 80.0 * s, gb[1] + 40.0 * s], DT_LEFT);
@@ -763,6 +790,7 @@ pub(crate) fn badge(c: &mut Canvas, x: f32, y: f32, s: f32, rgb: [f32; 3], devic
     });
     match device {
         Device::Mac => draw_mac(c, cx, cy + 1.0 * s, s * 1.05, [1.0, 1.0, 1.0]),
+        Device::Rdp => draw_rdp(c, cx, cy, s, [1.0, 1.0, 1.0]),
     }
 }
 
