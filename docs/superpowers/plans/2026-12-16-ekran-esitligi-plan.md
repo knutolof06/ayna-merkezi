@@ -18,6 +18,7 @@ pencere, tam ekran, geçiş tuşu ve kayıt araçları bir kez yazılır, her t�
 5. RDP ve Windows ekranlarına Mac'teki özellikler — **uyku/kapanma gibi güç ayarları hariç**; özellikle geçiş tuşu.
 6. Eklenen ikonlarda **renk olmasın**; sağ alt köşede **küçük bir harf**.
 7. Her ekranın üst köşesinde **gizli, üzerine gelince açılan** "alta al" ve "kapat" düğmeleri.
+8. Mac ekranındaki gibi **dosya sürükle-bırak** RDP ve Windows ekranlarına da gelsin.
 
 ## Fazlar (sıra: önce görünür ve ucuz olanlar, sonra protokol işleri)
 
@@ -91,10 +92,15 @@ kapatma, birlikte uyu/kilitle, gece uyut, açıkken uyumasın, kapanınca uyusun
 | Tam ekranda FPS göstergesi | yok (denetim vermiyor) | var |
 | 120 FPS | yok | var (pccapture zaten destekliyor) |
 | Mikrofonu aktar | RDP mikrofon yönlendirmesi | sonra (ayrı iş) |
+| Dosya sürükle-bırak (8) — içeri | dosyayı pencereye bırak → RDP pano/sürücü yönlendirmesiyle uzak tarafa kopyalanır (bırakılan yerdeki Gezgin klasörüne; yoksa uzak Masaüstü) | dosyayı pencereye bırak → Mac'in dosya iletileri (MSG_PUT_*) ile pchost'a; bırakılan noktadaki Gezgin klasörüne ya da masaüstüne yazılır, ilerleme çubuğu Mac'teki gibi |
+| Dosya sürükle-bırak (8) — dışarı | denetim izin vermiyor: yerine uzaktaki dosyayı Ctrl+C, burada Ctrl+V | uzakta sürüklenen dosya pencereden çıkınca buraya bırakılır (Mac'in MSG_DRAG_LIST yolu, dragout.rs yeniden kullanılır) |
 | Pano geçmişi, ekrandan yazı al, başlatıcı | zaten genel — tüm ekranlarda çalışır | aynı |
 
 - Özellikler penceresi sekmeli olur: **Mac · <RDP hesapları> · <Windows bilgisayarlar>**; her sekmede yalnız o türün
   desteklediği anahtarlar; ayarlar hesap/bilgisayar başına saklanır.
+- Sürükle-bırak: Windows tarafında pchost yeni bir sınır kazanır (gelen dosya yalnız onaylı oturumda, boyut/ad
+  denetimi, yol kaçışı yok, hedef klasör kullanıcının kendi klasörleri) → Faz 5b güvenlik incelemesine girer.
+  Test: yalnız birim ve 127.0.0.1 döngü testleri; kullanıcının masaüstünde yapay sürükleme testi YAPILMAZ.
 - Geçiş tuşu: control.rs bugün tek hedef (Mac) biliyor → hedef listesi; bir tuş = bir ekran; çakışma Ayarlar'da uyarılır.
 
 ## Riskler
@@ -103,15 +109,16 @@ kapatma, birlikte uyu/kilitle, gece uyut, açıkken uyumasın, kapanınca uyusun
 - Faz 5b protokol ekler (ses, pano, dosya Windows sunucusunda): eski sürümle uyum — yeni iletiler özellik bitiyle anlaşılır.
 - Mini pencere ve köşe düğmeleri tam ekranda oyun/uygulama ile çakışabilir; Mac'teki "oyun kipi" kuralları uygulanır.
 
-## Açık Sorular (uygulamadan önce kullanıcıya)
-- [ ] İkon harfi: hesabın adının ilk harfi mi (önerilen), yoksa tür harfi mi (R / W)?
-- [ ] "özellikle geçiş tuşu": geçiş tuşu RDP/Windows'a **gelsin** diye mi okundu (plan böyle varsaydı), yoksa hariç mi?
-- [ ] Köşedeki **×**: bağlantıyı kesip gizlesin mi (önerilen), yoksa yalnız gizlesin mi?
-- [ ] Şerit kalkınca bağlantı açılışında bir kez Windows bildirimi çıksın mı (önerilen evet)?
-- [ ] Windows paylaşımında güven kutusu varsayılan işaretsiz mi (önerilen), işaretli mi?
+## Açık Sorular (yanıtlandı 2026-12-16)
+- [x] İkon harfi: hesabın adının ilk harfi.
+- [x] Geçiş tuşu RDP/Windows'a gelsin.
+- [x] Köşedeki ×: bağlantıyı kesip gizler.
+- [x] Şerit kalkınca bağlantı açılışında bir kez Windows bildirimi: evet.
+- [x] Güven kutusu varsayılan işaretsiz.
 
 ## Karar Geçmişi
 - 2026-12-16: Kullanıcı yedi maddeyi verdi; "yaratıcı şekilde planla ama hemen yapma".
+- 2026-12-16: Açık soruların beşi de önerildiği gibi yanıtlandı (harf = ad ilk harfi). 8. madde eklendi: dosya sürükle-bırak RDP/Windows'a (Faz 5).
 
 ## Sonraki Adım
-Kullanıcı başlat deyince: açık soruları sor → Faz 0 doğrulama → Faz 1 (bir sürüm). Faz 4'ten önce decision-council.
+Kullanıcı başlat deyince: Faz 0 doğrulama → Faz 1 (bir sürüm). Faz 4'ten önce decision-council.
