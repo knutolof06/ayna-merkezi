@@ -1,0 +1,1241 @@
+//! Uzak Masaüstü oturum penceresi: Windows'un Uzak Masaüstü denetimi (mstscax.dll, `MsTscAx.MsTscAx`)
+//! Ayna'nın kendi penceresinde, Mac penceresi gibi çerçevesiz ve görev çubuğundaki ikonun monitöründe alt
+//! ortada açılır. Her hesabın kendi penceresi var; aynı hesaba yeniden tıklanınca o pencere öne gelir.
+//!
+//! Denetim Windows'la gelen atl.dll'in "AtlAxWin" penceresinde barındırılır; özellikler geç bağlamayla
+//! (`IDispatch`: ad → DISPID → Invoke) yazılır: tür kitaplığı ya da üretilmiş arayüz gerekmez, eski
+//! Windows'ta olmayan bir özellik yalnız atlanır. Bağlantı durumu 500 ms'de bir `Connected` okunarak izlenir
+//! (olay alıcısı yok). Parola yalnız bağlanırken Kimlik Bilgisi Yöneticisi'nden okunur ve denetime verilir;
+//! Ayna'nın tuttuğu kopyalar sıfırlanır, denetimin kendi kopyası denetimin işidir. Üst kenara gelince açılan ince şerit: hesap adı, tam ekran, bağlantıyı
+//! kes, gizle.
+
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
+
+use windows::core::{w, Interface, BSTR, GUID, HRESULT, PCWSTR, VARIANT};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{IDispatch, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::Win32::System::Ole::DISPID_PROPERTYPUT;
+use windows::Win32::System::Variant::VT_DISPATCH;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::hub::{self, card_bg_alpha, hit, palette, point, text, Fonts, WM_MOUSELEAVE};
+use crate::i18n::t;
+use crate::macview;
+use crate::rdp::{self, Pc, Secret};
+use crate::taskbar::{self, Canvas, Device};
+use crate::util::{self, height, width};
+
+const CLASS: PCWSTR = w!("iPhoneAyna.UzakOturum");
+const BAR_CLASS: PCWSTR = w!("iPhoneAyna.UzakSerit");
+const PROG_ID: PCWSTR = w!("MsTscAx.MsTscAx");
+/// LOCALE_USER_DEFAULT: adlar dilden bağımsız, yine de Invoke bir dil ister.
+const LCID: u32 = 0x0400;
+
+const TIMER_STATUS: usize = 1;
+const TIMER_BAR: usize = 2;
+const TIMER_RESIZE: usize = 3;
+const STATUS_MS: u32 = 500;
+const BAR_MS: u32 = 100;
+/// Boyut değişikliği uzak oturuma bu kadar durulunca bildirilir (kaydırıcı sürüklenirken her adımda değil).
+const RESIZE_MS: u32 = 700;
+/// Bağlan çağrısından hemen sonra okunan "kopuk" sayılmaz: denetim durumu bir an geç güncelleyebilir.
+const GRACE: Duration = Duration::from_millis(1500);
+/// "Bağlantıyı kes"ten sonra denetimin oturumu kapatması en çok bu kadar beklenir.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// Şerit: yükseklik, üst kenarda açtıran bant, imleç ayrılınca kapanma gecikmesi.
+const BAR_H: f32 = 36.0;
+const EDGE: f32 = 6.0;
+const BAR_LINGER: Duration = Duration::from_millis(600);
+
+// ---------------------------------------------------------------------------------------------
+// Saf hesaplar.
+
+/// Uzak masaüstünün boyutu: pencerenin iç alanı, 4'ün katı, en az 640×480 (küçüğünü SmartSizing ölçekler).
+pub fn desktop_size(w: i32, h: i32) -> (i32, i32) {
+    ((w / 4 * 4).clamp(640, 8192), (h / 4 * 4).clamp(480, 8192))
+}
+
+/// Bu bilgisayarın ölçeği uzak oturuma: (masaüstü ölçeği %, aygıt ölçeği %). Uzak Masaüstü aygıt ölçeğinde
+/// yalnız 100/140/180 kabul eder.
+pub fn scale_factors(scale: f32) -> (i32, i32) {
+    let desktop = ((scale * 100.0 / 25.0).round() as i32 * 25).clamp(100, 500);
+    let device = if scale < 1.3 {
+        100
+    } else if scale < 1.7 {
+        140
+    } else {
+        180
+    };
+    (desktop, device)
+}
+
+/// Fiziksel boyut (mm) 96 DPI × ölçekten; Uzak Masaüstü 10–10000 arası ister.
+fn millimeters(px: i32, scale: f32) -> i32 {
+    ((px as f32 * 25.4 / (96.0 * scale.max(0.5))).round() as i32).clamp(10, 10000)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Geç bağlama.
+
+/// IDispatch üstünden ad ile erişim. Bilinmeyen ad (DISP_E_UNKNOWNNAME) ya da Invoke hatası `false`/`None`
+/// döner; çağıran o özelliği atlar.
+struct Disp(IDispatch);
+
+impl Disp {
+    unsafe fn id(&self, name: &str) -> Option<i32> {
+        let wide = util::wide(name);
+        let names = [PCWSTR(wide.as_ptr())];
+        let mut id = 0i32;
+        self.0.GetIDsOfNames(&GUID::zeroed(), names.as_ptr(), 1, LCID, &mut id).ok()?;
+        Some(id)
+    }
+
+    /// Bağımsız değişkenler COM kuralı gereği ters sırada verilir. Bilinmeyen ad DISP_E_UNKNOWNNAME döner.
+    unsafe fn invoke_hr(&self, name: &str, flags: DISPATCH_FLAGS, args: &mut [VARIANT], result: Option<*mut VARIANT>) -> windows::core::Result<()> {
+        let Some(id) = self.id(name) else { return Err(DISP_E_UNKNOWNNAME.into()) };
+        let mut named = DISPID_PROPERTYPUT;
+        let put = flags == DISPATCH_PROPERTYPUT;
+        let params = DISPPARAMS {
+            rgvarg: if args.is_empty() { std::ptr::null_mut() } else { args.as_mut_ptr() },
+            rgdispidNamedArgs: if put { &mut named } else { std::ptr::null_mut() },
+            cArgs: args.len() as u32,
+            cNamedArgs: u32::from(put),
+        };
+        self.0.Invoke(id, &GUID::zeroed(), LCID, flags, &params, result, None, None)
+    }
+
+    unsafe fn invoke(&self, name: &str, flags: DISPATCH_FLAGS, args: &mut [VARIANT], result: Option<*mut VARIANT>) -> bool {
+        self.invoke_hr(name, flags, args, result).is_ok()
+    }
+
+    unsafe fn put(&self, name: &str, value: &mut VARIANT) -> bool {
+        self.invoke(name, DISPATCH_PROPERTYPUT, std::slice::from_mut(value), None)
+    }
+
+    unsafe fn set(&self, name: &str, value: impl Into<VARIANT>) -> bool {
+        let mut v = value.into();
+        self.put(name, &mut v)
+    }
+
+    unsafe fn get(&self, name: &str) -> Option<VARIANT> {
+        let mut out = VARIANT::default();
+        self.invoke(name, DISPATCH_PROPERTYGET, &mut [], Some(&mut out)).then_some(out)
+    }
+
+    unsafe fn get_i32(&self, name: &str) -> Option<i32> {
+        i32::try_from(&self.get(name)?).ok()
+    }
+
+    /// Nesne döndüren özellik (ör. `AdvancedSettings2`). Dönen VARIANT düşerken kendi başvurusunu bırakır;
+    /// burada ayrıca bir başvuru alınır.
+    unsafe fn get_disp(&self, name: &str) -> Option<Disp> {
+        let v = self.get(name)?;
+        let raw = v.as_raw();
+        if raw.Anonymous.Anonymous.vt != VT_DISPATCH.0 {
+            return None;
+        }
+        let p = raw.Anonymous.Anonymous.Anonymous.pdispVal;
+        IDispatch::from_raw_borrowed(&p).cloned().map(Disp)
+    }
+
+    unsafe fn call(&self, name: &str, args: &mut [VARIANT]) -> bool {
+        self.invoke(name, DISPATCH_METHOD, args, None)
+    }
+
+    /// Parola (geç bağlamayla): ham BSTR tamponu `SysAllocStringLen` ile ayrılır, VARIANT onu sahiplenmez;
+    /// Invoke'tan sonra tampon sıfırlanır ve serbest bırakılır.
+    unsafe fn put_secret(&self, name: &str, secret: &Secret) -> windows::core::Result<()> {
+        with_secret_bstr(secret, |raw| {
+            let v = VARIANT::from_raw(windows::core::imp::VARIANT {
+                Anonymous: windows::core::imp::VARIANT_0 {
+                    Anonymous: windows::core::imp::VARIANT_0_0 {
+                        vt: windows::core::imp::VT_BSTR,
+                        wReserved1: 0,
+                        wReserved2: 0,
+                        wReserved3: 0,
+                        Anonymous: windows::core::imp::VARIANT_0_0_0 { bstrVal: raw },
+                    },
+                },
+            });
+            // VariantClear çalışmasın: tamponu aşağıda kendimiz sıfırlayıp bırakıyoruz.
+            let mut v = std::mem::ManuallyDrop::new(v);
+            self.invoke_hr(name, DISPATCH_PROPERTYPUT, std::slice::from_mut(&mut *v), None)
+        })
+    }
+}
+
+/// Parolanın BSTR kopyası yalnız `f` süresince yaşar; ardından içeriği sıfırlanıp `SysFreeString` ile bırakılır.
+/// Tampon paylaşılan bir başvurudan değil, sahip olduğumuz ham göstericiden yazılır.
+unsafe fn with_secret_bstr<R>(secret: &Secret, f: impl FnOnce(*const u16) -> windows::core::Result<R>) -> windows::core::Result<R> {
+    let wide = secret.as_wide();
+    let raw = SysAllocStringLen(Some(wide)).into_raw();
+    if raw.is_null() {
+        return Err(E_OUTOFMEMORY.into());
+    }
+    let r = f(raw);
+    rdp::wipe(std::slice::from_raw_parts_mut(raw as *mut u16, wide.len()));
+    // BSTR sarmalayıcısı yalnız SysFreeString'e vermek için; kendi Drop'u ikinci kez bırakmasın.
+    let owned = std::mem::ManuallyDrop::new(BSTR::from_raw(raw));
+    SysFreeString(&*owned);
+    r
+}
+
+// ---------------------------------------------------------------------------------------------
+// Denetimin barındırılması (atl.dll).
+
+type AxInit = unsafe extern "system" fn() -> BOOL;
+type AxGetControl = unsafe extern "system" fn(HWND, *mut *mut c_void) -> HRESULT;
+
+thread_local! {
+    static GET_CONTROL: Cell<Option<AxGetControl>> = const { Cell::new(None) };
+    static HOST_TRIED: Cell<bool> = const { Cell::new(false) };
+    static SESSIONS: RefCell<Vec<Session>> = const { RefCell::new(Vec::new()) };
+    /// Oturum pencerelerinin görünmeyen sahibi: sahipli pencerenin görev çubuğu düğmesi olmaz (giriş RDP ikonu).
+    static OWNER: Cell<isize> = const { Cell::new(0) };
+    static REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// atl.dll (yalnız System32'den: çalışma dizinindeki bir kopya yüklenmesin) ve "AtlAxWin" sınıfı, bir kez.
+unsafe fn host() -> Option<AxGetControl> {
+    if let Some(f) = GET_CONTROL.with(|c| c.get()) {
+        return Some(f);
+    }
+    if HOST_TRIED.with(|c| c.replace(true)) {
+        return None;
+    }
+    let Ok(module) = LoadLibraryExW(w!("atl.dll"), HANDLE::default(), LOAD_LIBRARY_SEARCH_SYSTEM32) else {
+        util::log("Uzak Masaüstü: atl.dll yüklenemedi.");
+        return None;
+    };
+    let (Some(init), Some(get)) =
+        (GetProcAddress(module, windows::core::s!("AtlAxWinInit")), GetProcAddress(module, windows::core::s!("AtlAxGetControl")))
+    else {
+        util::log("Uzak Masaüstü: atl.dll'de AtlAxWinInit/AtlAxGetControl yok.");
+        return None;
+    };
+    let init: AxInit = std::mem::transmute(init);
+    let get: AxGetControl = std::mem::transmute(get);
+    if !init().as_bool() {
+        util::log("Uzak Masaüstü: AtlAxWinInit başarısız.");
+        return None;
+    }
+    GET_CONTROL.with(|c| c.set(Some(get)));
+    Some(get)
+}
+
+/// `parent` içinde denetimi barındıran çocuk pencere ve denetimin IDispatch'i. Denetim kayıtlı değilse
+/// (mstscax yok) pencere yine oluşur ama denetim alınamaz: o zaman pencere de kaldırılır.
+unsafe fn create_control(parent: HWND, instance: HINSTANCE) -> Option<(HWND, IDispatch)> {
+    let get = host()?;
+    let ax = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("AtlAxWin"),
+        PROG_ID,
+        WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        0,
+        0,
+        640,
+        480,
+        parent,
+        HMENU::default(),
+        instance,
+        None,
+    )
+    .ok()?;
+    let mut raw: *mut c_void = std::ptr::null_mut();
+    let unknown = (get(ax, &mut raw).is_ok() && !raw.is_null()).then(|| windows::core::IUnknown::from_raw(raw));
+    match unknown.and_then(|u| u.cast::<IDispatch>().ok()) {
+        Some(d) => Some((ax, d)),
+        None => {
+            let _ = DestroyWindow(ax);
+            util::log("Uzak Masaüstü denetimi (MsTscAx) oluşturulamadı.");
+            None
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Oturumlar.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Conn {
+    Connecting,
+    Connected,
+    /// Kopuk: denetim gizlenir, yerine durum metni ve "Yeniden bağlan".
+    Down,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Btn {
+    Reconnect,
+    Close,
+    Full,
+    Disconnect,
+    Hide,
+}
+
+struct Session {
+    /// Hesap anahtarı (`rdp::account_key`).
+    key: String,
+    title: String,
+    /// Bağlantı bilgisi (parola yok).
+    pc: Pc,
+    hwnd: HWND,
+    ax: HWND,
+    bar: HWND,
+    disp: IDispatch,
+    conn: Conn,
+    /// Son bağlan çağrısının anı ve o denemede bağlanılıp bağlanılmadığı.
+    started: Instant,
+    ever: bool,
+    /// "Bağlantıyı kes" istendi: oturum kapanınca pencere kaldırılır.
+    closing: Option<Instant>,
+    /// Pencerenin oranı: önce monitörünki, sonra uzak masaüstününki.
+    aspect: f32,
+    scale: f32,
+    fonts: Fonts,
+    hover: Option<Btn>,
+    pressed: Option<Btn>,
+    tracking: bool,
+    bar_tracking: bool,
+    bar_shown: bool,
+    /// İmlecin şeritten ve üst banttan ayrıldığı an.
+    bar_left: Option<Instant>,
+}
+
+/// Oturum, çerçeve ya da şerit penceresinden bulunur. İçinden ileti pompalayan çağrı yapılmaz.
+fn with<R>(hwnd: HWND, f: impl FnOnce(&mut Session) -> R) -> Option<R> {
+    SESSIONS.with(|c| c.try_borrow_mut().ok().and_then(|mut v| v.iter_mut().find(|s| s.hwnd == hwnd || s.bar == hwnd).map(f)))
+}
+
+fn find(key: &str) -> Option<HWND> {
+    SESSIONS.with(|c| c.try_borrow().ok().and_then(|v| v.iter().find(|s| s.key == key && s.closing.is_none()).map(|s| s.hwnd)))
+}
+
+/// Hesabın Ayna penceresinde açık (kapatılmakta olmayan) bir oturumu var mı (panelin "açık" rozeti).
+pub fn is_open(key: &str) -> bool {
+    find(key).is_some()
+}
+
+/// Hesap panelde düzenlendi: açık oturum yeni anahtara, ada ve bağlantı bilgisine geçer ("Yeniden bağlan"
+/// yeni adres/kullanıcıyla ve yeni hedefteki parolayla bağlansın).
+pub fn rekey(old: &str, pc: &Pc) {
+    let Some(hwnd) = find(old) else { return };
+    let title = pc.label();
+    with(hwnd, |s| {
+        s.key = pc.key();
+        s.title = title.clone();
+        s.pc = pc.clone();
+    });
+    let t = util::wide(&title);
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR(t.as_ptr()));
+    }
+}
+
+/// Hesap silindi: açık oturumu kapanır.
+pub fn close_key(key: &str) {
+    if let Some(hwnd) = find(key) {
+        unsafe { close(hwnd) };
+    }
+}
+
+/// Hesabın oturumunu Ayna'nın penceresinde açar; açıksa öne getirir (kopuksa yeniden bağlanır). Denetim
+/// kurulamazsa false: çağıran Windows'un istemcisine düşer.
+pub fn open(pc: &Pc) -> bool {
+    let key = pc.key();
+    unsafe {
+        if let Some(hwnd) = find(&key) {
+            let down = with(hwnd, |s| {
+                s.pc = pc.clone();
+                s.conn == Conn::Down
+            })
+            .unwrap_or(false);
+            show(hwnd);
+            if down {
+                connect(hwnd);
+            }
+            return true;
+        }
+        create(pc, key)
+    }
+}
+
+/// Uygulama kapanırken: açık oturumlar kesilir, pencereler kaldırılır.
+pub fn shutdown() {
+    let all: Vec<HWND> = SESSIONS.with(|c| c.try_borrow().map(|v| v.iter().map(|s| s.hwnd).collect()).unwrap_or_default());
+    for h in all {
+        unsafe {
+            if let Some(d) = with(h, |s| s.disp.clone()) {
+                let d = Disp(d);
+                // Durum okunamasa da kesmek denenir.
+                if d.get_i32("Connected") != Some(0) {
+                    d.call("Disconnect", &mut []);
+                }
+            }
+            destroy(h);
+        }
+    }
+}
+
+unsafe fn register(instance: HINSTANCE) {
+    if REGISTERED.with(|r| r.replace(true)) {
+        return;
+    }
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(proc),
+        hInstance: instance,
+        hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
+        hIcon: taskbar::app_icon(32),
+        hIconSm: taskbar::app_icon(16),
+        lpszClassName: CLASS,
+        ..Default::default()
+    };
+    RegisterClassExW(&wc);
+    let bc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_DROPSHADOW,
+        lpfnWndProc: Some(bar_proc),
+        hInstance: instance,
+        hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
+        lpszClassName: BAR_CLASS,
+        ..Default::default()
+    };
+    RegisterClassExW(&bc);
+}
+
+unsafe fn owner(instance: HINSTANCE) -> HWND {
+    let h = HWND(OWNER.with(|o| o.get()) as _);
+    if !h.is_invalid() && IsWindow(h).as_bool() {
+        return h;
+    }
+    let h = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, HWND::default(), HMENU::default(), instance, None)
+        .unwrap_or_default();
+    OWNER.with(|o| o.set(h.0 as isize));
+    h
+}
+
+/// Görev çubuğundaki RDP ikonunun monitörü (yoksa imlecinki).
+unsafe fn monitor_info() -> Option<MONITORINFO> {
+    let mon = match taskbar::icon_rect_for(Device::Rdp) {
+        Some(a) => MonitorFromRect(&a, MONITOR_DEFAULTTOPRIMARY),
+        None => {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY)
+        }
+    };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    GetMonitorInfoW(mon, &mut info).as_bool().then_some(info)
+}
+
+unsafe fn create(pc: &Pc, key: String) -> bool {
+    let Ok(module) = GetModuleHandleW(None) else { return false };
+    let instance: HINSTANCE = module.into();
+    if host().is_none() {
+        return false;
+    }
+    register(instance);
+    let title = pc.label();
+    let wt = util::wide(&title);
+    let Ok(hwnd) = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        CLASS,
+        PCWSTR(wt.as_ptr()),
+        WS_POPUP | WS_CLIPCHILDREN,
+        0,
+        0,
+        800,
+        500,
+        owner(instance),
+        HMENU::default(),
+        instance,
+        None,
+    ) else {
+        return false;
+    };
+    let Some((ax, disp)) = create_control(hwnd, instance) else {
+        let _ = DestroyWindow(hwnd);
+        return false;
+    };
+    let dark = BOOL::from(true);
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+    // Şerit: etkinleşmeyen sahipli pencere (tıklayınca odak denetimde kalır); hep çerçevenin üstünde.
+    let bar = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        BAR_CLASS,
+        w!(""),
+        WS_POPUP,
+        0,
+        0,
+        10,
+        10,
+        hwnd,
+        HMENU::default(),
+        instance,
+        None,
+    )
+    .unwrap_or_default();
+    let corner = DWMWCP_ROUNDSMALL;
+    let _ = DwmSetWindowAttribute(bar, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
+    let _ = DwmSetWindowAttribute(bar, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+
+    // Önce ikonun monitörüne: ölçek (DPI) ve oran oradan okunur.
+    let aspect = match monitor_info() {
+        Some(info) => {
+            let work = info.rcWork;
+            let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 100, 100, SWP_NOZORDER | SWP_NOACTIVATE);
+            let m = info.rcMonitor;
+            width(&m) as f32 / height(&m).max(1) as f32
+        }
+        None => 16.0 / 9.0,
+    };
+    let scale = util::scale(hwnd);
+    SESSIONS.with(|c| {
+        c.borrow_mut().push(Session {
+            key,
+            title,
+            pc: pc.clone(),
+            hwnd,
+            ax,
+            bar,
+            disp,
+            conn: Conn::Connecting,
+            started: Instant::now(),
+            ever: false,
+            closing: None,
+            aspect,
+            scale,
+            fonts: Fonts::new(scale),
+            hover: None,
+            pressed: None,
+            tracking: false,
+            bar_tracking: false,
+            bar_shown: false,
+            bar_left: None,
+        })
+    });
+    show(hwnd);
+    connect(hwnd);
+    rdp::sessions_changed();
+    true
+}
+
+/// Mac penceresi gibi: ikonun monitöründe alt ortada, Mac'in boyut ayarıyla; %100'de köşesiz.
+unsafe fn place(hwnd: HWND) {
+    let Some(info) = monitor_info() else { return };
+    let work = info.rcWork;
+    if !IsWindowVisible(hwnd).as_bool() {
+        let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 100, 100, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    let scale = util::scale(hwnd);
+    let Some(aspect) = with(hwnd, |s| {
+        if (s.scale - scale).abs() > 0.01 {
+            s.fonts.delete();
+            s.fonts = Fonts::new(scale);
+            s.scale = scale;
+        }
+        s.aspect
+    }) else {
+        return;
+    };
+    let pct = macview::size_percent();
+    let (x, y, w, h) = macview::bottom_center(&work, pct, aspect, scale);
+    let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
+    macview::square_when_full(hwnd, pct);
+}
+
+unsafe fn show(hwnd: HWND) {
+    place(hwnd);
+    let _ = ShowWindow(hwnd, SW_SHOW);
+    util::bring_front(hwnd);
+    SetTimer(hwnd, TIMER_BAR, BAR_MS, None);
+    focus(hwnd);
+    taskbar::refresh();
+}
+
+unsafe fn hide(hwnd: HWND) {
+    hide_bar(hwnd);
+    let _ = KillTimer(hwnd, TIMER_BAR);
+    let _ = ShowWindow(hwnd, SW_HIDE);
+    taskbar::refresh();
+}
+
+/// Klavye denetime: pencere öndeyken ve bağlantı sürerken.
+unsafe fn focus(hwnd: HWND) {
+    let Some((ax, conn)) = with(hwnd, |s| (s.ax, s.conn)) else { return };
+    if conn != Conn::Down && GetForegroundWindow() == hwnd {
+        let _ = SetFocus(ax);
+    }
+}
+
+/// Bağlantı ayarlarını yazar ve bağlanır. Her denemede yeniden: parola her seferinde Kimlik Bilgisi
+/// Yöneticisi'nden okunur, denetime verildikten sonra Ayna'nın kopyaları sıfırlanır.
+unsafe fn connect(hwnd: HWND) {
+    let Some((disp, ax, pc, title)) = with(hwnd, |s| {
+        s.conn = Conn::Connecting;
+        s.started = Instant::now();
+        s.ever = false;
+        (s.disp.clone(), s.ax, s.pc.clone(), s.title.clone())
+    }) else {
+        return;
+    };
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let (dw, dh) = desktop_size(width(&rc), height(&rc));
+    let _ = ShowWindow(ax, SW_SHOW);
+    hub::invalidate(hwnd);
+
+    let d = Disp(disp);
+    let (host, port) = rdp::split_addr(&pc.addr).unwrap_or((pc.addr.clone(), 3389));
+    d.set("Server", host.as_str());
+    if !pc.user.is_empty() {
+        d.set("UserName", pc.user.as_str());
+    }
+    d.set("DesktopWidth", dw);
+    d.set("DesktopHeight", dh);
+    d.set("ColorDepth", 32i32);
+    // Denetimin kendi tam ekranında başlık ve bağlanırken gösterdiği metin.
+    d.set("FullScreenTitle", title.as_str());
+    d.set("ConnectingText", t("Bağlanıyor…", "Connecting…"));
+    if let Some(adv) = d.get_disp("AdvancedSettings2") {
+        adv.set("RDPPort", i32::from(port));
+        // Pencere boyutu değişince görüntü ölçeklenir (uzak çözünürlük ayrıca güncellenir).
+        adv.set("SmartSizing", true);
+        adv.set("EnableCredSspSupport", true);
+        // 2: sunucu kimliği doğrulanamazsa denetim sorar (ev bilgisayarlarının kendi imzalı sertifikası).
+        adv.set("AuthenticationLevel", 2i32);
+        adv.set("RedirectClipboard", true);
+        adv.set("EnableAutoReconnect", true);
+        if !pc.user.is_empty() {
+            if let Some(secret) = rdp::read_password(&pc.addr, &pc.user) {
+                if let Err(e) = adv.put_secret("ClearTextPassword", &secret) {
+                    util::log(&format!("Uzak Masaüstü: kayıtlı parola denetime verilemedi ({:#010x}).", e.code().0));
+                }
+            }
+        }
+    } else {
+        util::log("Uzak Masaüstü: AdvancedSettings2 alınamadı.");
+    }
+    if !d.call("Connect", &mut []) {
+        util::log("Uzak Masaüstü: Connect çağrısı başarısız.");
+        with(hwnd, |s| s.conn = Conn::Down);
+        let _ = ShowWindow(ax, SW_HIDE);
+        hub::invalidate(hwnd);
+    }
+    SetTimer(hwnd, TIMER_STATUS, STATUS_MS, None);
+    focus(hwnd);
+}
+
+/// 500 ms'de bir: `Connected` (0 kopuk, 1 bağlı, 2 bağlanıyor).
+unsafe fn poll(hwnd: HWND) {
+    let Some((disp, ax, conn, started, closing)) = with(hwnd, |s| (s.disp.clone(), s.ax, s.conn, s.started, s.closing)) else {
+        let _ = KillTimer(hwnd, TIMER_STATUS);
+        return;
+    };
+    let d = Disp(disp);
+    // Okunamadıysa (Invoke hatası) bu tur atlanır: "kopuk" sayılmaz.
+    let state = d.get_i32("Connected");
+    if let Some(at) = closing {
+        if state == Some(0) || at.elapsed() > CLOSE_WAIT {
+            destroy(hwnd);
+        }
+        return;
+    }
+    let Some(state) = state else { return };
+    match state {
+        1 if conn != Conn::Connected => {
+            with(hwnd, |s| {
+                s.conn = Conn::Connected;
+                s.ever = true;
+            });
+            let _ = ShowWindow(ax, SW_SHOW);
+            // Bu bilgisayarın ölçeği (DPI) uzak oturuma da verilir; yazılar küçük kalmasın.
+            resize_session(hwnd);
+            focus(hwnd);
+            hub::invalidate(hwnd);
+        }
+        2 if conn == Conn::Connected => {
+            // Denetim kendiliğinden yeniden bağlanıyor (kısa ağ kopması).
+            with(hwnd, |s| s.conn = Conn::Connecting);
+        }
+        0 if conn != Conn::Down && started.elapsed() > GRACE => {
+            let reason = d.get_i32("ExtendedDisconnectReason").unwrap_or(0);
+            util::log(&format!("Uzak Masaüstü oturumu kapandı (ek neden {reason})."));
+            with(hwnd, |s| s.conn = Conn::Down);
+            if GetFocus() == ax || IsChild(ax, GetFocus()).as_bool() {
+                let _ = SetFocus(hwnd);
+            }
+            let _ = ShowWindow(ax, SW_HIDE);
+            hub::invalidate(hwnd);
+        }
+        _ => {}
+    }
+}
+
+/// Pencere boyutu değişti: uzak masaüstünün çözünürlüğü ve ölçeği de değişir (Windows 8.1 ve sonrası;
+/// desteklemeyen oturumda SmartSizing ölçekler).
+unsafe fn resize_session(hwnd: HWND) {
+    let Some((disp, conn, scale)) = with(hwnd, |s| (s.disp.clone(), s.conn, s.scale)) else { return };
+    if conn != Conn::Connected {
+        return;
+    }
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let (w, h) = (width(&rc).clamp(200, 8192) & !1, height(&rc).clamp(200, 8192) & !1);
+    let (desktop, device) = scale_factors(scale);
+    // UpdateSessionDisplaySettings(genişlik, yükseklik, fiziksel genişlik, fiziksel yükseklik, yön, masaüstü
+    // ölçeği, aygıt ölçeği): ters sırada.
+    let mut args = [
+        VARIANT::from(device),
+        VARIANT::from(desktop),
+        VARIANT::from(0i32),
+        VARIANT::from(millimeters(h, scale)),
+        VARIANT::from(millimeters(w, scale)),
+        VARIANT::from(h),
+        VARIANT::from(w),
+    ];
+    if Disp(disp).call("UpdateSessionDisplaySettings", &mut args) {
+        with(hwnd, |s| s.aspect = w as f32 / h.max(1) as f32);
+    }
+}
+
+/// "Bağlantıyı kes": pencere hemen gizlenir, oturum kapanınca (ya da en geç 5 sn sonra) kaldırılır.
+unsafe fn close(hwnd: HWND) {
+    let Some(disp) = with(hwnd, |s| {
+        s.closing = Some(Instant::now());
+        s.disp.clone()
+    }) else {
+        return;
+    };
+    hide(hwnd);
+    rdp::sessions_changed();
+    let d = Disp(disp);
+    // Durum okunamasa da kesmek denenir; kesme isteği gittiyse kapanış zamanlayıcıyla beklenir.
+    if d.get_i32("Connected") != Some(0) && d.call("Disconnect", &mut []) {
+        SetTimer(hwnd, TIMER_STATUS, STATUS_MS, None);
+    } else {
+        destroy(hwnd);
+    }
+}
+
+/// Oturum listeden çıkar; önce kendi başvurumuz bırakılır, denetimi pencereyle birlikte ATL bırakır.
+unsafe fn destroy(hwnd: HWND) {
+    let Some(s) = SESSIONS.with(|c| {
+        let mut v = c.try_borrow_mut().ok()?;
+        let i = v.iter().position(|s| s.hwnd == hwnd)?;
+        Some(v.remove(i))
+    }) else {
+        return;
+    };
+    for id in [TIMER_STATUS, TIMER_BAR, TIMER_RESIZE] {
+        let _ = KillTimer(hwnd, id);
+    }
+    s.fonts.delete();
+    let bar = s.bar;
+    drop(s);
+    if !bar.is_invalid() {
+        let _ = DestroyWindow(bar);
+    }
+    let _ = DestroyWindow(hwnd);
+    rdp::sessions_changed();
+    taskbar::refresh();
+}
+
+unsafe fn full_screen(hwnd: HWND) {
+    hide_bar(hwnd);
+    // Yalnız bağlıyken: bağlanırken ya da kopukken denetimin tam ekranı boş bir siyah ekran olurdu.
+    let Some(disp) = with(hwnd, |s| (s.conn == Conn::Connected).then(|| s.disp.clone())).flatten() else { return };
+    // Denetimin kendi tam ekranı: kendi bağlantı çubuğuyla geri dönülür; Windows tuşu kısayolları uzağa gider.
+    if !Disp(disp).set("FullScreen", true) {
+        util::log("Uzak Masaüstü: tam ekrana geçilemedi.");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Çerçeve penceresi.
+
+fn overlay_buttons(w: f32, h: f32, s: f32) -> [(Btn, [f32; 4]); 2] {
+    let (bw, y0) = (150.0 * s, h / 2.0 + 34.0 * s);
+    let mid = w / 2.0;
+    [
+        (Btn::Reconnect, [mid - 6.0 * s - bw, y0, mid - 6.0 * s, y0 + 38.0 * s]),
+        (Btn::Close, [mid + 6.0 * s, y0, mid + 6.0 * s + bw, y0 + 38.0 * s]),
+    ]
+}
+
+fn client(hwnd: HWND) -> (f32, f32) {
+    let mut rc = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rc);
+    }
+    (width(&rc) as f32, height(&rc) as f32)
+}
+
+impl Session {
+    fn overlay_hit(&self, x: i32, y: i32) -> Option<Btn> {
+        if self.conn != Conn::Down {
+            return None;
+        }
+        let (w, h) = client(self.hwnd);
+        overlay_buttons(w, h, self.scale).into_iter().find(|(_, b)| hit(b, x, y)).map(|(k, _)| k)
+    }
+
+    /// Kopukken: hesap adı, durum, ipucu ve düğmeler. Bağlıyken denetim iç alanı kaplar; arkası siyah.
+    unsafe fn paint(&self) {
+        let (wf, hf) = client(self.hwnd);
+        if wf <= 0.0 || hf <= 0.0 {
+            return;
+        }
+        let p = palette(false);
+        let s = self.scale;
+        let mut c = Canvas::new(wf as usize, hf as usize);
+        if self.conn != Conn::Down {
+            c.fill_background([0.0, 0.0, 0.0], 1.0);
+            hub::blit(self.hwnd, wf as i32, hf as i32, &c, |_| {});
+            return;
+        }
+        c.fill_background(p.bg, 1.0);
+        let buttons = overlay_buttons(wf, hf, s);
+        for (k, b) in buttons {
+            let alpha = if self.pressed == Some(k) { 0.75 } else if self.hover == Some(k) { 0.88 } else { 1.0 };
+            card_bg_alpha(&mut c, b, if k == Btn::Reconnect { p.accent } else { p.field }, 8.0 * s, alpha);
+        }
+        let f = &self.fonts;
+        let (x0, x1, cy) = (24.0 * s, wf - 24.0 * s, hf / 2.0);
+        hub::blit(self.hwnd, wf as i32, hf as i32, &c, |mem| {
+            text(mem, f.title, p.text, &self.title, [x0, cy - 76.0 * s, x1, cy - 46.0 * s], DT_CENTER | DT_END_ELLIPSIS);
+            let msg = if self.ever { t("Bağlantı kesildi.", "Disconnected.") } else { t("Bağlanılamadı.", "Could not connect.") };
+            text(mem, f.body, p.text, msg, [x0, cy - 44.0 * s, x1, cy - 20.0 * s], DT_CENTER);
+            if !self.ever {
+                let hint = t(
+                    "Bilgisayar açık ve Uzak Masaüstü etkin mi; kullanıcı adı ve parola doğru mu?",
+                    "Is the computer on with Remote Desktop enabled, and are the user name and password correct?",
+                );
+                let old = SelectObject(mem, f.small);
+                SetTextColor(mem, hub::colorref(p.secondary));
+                let mut r = hub::to_rect(&[(wf / 2.0 - 220.0 * s).max(x0), cy - 16.0 * s, (wf / 2.0 + 220.0 * s).min(x1), cy + 28.0 * s]);
+                let mut wide: Vec<u16> = hint.encode_utf16().collect();
+                DrawTextW(mem, &mut wide, &mut r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+                SelectObject(mem, old);
+            }
+            text(mem, f.body, [1.0, 1.0, 1.0], t("Yeniden bağlan", "Reconnect"), buttons[0].1, DT_CENTER);
+            text(mem, f.body, p.text, t("Kapat", "Close"), buttons[1].1, DT_CENTER);
+        });
+    }
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            with(hwnd, |s| s.paint());
+            let mut ps = PAINTSTRUCT::default();
+            BeginPaint(hwnd, &mut ps);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let (w, h) = ((lp.0 & 0xFFFF) as i32, ((lp.0 >> 16) & 0xFFFF) as i32);
+            if let Some((ax, conn)) = with(hwnd, |s| (s.ax, s.conn)) {
+                let _ = SetWindowPos(ax, HWND::default(), 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                if conn == Conn::Connected {
+                    SetTimer(hwnd, TIMER_RESIZE, RESIZE_MS, None);
+                }
+            }
+            hub::invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            match wp.0 {
+                TIMER_STATUS => poll(hwnd),
+                TIMER_BAR => bar_tick(hwnd),
+                TIMER_RESIZE => {
+                    let _ = KillTimer(hwnd, TIMER_RESIZE);
+                    resize_session(hwnd);
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            let r = DefWindowProcW(hwnd, msg, wp, lp);
+            if wp.0 & 0xFFFF != 0 {
+                focus(hwnd);
+            }
+            r
+        }
+        WM_SETFOCUS => {
+            if let Some((ax, Conn::Connecting | Conn::Connected)) = with(hwnd, |s| (s.ax, s.conn)) {
+                let _ = SetFocus(ax);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = point(lp);
+            let changed = with(hwnd, |s| {
+                if !s.tracking {
+                    s.tracking = true;
+                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    let _ = TrackMouseEvent(&mut t);
+                }
+                let h = s.overlay_hit(x, y);
+                std::mem::replace(&mut s.hover, h) != h
+            });
+            if changed == Some(true) {
+                hub::invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with(hwnd, |s| {
+                s.tracking = false;
+                s.hover = None;
+            });
+            hub::invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = point(lp);
+            with(hwnd, |s| s.pressed = s.overlay_hit(x, y));
+            SetCapture(hwnd);
+            hub::invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = point(lp);
+            let pressed = with(hwnd, |s| s.pressed.take()).flatten();
+            let _ = ReleaseCapture();
+            let now = with(hwnd, |s| s.overlay_hit(x, y)).flatten();
+            hub::invalidate(hwnd);
+            if let Some(b) = pressed.filter(|_| pressed == now) {
+                act(hwnd, b);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            with(hwnd, |s| s.pressed = None);
+            LRESULT(0)
+        }
+        WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            if IsWindowVisible(hwnd).as_bool() {
+                place(hwnd);
+            }
+            LRESULT(0)
+        }
+        // Alt+F4 ya da görev değiştiricide kapatma: oturum sürer, pencere gizlenir (panelden geri gelir).
+        WM_CLOSE => {
+            hide(hwnd);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+/// Düğme işleri: durum ödünç alınmadan (denetim iletiler ve iletişim kutuları doğurabilir).
+unsafe fn act(hwnd: HWND, b: Btn) {
+    match b {
+        Btn::Reconnect => connect(hwnd),
+        Btn::Close | Btn::Disconnect => close(hwnd),
+        Btn::Full => full_screen(hwnd),
+        Btn::Hide => hide(hwnd),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Şerit: üst kenara gelince açılır, imleç ayrılınca kapanır.
+
+struct BarLayout {
+    w: f32,
+    h: f32,
+    title: [f32; 4],
+    buttons: [(Btn, [f32; 4]); 3],
+}
+
+unsafe fn measure(font: HFONT, s: &str) -> f32 {
+    let dc = GetDC(HWND::default());
+    let old = SelectObject(dc, font);
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    let mut size = SIZE::default();
+    let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
+    SelectObject(dc, old);
+    ReleaseDC(HWND::default(), dc);
+    size.cx as f32
+}
+
+fn bar_labels() -> [(Btn, &'static str); 3] {
+    [(Btn::Full, t("Tam ekran", "Full screen")), (Btn::Disconnect, t("Bağlantıyı kes", "Disconnect")), (Btn::Hide, t("Gizle", "Hide"))]
+}
+
+impl Session {
+    unsafe fn bar_layout(&self) -> BarLayout {
+        let s = self.scale;
+        let (pad, gap, h) = (12.0 * s, 4.0 * s, BAR_H * s);
+        let title_w = measure(self.fonts.name, &self.title).min(240.0 * s);
+        let mut x = pad + title_w + 12.0 * s;
+        let buttons = bar_labels().map(|(k, label)| {
+            let bw = measure(self.fonts.small, label) + 24.0 * s;
+            let b = [x, 5.0 * s, x + bw, h - 5.0 * s];
+            x += bw + gap;
+            (k, b)
+        });
+        BarLayout { w: x - gap + pad / 2.0, h, title: [pad, 0.0, pad + title_w, h], buttons }
+    }
+
+    unsafe fn bar_hit(&self, x: i32, y: i32) -> Option<Btn> {
+        self.bar_layout().buttons.into_iter().find(|(_, b)| hit(b, x, y)).map(|(k, _)| k)
+    }
+
+    unsafe fn paint_bar(&self) {
+        let l = self.bar_layout();
+        let (w, h) = client(self.bar);
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let p = palette(false);
+        let s = self.scale;
+        let mut c = Canvas::new(w as usize, h as usize);
+        c.fill_background(p.card, 1.0);
+        for (k, b) in l.buttons {
+            if self.hover == Some(k) {
+                card_bg_alpha(&mut c, b, p.field, 6.0 * s, if self.pressed == Some(k) { 0.7 } else { 1.0 });
+            }
+        }
+        let f = &self.fonts;
+        let labels = bar_labels();
+        hub::blit(self.bar, w as i32, h as i32, &c, |mem| {
+            text(mem, f.name, p.text, &self.title, l.title, DT_LEFT | DT_END_ELLIPSIS);
+            for ((k, b), (_, label)) in l.buttons.iter().zip(labels) {
+                let color = if *k == Btn::Disconnect { p.danger } else { p.text };
+                text(mem, f.small, color, label, *b, DT_CENTER);
+            }
+        });
+    }
+}
+
+unsafe fn show_bar(hwnd: HWND) {
+    let Some((bar, l)) = with(hwnd, |s| {
+        s.bar_shown = true;
+        s.bar_left = None;
+        s.hover = None;
+        (s.bar, s.bar_layout())
+    }) else {
+        return;
+    };
+    let mut fr = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut fr);
+    let (bw, bh) = (l.w.round() as i32, l.h.round() as i32);
+    let x = fr.left + (width(&fr) - bw) / 2;
+    let _ = SetWindowPos(bar, HWND_TOP, x, fr.top, bw, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    hub::invalidate(bar);
+}
+
+unsafe fn hide_bar(hwnd: HWND) {
+    let Some(bar) = with(hwnd, |s| {
+        s.bar_shown = false;
+        s.bar_left = None;
+        s.bar
+    }) else {
+        return;
+    };
+    let _ = ShowWindow(bar, SW_HIDE);
+}
+
+/// 100 ms'de bir (pencere görünürken): imleç pencerenin üst bandındaysa şerit açılır; şeritten ve banttan
+/// ayrılınca biraz bekleyip kapanır. Basılı fareyle (uzakta sürükleme) açılmaz.
+unsafe fn bar_tick(hwnd: HWND) {
+    let Some((bar, shown, left, closing, scale)) = with(hwnd, |s| (s.bar, s.bar_shown, s.bar_left, s.closing, s.scale)) else { return };
+    if bar.is_invalid() || closing.is_some() || !IsWindowVisible(hwnd).as_bool() {
+        if shown {
+            hide_bar(hwnd);
+        }
+        return;
+    }
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let mut fr = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut fr);
+    // Denetimin kendi tam ekranı ya da başka bir pencere üstteyse bant sayılmaz.
+    let over = GetAncestor(WindowFromPoint(pt), GA_ROOT) == hwnd;
+    let edge = over && pt.y < fr.top + (EDGE * scale).round().max(2.0) as i32 && GetAsyncKeyState(0x01) >= 0;
+    let in_bar = shown && {
+        let mut br = RECT::default();
+        let _ = GetWindowRect(bar, &mut br);
+        util::contains(&br, pt.x, pt.y)
+    };
+    if edge && !shown {
+        show_bar(hwnd);
+    } else if shown && !(edge || in_bar) {
+        match left {
+            None => {
+                with(hwnd, |s| s.bar_left = Some(Instant::now()));
+            }
+            Some(at) if at.elapsed() >= BAR_LINGER => hide_bar(hwnd),
+            _ => {}
+        }
+    } else if shown && left.is_some() {
+        with(hwnd, |s| s.bar_left = None);
+    }
+}
+
+unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            with(bar, |s| s.paint_bar());
+            let mut ps = PAINTSTRUCT::default();
+            BeginPaint(bar, &mut ps);
+            let _ = EndPaint(bar, &ps);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        // Tıklama odağı denetimden almasın.
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            let (x, y) = point(lp);
+            let changed = with(bar, |s| {
+                if !s.bar_tracking {
+                    s.bar_tracking = true;
+                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: bar, dwHoverTime: 0 };
+                    let _ = TrackMouseEvent(&mut t);
+                }
+                let h = s.bar_hit(x, y);
+                std::mem::replace(&mut s.hover, h) != h
+            });
+            if changed == Some(true) {
+                hub::invalidate(bar);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with(bar, |s| {
+                s.bar_tracking = false;
+                s.hover = None;
+            });
+            hub::invalidate(bar);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = point(lp);
+            with(bar, |s| s.pressed = s.bar_hit(x, y));
+            SetCapture(bar);
+            hub::invalidate(bar);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = point(lp);
+            let pressed = with(bar, |s| s.pressed.take()).flatten();
+            let _ = ReleaseCapture();
+            let now = with(bar, |s| s.bar_hit(x, y)).flatten();
+            let frame = GetWindow(bar, GW_OWNER).unwrap_or_default();
+            hub::invalidate(bar);
+            if let (Some(b), true) = (pressed, pressed == now) {
+                act(frame, b);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            with(bar, |s| s.pressed = None);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(bar, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_size_is_a_multiple_of_four_with_a_floor() {
+        assert_eq!(desktop_size(1923, 1081), (1920, 1080));
+        assert_eq!(desktop_size(300, 200), (640, 480));
+        assert_eq!(desktop_size(20000, 9000), (8192, 8192));
+        let (w, h) = desktop_size(1366, 767);
+        assert!(w % 4 == 0 && h % 4 == 0);
+    }
+
+    #[test]
+    fn local_scale_goes_to_the_session() {
+        assert_eq!(scale_factors(1.0), (100, 100));
+        assert_eq!(scale_factors(1.25), (125, 100));
+        assert_eq!(scale_factors(1.5), (150, 140));
+        assert_eq!(scale_factors(2.0), (200, 180));
+        assert_eq!(scale_factors(0.5), (100, 100));
+        assert_eq!(scale_factors(9.0), (500, 180));
+        assert_eq!(millimeters(1920, 1.0), 508);
+        assert_eq!(millimeters(1, 1.0), 10);
+    }
+
+    /// Elle: `cargo test --release --locked activex_host_reads_back_properties -- --ignored --nocapture`.
+    /// Gizli bir pencerede denetimi kurar, özellik yazıp geri okur. Connect ÇAĞIRMAZ (bağlantı kurulmaz).
+    #[test]
+    #[ignore]
+    fn activex_host_reads_back_properties() {
+        use windows::Win32::System::Ole::OleInitialize;
+        unsafe {
+            OleInitialize(None).expect("OleInitialize");
+            let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+            assert!(host().is_some(), "atl.dll / AtlAxWinInit");
+            // Görünmeyen sahip pencere (WS_VISIBLE yok): masaüstünde hiçbir şey açılmaz.
+            let parent =
+                CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 800, 600, HWND::default(), HMENU::default(), instance, None)
+                    .unwrap();
+            let (ax, disp) = create_control(parent, instance).expect("MsTscAx denetimi oluşturulamadı");
+            let d = Disp(disp);
+            println!("Version = {:?}", d.get("Version").and_then(|v| BSTR::try_from(&v).ok()).map(|b| b.to_string()));
+            assert!(d.set("Server", "ayna-deneme.invalid"));
+            assert!(d.set("DesktopWidth", 1024i32));
+            assert!(d.set("DesktopHeight", 768i32));
+            assert!(d.set("ColorDepth", 32i32));
+            let server = d.get("Server").and_then(|v| BSTR::try_from(&v).ok()).map(|b| b.to_string());
+            println!("Server = {server:?}");
+            assert_eq!(server.as_deref(), Some("ayna-deneme.invalid"));
+            assert_eq!(d.get_i32("DesktopWidth"), Some(1024));
+            assert_eq!(d.get_i32("DesktopHeight"), Some(768));
+            assert_eq!(d.get_i32("ColorDepth"), Some(32));
+            assert_eq!(d.get_i32("Connected"), Some(0));
+            println!("DesktopWidth/Height/ColorDepth = 1024/768/32, Connected = 0");
+            let adv = d.get_disp("AdvancedSettings2").expect("AdvancedSettings2");
+            assert!(adv.set("RDPPort", 3390i32));
+            assert!(adv.set("SmartSizing", true));
+            assert_eq!(adv.get_i32("RDPPort"), Some(3390));
+            assert!(matches!(adv.get_i32("SmartSizing"), Some(v) if v != 0), "SmartSizing");
+            println!("RDPPort = 3390, SmartSizing = true");
+            for name in ["EnableCredSspSupport", "AuthenticationLevel", "RedirectClipboard", "EnableAutoReconnect", "ClearTextPassword"] {
+                println!("AdvancedSettings2.{name}: {}", if adv.id(name).is_some() { "var" } else { "YOK" });
+            }
+            for name in ["Connect", "Disconnect", "FullScreen", "FullScreenTitle", "ConnectingText", "UpdateSessionDisplaySettings", "ExtendedDisconnectReason"] {
+                println!("{name}: {}", if d.id(name).is_some() { "var" } else { "YOK" });
+            }
+            assert!(d.id("BoyleBirOzellikYok").is_none());
+            assert!(!d.set("BoyleBirOzellikYok", 1i32));
+            // Sahte parola (gerçek değil): geç bağlamayla yazılabiliyor mu? HRESULT yazdırılır.
+            let fake = rdp::Secret::from_test("test-ayna-123");
+            let r = adv.put_secret("ClearTextPassword", &fake);
+            println!("AdvancedSettings2.ClearTextPassword PUT: {}", match &r { Ok(()) => "S_OK".to_string(), Err(e) => format!("{:#010x}", e.code().0) });
+            assert!(r.is_ok(), "ClearTextPassword yazılamadı");
+            // Bilgi için: betiklenemeyen arayüz de var mı (yalnız QueryInterface, yöntem çağrılmaz).
+            let iid = GUID::from_u128(0xC1E6743A_41C1_4A74_832A_0DD06C1C7A0E);
+            let mut nonscript: *mut c_void = std::ptr::null_mut();
+            let hr = d.0.query(&iid, &mut nonscript);
+            println!("QueryInterface(IMsTscNonScriptable): {:#010x}", hr.0);
+            if !nonscript.is_null() {
+                drop(windows::core::IUnknown::from_raw(nonscript));
+            }
+            assert!(adv.set("EnableCredSspSupport", true));
+            assert!(adv.set("AuthenticationLevel", 2i32));
+            assert!(adv.set("RedirectClipboard", true));
+            drop(adv);
+            drop(d);
+            let _ = DestroyWindow(ax);
+            let _ = DestroyWindow(parent);
+        }
+    }
+}

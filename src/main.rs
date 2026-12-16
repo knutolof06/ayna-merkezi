@@ -26,6 +26,7 @@ mod ocr;
 mod overlay;
 mod pccapture;
 mod rdp;
+mod rdpview;
 mod record;
 mod shortcut;
 mod taskbar;
@@ -117,6 +118,8 @@ fn main() {
         control::stop();
         let _ = ClipCursor(None);
         tray::remove();
+        // Ayna penceresindeki Uzak Masaüstü oturumları düzgünce kesilir.
+        rdpview::shutdown();
         macview::shutdown();
     }
 }

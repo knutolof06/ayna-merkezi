@@ -1,11 +1,14 @@
-//! Uzak Masaüstü (RDP): görev çubuğundaki ikonun açtığı bilgisayar listesi paneli.
+//! Uzak Masaüstü (RDP): görev çubuğundaki ikonun açtığı hesap listesi paneli.
 //!
-//! Bağlantıyı Windows'un kendi istemcisi (mstsc) kurar: her bağlanışta o bilgisayar için bir .rdp
-//! dosyası yazılıp mstsc'ye verilir. Parola burada ne sorulur ne saklanır; mstsc kendisi sorar ve
-//! istenirse Kimlik Bilgisi Yöneticisi'nde tutar. Liste kayıt defterinde (`RdpListesi`), satır başına
-//! `ad\tadres\tkullanıcı\tdonanım adresi`. Panel açıkken her bilgisayarın Uzak Masaüstü kapısına
-//! bağlanılmayı denenerek açık olup olmadığı gösterilir; ağ taraması yerel /24 ağlarında aynı kapıyı
-//! arar. Ağ işleri ayrı iş parçacıklarında: sonuç `PostMessageW` ile arayüze döner, panel donmaz.
+//! Bir hesap = (adres, kullanıcı adı): aynı bilgisayara farklı kullanıcılarla ayrı hesaplar eklenebilir.
+//! Bağlantı Ayna'nın kendi penceresinde açılır (`rdpview`, Windows'un Uzak Masaüstü denetimi); yedek
+//! olarak Windows'un istemcisi (mstsc) de seçilebilir: o yolda bir .rdp dosyası yazılır, parola verilmez.
+//! Parola hesap başına Windows Kimlik Bilgisi Yöneticisi'nde (`Ayna/RDP/kullanıcı@adres`) durur; ne
+//! listeye ne günlüğe ne .rdp dosyasına yazılır. Liste kayıt defterinde (`RdpListesi`), satır başına
+//! `ad\tadres\tkullanıcı\tdonanım adresi`. Panel açıkken her adresin Uzak Masaüstü kapısına bağlanılmayı
+//! denenerek açık olup olmadığı gösterilir (aynı adresteki hesaplar aynı durumu paylaşır); ağ taraması
+//! yerel /24 ağlarında aynı kapıyı arar. Ağ işleri ayrı iş parçacıklarında: sonuç `PostMessageW` ile
+//! arayüze döner, panel donmaz.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -15,10 +18,13 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::Credentials::{
+    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{EM_LIMITTEXT, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -31,14 +37,15 @@ use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, se
 use crate::i18n::{t, tf};
 use crate::taskbar::{self, fill, hex, Canvas, Device, WM_APP_SHOW, WM_APP_TOGGLE};
 use crate::util::{self, height, width};
-use crate::wol;
+use crate::{rdpview, wol};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakMasaustu");
 const LIST_SETTING: PCWSTR = w!("RdpListesi");
 const ENABLED_SETTING: PCWSTR = w!("RdpAcik");
-/// Satıra tıklayınca: 1 pencerede, yoksa tam ekran (en son seçilen).
-const WINDOWED_SETTING: PCWSTR = w!("RdpPencere");
 const DEFAULT_PORT: u16 = 3389;
+/// Form alanları: ad, adres, kullanıcı adı, parola.
+const FIELDS: usize = 4;
+const PASSWORD: usize = 3;
 const MAX_PCS: usize = 64;
 
 /// İş parçacıklarından: çevrimiçi denetimi ya da tarama ilerledi.
@@ -63,20 +70,48 @@ const EMPTY_H: f32 = 112.0;
 const FOOT_H: f32 = 60.0;
 const MARGIN: f32 = 12.0;
 const FIELD_STEP: f32 = 64.0;
-const FORM_H: f32 = TITLE_H + 3.0 * FIELD_STEP + 120.0;
+const FORM_H: f32 = TITLE_H + FIELDS as f32 * FIELD_STEP + 126.0;
 
 // ---------------------------------------------------------------------------------------------
 // Kayıt: saf işlevler.
 
+/// Bir hesap: adres + kullanıcı adı (parola ayrı, Kimlik Bilgisi Yöneticisi'nde).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pc {
+    /// Boş olabilir: o zaman `label` "kullanıcı@adres" gösterir.
     pub name: String,
     /// "ad", "ad:kapı" ya da IPv4.
     pub addr: String,
-    /// İsteğe bağlı; boşsa mstsc sorar.
+    /// İsteğe bağlı; boşsa Windows sorar.
     pub user: String,
-    /// Wake-on-LAN için öğrenilen donanım adresi (boş olabilir).
+    /// Wake-on-LAN için öğrenilen donanım adresi (boş olabilir; adrese ait, aynı adresteki hesaplarca paylaşılır).
     pub mac: String,
+}
+
+impl Pc {
+    /// Listede ve pencere başlığında görünen ad.
+    pub fn label(&self) -> String {
+        match (self.name.is_empty(), self.user.is_empty()) {
+            (false, _) => self.name.clone(),
+            (true, false) => format!("{}@{}", self.user, self.addr),
+            (true, true) => self.addr.clone(),
+        }
+    }
+
+    pub fn key(&self) -> String {
+        account_key(&self.addr, &self.user)
+    }
+}
+
+/// Hesabın tekillik anahtarı: küçük harfli "kullanıcı@adres". Adreste '@' olamaz (`valid_addr`), bu yüzden
+/// "ad@alan.com" biçimli kullanıcı adları da karışmaz.
+pub fn account_key(addr: &str, user: &str) -> String {
+    format!("{}@{}", clean(user).to_lowercase(), clean(addr).to_lowercase())
+}
+
+/// Kimlik Bilgisi Yöneticisi'ndeki hedef adı: hesaba özel ve öngörülebilir (kullanıcı oradan da silebilir).
+pub fn cred_target(addr: &str, user: &str) -> String {
+    format!("Ayna/RDP/{}", account_key(addr, user))
 }
 
 /// Satır sonu ve denetim karakterleri atılır: alan ne kayıttaki satır düzenini ne de .rdp dosyasını
@@ -85,22 +120,28 @@ pub fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')).collect::<String>().trim().to_string()
 }
 
-/// Bozuk ya da adressiz satırlar atlanır; adı boşsa adresi kullanılır.
+/// Bozuk ya da adressiz satırlar atlanır; adı boş kalır (`label`). Eski sürümlerin kaydı (adres tekil,
+/// eksik alanlı satırlar) aynen okunur; aynı hesap iki kez geçiyorsa ilki kalır.
 pub fn parse(list: &str) -> Vec<Pc> {
-    list.lines()
-        .filter_map(|line| {
-            let mut f = line.split('\t').map(clean);
-            let name = f.next().unwrap_or_default();
-            let addr = f.next().unwrap_or_default();
-            let user = f.next().unwrap_or_default();
-            let mac = f.next().filter(|m| wol::parse(m).is_some()).unwrap_or_default();
-            if addr.is_empty() || !valid_addr(&addr) {
-                return None;
-            }
-            Some(Pc { name: if name.is_empty() { addr.clone() } else { name }, addr, user, mac })
-        })
-        .take(MAX_PCS)
-        .collect()
+    let mut out: Vec<Pc> = Vec::new();
+    for line in list.lines() {
+        let mut f = line.split('\t').map(clean);
+        let name = f.next().unwrap_or_default();
+        let addr = f.next().unwrap_or_default();
+        let user = f.next().unwrap_or_default();
+        let mac = f.next().filter(|m| wol::parse(m).is_some()).unwrap_or_default();
+        if addr.is_empty() || !valid_addr(&addr) {
+            continue;
+        }
+        let pc = Pc { name, addr, user, mac };
+        if !out.iter().any(|p| p.key() == pc.key()) {
+            out.push(pc);
+        }
+        if out.len() == MAX_PCS {
+            break;
+        }
+    }
+    out
 }
 
 pub fn serialize(pcs: &[Pc]) -> String {
@@ -122,9 +163,21 @@ pub fn valid_addr(addr: &str) -> bool {
     split_addr(addr).is_some_and(|(h, _)| h.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_')))
 }
 
-/// Kayıttaki ve durum tablosundaki anahtar: büyük/küçük harf farkı yok.
+/// Durum, IP ve donanım adresi tablolarının anahtarı (adres başına; hesaplar paylaşır): büyük/küçük harf
+/// farkı yok.
 fn key(addr: &str) -> String {
     addr.trim().to_lowercase()
+}
+
+/// Denetlenecek adresler: aynı adresteki hesaplar bir kez.
+fn unique_addrs(pcs: &[Pc]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in pcs {
+        if !out.iter().any(|a| key(a) == key(&p.addr)) {
+            out.push(p.addr.clone());
+        }
+    }
+    out
 }
 
 /// .rdp dosyasının içeriği. `window` verilirse pencerede (o boyutta), yoksa tam ekran.
@@ -274,22 +327,138 @@ pub fn summary() -> String {
     }
 }
 
-fn windowed_default() -> bool {
-    util::read_setting(WINDOWED_SETTING) == Some(1)
+/// Gömülü oturum penceresi açıldı ya da kapandı: paneldeki "açık" rozeti güncellensin.
+pub fn sessions_changed() {
+    let h = panel_hwnd();
+    unsafe {
+        if !h.is_invalid() && IsWindowVisible(h).as_bool() {
+            hub::invalidate(h);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bağlanma: .rdp dosyası + mstsc.
+// Parola: Windows Kimlik Bilgisi Yöneticisi, hesap başına.
+
+/// Bellekteki parola (UTF-16, NUL'suz). Tampon bir kez ayrılır ve düşerken tamamı sıfırlanır; `Debug` ve
+/// `Clone` bilerek yok: kazara günlüğe ya da sıfırlanmayan bir kopyaya geçmesin.
+pub struct Secret {
+    buf: Vec<u16>,
+    len: usize,
+}
+
+impl Secret {
+    pub fn as_wide(&self) -> &[u16] {
+        &self.buf[..self.len]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[cfg(test)]
+    pub fn from_test(s: &str) -> Secret {
+        let buf: Vec<u16> = s.encode_utf16().collect();
+        Secret { len: buf.len(), buf }
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        wipe(&mut self.buf);
+    }
+}
+
+/// En iyi çaba sıfırlama: derleyici "artık okunmuyor" diye yazmayı atlamasın.
+pub fn wipe(buf: &mut [u16]) {
+    for x in buf.iter_mut() {
+        unsafe { std::ptr::write_volatile(x, 0) };
+    }
+    std::sync::atomic::compiler_fence(Ordering::SeqCst);
+}
+
+/// Alandaki parola alınır ve alan boşaltılır (metin pencerede kalmasın).
+fn take_password(e: HWND) -> Secret {
+    unsafe {
+        let n = GetWindowTextLengthW(e).max(0) as usize;
+        let mut buf = vec![0u16; n + 1];
+        let got = (GetWindowTextW(e, &mut buf).max(0) as usize).min(n);
+        let _ = SetWindowTextW(e, w!(""));
+        Secret { buf, len: got }
+    }
+}
+
+/// Hesabın parolasını yazar (varsa üstüne). Kullanıcı adı `UserName` alanında, parola blob'da (UTF-16).
+pub fn save_password(addr: &str, user: &str, secret: &Secret) -> bool {
+    let mut target = util::wide(&cred_target(addr, user));
+    let mut name = util::wide(&clean(user));
+    let blob = secret.as_wide();
+    let cred = CREDENTIALW {
+        Type: CRED_TYPE_GENERIC,
+        TargetName: PWSTR(target.as_mut_ptr()),
+        CredentialBlobSize: (blob.len() * 2) as u32,
+        // CredWriteW yalnız okur (kendi kopyasını alır).
+        CredentialBlob: blob.as_ptr() as *mut u8,
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        UserName: PWSTR(name.as_mut_ptr()),
+        ..Default::default()
+    };
+    unsafe { CredWriteW(&cred, 0).is_ok() }
+}
+
+/// Kayıtlı parola (yoksa ya da boşsa `None`). Windows'un döndürdüğü kopya da serbest bırakılmadan sıfırlanır.
+pub fn read_password(addr: &str, user: &str) -> Option<Secret> {
+    let target = util::wide(&cred_target(addr, user));
+    let mut p: *mut CREDENTIALW = std::ptr::null_mut();
+    unsafe {
+        CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, 0, &mut p).ok()?;
+        if p.is_null() {
+            return None;
+        }
+        let c = &*p;
+        let bytes = c.CredentialBlobSize as usize;
+        // Boyut var ama blob yok: bozuk kayıt, parola yok sayılır.
+        if c.CredentialBlob.is_null() && bytes > 0 {
+            CredFree(p as *const _);
+            return None;
+        }
+        let mut buf = vec![0u16; bytes / 2];
+        if !c.CredentialBlob.is_null() {
+            // Blob hizalı olmayabilir: bayt bayt kopyalanır.
+            std::ptr::copy_nonoverlapping(c.CredentialBlob, buf.as_mut_ptr() as *mut u8, buf.len() * 2);
+            for i in 0..bytes {
+                std::ptr::write_volatile(c.CredentialBlob.add(i), 0);
+            }
+        }
+        CredFree(p as *const _);
+        let len = buf.len();
+        Some(Secret { buf, len }).filter(|s| !s.is_empty())
+    }
+}
+
+pub fn has_password(addr: &str, user: &str) -> bool {
+    read_password(addr, user).is_some()
+}
+
+pub fn delete_password(addr: &str, user: &str) {
+    let target = util::wide(&cred_target(addr, user));
+    unsafe {
+        let _ = CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, 0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Yedek bağlanma: .rdp dosyası + mstsc (parola verilmez; Windows kendisi sorar).
 
 fn rdp_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("AynaMerkezi").join("Rdp")
 }
 
-/// Ada adresin kısa özeti eklenir: aynı adlı iki bilgisayar aynı dosyayı paylaşmasın (mstsc dosyayı geç
-/// okursa yanlış bilgisayara bağlanırdı).
+/// Ada hesap anahtarının kısa özeti eklenir: aynı adlı iki hesap aynı dosyayı paylaşmasın (mstsc dosyayı geç
+/// okursa yanlış hesapla bağlanırdı).
 fn rdp_path(pc: &Pc) -> PathBuf {
-    let tag = pc.addr.to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    rdp_dir().join(format!("{} {:06x}.rdp", safe_file_name(&pc.name), tag & 0xFF_FFFF))
+    let tag = pc.key().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    rdp_dir().join(format!("{} {:06x}.rdp", safe_file_name(&pc.label()), tag & 0xFF_FFFF))
 }
 
 /// Pencerede bağlanırken: ikonun monitöründeki çalışma alanının %80'i (4'ün katı).
@@ -590,7 +759,9 @@ struct Panel {
     scroll: f32,
     max_list: f32,
     mode: Mode,
-    edits: [HWND; 3],
+    edits: [HWND; FIELDS],
+    /// Düzenlenen hesabın kayıtlı parolası var mı (alan boş bırakılırsa korunur).
+    has_password: bool,
     error: String,
 }
 
@@ -630,14 +801,16 @@ pub fn create() -> Option<HWND> {
         let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
 
-        let limits = [64usize, 255, 104];
-        let mut edits = [HWND::default(); 3];
+        let limits = [64usize, 255, 104, 256];
+        let mut edits = [HWND::default(); FIELDS];
         for (i, e) in edits.iter_mut().enumerate() {
+            // Parola alanı yıldızlı (kopyalanamaz).
+            let password = if i == PASSWORD { ES_PASSWORD as u32 } else { 0 };
             *e = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("EDIT"),
                 w!(""),
-                WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32 | password),
                 0,
                 0,
                 10,
@@ -671,6 +844,7 @@ pub fn create() -> Option<HWND> {
             max_list: 6.0 * ROW,
             mode: Mode::List,
             edits,
+            has_password: false,
             error: String::new(),
         };
         let font = panel.fonts.body;
@@ -703,7 +877,7 @@ unsafe fn show(hwnd: HWND) {
             p.status.entry(key(&pc.addr)).or_insert(Status::Checking);
         }
         p.refresh_found();
-        p.pcs.iter().map(|pc| pc.addr.clone()).collect::<Vec<_>>()
+        unique_addrs(&p.pcs)
     })
     .unwrap_or_default();
     show_edits(hwnd, false);
@@ -723,6 +897,10 @@ fn hide(hwnd: HWND) {
         }
         let _ = KillTimer(hwnd, TIMER_CHECK);
         let _ = ShowWindow(hwnd, SW_HIDE);
+        // Formda yazılıp kaydedilmeyen parola alanda kalmasın.
+        if let Some(e) = with(|p| p.edits[PASSWORD]) {
+            let _ = SetWindowTextW(e, w!(""));
+        }
     }
     // Biten taramanın sonuçları bir sonraki açılışta eskimiş olur; süren tarama sürer.
     if let Ok(mut s) = SCAN.lock() {
@@ -802,8 +980,8 @@ unsafe fn place_edits(_hwnd: HWND) {
 }
 
 struct FormLayout {
-    labels: [[f32; 4]; 3],
-    fields: [[f32; 4]; 3],
+    labels: [[f32; 4]; FIELDS],
+    fields: [[f32; 4]; FIELDS],
     note: [f32; 4],
     error: [f32; 4],
     cancel: [f32; 4],
@@ -813,14 +991,15 @@ struct FormLayout {
 fn form_layout(s: f32) -> FormLayout {
     let (x0, x1, mid) = (16.0 * s, (W - 16.0) * s, W / 2.0 * s);
     let row = |i: usize| (TITLE_H + i as f32 * FIELD_STEP) * s;
-    let y = (TITLE_H + 3.0 * FIELD_STEP) * s;
+    let y = (TITLE_H + FIELDS as f32 * FIELD_STEP) * s;
     FormLayout {
-        labels: [0, 1, 2].map(|i| [x0 + 2.0 * s, row(i), x1, row(i) + 20.0 * s]),
-        fields: [0, 1, 2].map(|i| [x0, row(i) + 22.0 * s, x1, row(i) + 56.0 * s]),
-        note: [x0 + 2.0 * s, y, x1, y + 36.0 * s],
-        error: [x0 + 2.0 * s, y + 36.0 * s, x1, y + 58.0 * s],
-        cancel: [x0, y + 66.0 * s, mid - 6.0 * s, y + 102.0 * s],
-        save: [mid + 6.0 * s, y + 66.0 * s, x1, y + 102.0 * s],
+        labels: [0, 1, 2, 3].map(|i| [x0 + 2.0 * s, row(i), x1, row(i) + 20.0 * s]),
+        fields: [0, 1, 2, 3].map(|i| [x0, row(i) + 22.0 * s, x1, row(i) + 56.0 * s]),
+        // Not üç satıra kadar sığar (uzun çeviriler).
+        note: [x0 + 2.0 * s, y, x1, y + 44.0 * s],
+        error: [x0 + 2.0 * s, y + 44.0 * s, x1, y + 66.0 * s],
+        cancel: [x0, y + 72.0 * s, mid - 6.0 * s, y + 108.0 * s],
+        save: [mid + 6.0 * s, y + 72.0 * s, x1, y + 108.0 * s],
     }
 }
 
@@ -833,6 +1012,12 @@ fn foot_buttons(s: f32, w: f32, h: f32) -> ([f32; 4], [f32; 4]) {
 fn more_rect(b: &[f32; 4], s: f32) -> [f32; 4] {
     let cy = (b[1] + b[3]) / 2.0;
     [b[2] - 40.0 * s, cy - 16.0 * s, b[2] - 8.0 * s, cy + 16.0 * s]
+}
+
+/// "açık" rozeti: ad satırının hizasında, menü düğmesinin solunda.
+fn open_badge(b: &[f32; 4], s: f32) -> [f32; 4] {
+    let cy = (b[1] + 6.0 * s + (b[1] + b[3]) / 2.0 + 1.0 * s) / 2.0;
+    [b[2] - 96.0 * s, cy - 9.0 * s, b[2] - 46.0 * s, cy + 9.0 * s]
 }
 
 impl Panel {
@@ -1000,7 +1185,10 @@ impl Panel {
         self.error.clear();
         self.hover = None;
         let pc = index.and_then(|i| self.pcs.get(i)).cloned().unwrap_or_default();
-        for (e, v) in self.edits.iter().zip([&pc.name, &pc.addr, &pc.user]) {
+        // Kayıtlı parola alana konmaz: boş bırakılırsa korunur.
+        self.has_password = index.is_some() && !pc.user.is_empty() && has_password(&pc.addr, &pc.user);
+        let empty = String::new();
+        for (e, v) in self.edits.iter().zip([&pc.name, &pc.addr, &pc.user, &empty]) {
             let t = util::wide(v);
             unsafe {
                 let _ = SetWindowTextW(*e, PCWSTR(t.as_ptr()));
@@ -1008,31 +1196,75 @@ impl Panel {
         }
     }
 
-    /// Formu kaydeder; geçersizse hata metni kalır ve false.
+    /// Formu kaydeder; geçersizse hata metni kalır ve false. Parola Kimlik Bilgisi Yöneticisi'ne gider: alan boşsa
+    /// mevcut parola korunur, adres ya da kullanıcı değiştiyse yeni hedefe taşınır.
     fn save_form(&mut self) -> bool {
         let Mode::Form(index) = self.mode else { return false };
-        let [name, addr, user] = self.edits.map(|e| clean(&edit_text(e)));
+        let [name, addr, user] = [0, 1, 2].map(|i| clean(&edit_text(self.edits[i])));
         if !valid_addr(&addr) {
             self.error = t("Adres yazın: bilgisayar adı, IP ya da ad:kapı.", "Enter an address: computer name, IP or name:port.").into();
             return false;
         }
-        let dup = self.pcs.iter().enumerate().any(|(i, p)| Some(i) != index && key(&p.addr) == key(&addr));
+        let new_key = account_key(&addr, &user);
+        let dup = self.pcs.iter().enumerate().any(|(i, p)| Some(i) != index && p.key() == new_key);
         if dup {
-            self.error = t("Bu adres zaten listede.", "This address is already in the list.").into();
+            self.error = t("Bu hesap zaten listede.", "This account is already in the list.").into();
             return false;
         }
         if index.is_none() && self.pcs.len() >= MAX_PCS {
             self.error = t("Liste dolu.", "The list is full.").into();
             return false;
         }
-        let name = if name.is_empty() { split_addr(&addr).map(|h| h.0).unwrap_or_else(|| addr.clone()) } else { name };
+        // Kullanıcısız parola işe yaramaz (Uzak Masaüstü kimin parolası olduğunu bilmez).
+        let typed = unsafe { GetWindowTextLengthW(self.edits[PASSWORD]) } > 0;
+        if typed && user.is_empty() {
+            self.error = t("Parola için kullanıcı adını da yazın.", "Enter a user name to save a password.").into();
+            return false;
+        }
+        let old = index.and_then(|i| self.pcs.get(i)).cloned();
+        // Kullanıcı adı boşaltılırsa kayıtlı parola tutulamaz: sessizce silinmesin, kullanıcı karar versin.
+        if user.is_empty() && old.as_ref().is_some_and(|o| !o.user.is_empty() && has_password(&o.addr, &o.user)) {
+            self.error = t(
+                "Kayıtlı parola kullanıcı adı olmadan tutulamaz; kullanıcı adını yazın.",
+                "A saved password needs a user name; enter the user name.",
+            )
+            .into();
+            return false;
+        }
+        // Alan hemen boşaltılır; tampon düşerken sıfırlanır.
+        let password = take_password(self.edits[PASSWORD]);
+        if !password.is_empty() && !save_password(&addr, &user, &password) {
+            self.error = t("Parola kaydedilemedi.", "Could not save the password.").into();
+            return false;
+        }
+        drop(password);
+        if let Some(old) = &old {
+            if old.key() != new_key {
+                // Eski hedefteki parola yeni hesaba taşınır (yeni parola yazılmadıysa); taşınamazsa silinmez.
+                let moved = match read_password(&old.addr, &old.user) {
+                    Some(s) if !typed && !user.is_empty() => save_password(&addr, &user, &s),
+                    _ => true,
+                };
+                if moved {
+                    delete_password(&old.addr, &old.user);
+                }
+            }
+        }
         match index.and_then(|i| self.pcs.get_mut(i)) {
             Some(pc) => {
                 // Adres değiştiyse eski donanım adresi artık o bilgisayarın değil.
                 let mac = if key(&pc.addr) == key(&addr) { pc.mac.clone() } else { String::new() };
                 *pc = Pc { name, addr, user, mac };
+                // Açık oturum (varsa) yeni ada, adrese ve kullanıcıya geçer; yalnız ad değişse de.
+                if let Some(old) = &old {
+                    rdpview::rekey(&old.key(), pc);
+                }
             }
-            None => self.pcs.push(Pc { name, addr, user, mac: String::new() }),
+            None => {
+                // Aynı adresteki başka bir hesabın öğrendiği donanım adresi bu hesaba da geçer.
+                let mac = self.pcs.iter().find(|p| key(&p.addr) == key(&addr)).map(|p| p.mac.clone()).unwrap_or_default();
+                self.pcs.push(Pc { name, addr, user, mac })
+            }
         }
         save(&self.pcs);
         self.mode = Mode::List;
@@ -1063,7 +1295,7 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let edits = with(|p| p.edits).unwrap_or_default();
                 if let Some(i) = edits.iter().position(|e| *e == hwnd) {
                     let back = GetKeyState(VK_SHIFT.0 as i32) < 0;
-                    let next = if back { (i + 2) % 3 } else { (i + 1) % 3 };
+                    let next = if back { (i + FIELDS - 1) % FIELDS } else { (i + 1) % FIELDS };
                     let _ = SetFocus(edits[next]);
                     SendMessageW(edits[next], EM_SETSEL, WPARAM(0), LPARAM(-1));
                 }
@@ -1084,12 +1316,13 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     CallWindowProcW(prev, hwnd, msg, wp, lp)
 }
 
-/// Bir iş: durum ödünç alınmadan yapılır (menü, soru kutusu, mstsc başka iletiler doğurur).
+/// Bir iş: durum ödünç alınmadan yapılır (menü, soru kutusu, mstsc ve ActiveX başka iletiler doğurur).
 enum Act {
     None,
     Paint,
     Hide,
-    Connect(usize, Option<bool>),
+    /// Hesap; true: Windows'un istemcisinde (mstsc), false: Ayna'nın penceresinde.
+    Connect(usize, bool),
     Menu(usize),
     AddFound(usize),
     Form(Option<usize>),
@@ -1140,7 +1373,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let _ = KillTimer(hwnd, TIMER_CHECK);
                 return LRESULT(0);
             }
-            if let Some(addrs) = with(|p| p.pcs.iter().map(|pc| pc.addr.clone()).collect::<Vec<_>>()) {
+            if let Some(addrs) = with(|p| unique_addrs(&p.pcs)) {
                 start_check(addrs);
             }
             Act::None
@@ -1208,7 +1441,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     return Act::Paint;
                 }
                 match pressed {
-                    Some(Hit::Row(i)) => Act::Connect(i, None),
+                    Some(Hit::Row(i)) => Act::Connect(i, false),
                     Some(Hit::More(i)) => Act::Menu(i),
                     Some(Hit::Found(j)) => Act::AddFound(j),
                     Some(Hit::Add) => Act::Form(None),
@@ -1263,13 +1496,22 @@ unsafe fn run(hwnd: HWND, act: Act) {
         Act::None => {}
         Act::Paint => hub::invalidate(hwnd),
         Act::Hide => hide(hwnd),
-        Act::Connect(i, windowed) => {
+        Act::Connect(i, mstsc) => {
             let Some(pc) = with(|p| p.pcs.get(i).cloned()).flatten() else { return };
-            if let Some(w) = windowed {
-                util::write_setting(WINDOWED_SETTING, u32::from(w));
-            }
             hide(hwnd);
-            connect(&pc, windowed.unwrap_or_else(windowed_default));
+            if mstsc {
+                connect(&pc, true);
+            } else if !rdpview::open(&pc) {
+                // Denetim yok (mstscax kayıtlı değil, atl.dll yok): Windows'un istemcisine düşülür.
+                alert(
+                    HWND::default(),
+                    t(
+                        "Gömülü Uzak Masaüstü bu bilgisayarda açılamadı; Windows'un istemcisi açılıyor.",
+                        "The built-in Remote Desktop could not start on this PC; opening the Windows client instead.",
+                    ),
+                );
+                connect(&pc, true);
+            }
         }
         Act::Menu(i) => menu(hwnd, i),
         Act::AddFound(j) => {
@@ -1278,7 +1520,11 @@ unsafe fn run(hwnd: HWND, act: Act) {
                 if p.pcs.len() >= MAX_PCS {
                     return None;
                 }
-                p.pcs.push(Pc { name: short_host(&name), addr: ip.to_string(), user: String::new(), mac: String::new() });
+                let addr = ip.to_string();
+                if p.pcs.iter().any(|x| x.key() == account_key(&addr, "")) {
+                    return None;
+                }
+                p.pcs.push(Pc { name: short_host(&name), addr, user: String::new(), mac: String::new() });
                 p.status.insert(ip.to_string(), Status::Checking);
                 save(&p.pcs);
                 p.refresh_found();
@@ -1306,7 +1552,7 @@ unsafe fn run(hwnd: HWND, act: Act) {
                 show_edits(hwnd, false);
                 let _ = SetFocus(hwnd);
                 place(hwnd);
-                if let Some(addrs) = with(|p| p.pcs.iter().map(|pc| pc.addr.clone()).collect::<Vec<_>>()) {
+                if let Some(addrs) = with(|p| unique_addrs(&p.pcs)) {
                     start_check(addrs);
                 }
             } else {
@@ -1317,6 +1563,9 @@ unsafe fn run(hwnd: HWND, act: Act) {
             with(|p| {
                 p.mode = Mode::List;
                 p.error.clear();
+                unsafe {
+                    let _ = SetWindowTextW(p.edits[PASSWORD], w!(""));
+                }
             });
             show_edits(hwnd, false);
             let _ = SetFocus(hwnd);
@@ -1325,7 +1574,8 @@ unsafe fn run(hwnd: HWND, act: Act) {
     }
 }
 
-/// Satırın menüsü: bağlan, pencerede/tam ekran, uyandır (donanım adresi biliniyorsa), düzenle, sil.
+/// Satırın menüsü: bağlan (Ayna'nın penceresinde), Windows'un istemcisinde bağlan, uyandır (donanım adresi
+/// biliniyorsa), düzenle, sil.
 unsafe fn menu(hwnd: HWND, i: usize) {
     let Some((pc, ip)) = with(|p| p.pcs.get(i).cloned().map(|pc| (pc.clone(), p.ips.get(&key(&pc.addr)).copied()))).flatten() else {
         return;
@@ -1334,8 +1584,7 @@ unsafe fn menu(hwnd: HWND, i: usize) {
     let mac = wol::parse(&pc.mac);
     let labels = [
         t("Bağlan", "Connect"),
-        t("Pencerede bağlan", "Connect in a window"),
-        t("Tam ekran bağlan", "Connect full screen"),
+        t("Windows'un penceresinde bağlan", "Connect in Windows' own window"),
         t("Uyandır", "Wake"),
         t("Düzenle", "Edit"),
         t("Sil", "Delete"),
@@ -1346,21 +1595,19 @@ unsafe fn menu(hwnd: HWND, i: usize) {
     let _ = AppendMenuW(popup, MF_STRING, 1, item(0));
     let _ = SetMenuDefaultItem(popup, 1, 0);
     let _ = AppendMenuW(popup, MF_STRING, 2, item(1));
-    let _ = AppendMenuW(popup, MF_STRING, 3, item(2));
     let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
     if mac.is_some() {
-        let _ = AppendMenuW(popup, MF_STRING, 4, item(3));
+        let _ = AppendMenuW(popup, MF_STRING, 4, item(2));
     }
-    let _ = AppendMenuW(popup, MF_STRING, 5, item(4));
-    let _ = AppendMenuW(popup, MF_STRING, 6, item(5));
+    let _ = AppendMenuW(popup, MF_STRING, 5, item(3));
+    let _ = AppendMenuW(popup, MF_STRING, 6, item(4));
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     let picked = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None).0;
     let _ = DestroyMenu(popup);
     match picked {
-        1 => run(hwnd, Act::Connect(i, None)),
-        2 => run(hwnd, Act::Connect(i, Some(true))),
-        3 => run(hwnd, Act::Connect(i, Some(false))),
+        1 => run(hwnd, Act::Connect(i, false)),
+        2 => run(hwnd, Act::Connect(i, true)),
         4 => {
             if let Some(m) = mac {
                 let ip = ip.or_else(|| split_addr(&pc.addr).and_then(|(h, _)| h.parse().ok()));
@@ -1374,19 +1621,27 @@ unsafe fn menu(hwnd: HWND, i: usize) {
         }
         5 => run(hwnd, Act::Form(Some(i))),
         6 => {
-            let q = util::wide(&tf("“{}” listeden silinsin mi?", "Remove “{}” from the list?", &[&pc.name]));
+            let q = util::wide(&tf("“{}” listeden silinsin mi?", "Remove “{}” from the list?", &[&pc.label()]));
             MODAL.with(|m| m.set(true));
             let answer = MessageBoxW(hwnd, PCWSTR(q.as_ptr()), w!("Ayna"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
             MODAL.with(|m| m.set(false));
             if answer == IDYES {
-                with(|p| {
-                    if p.pcs.get(i).is_some_and(|x| x.addr == pc.addr) {
+                let removed = with(|p| {
+                    let same = p.pcs.get(i).is_some_and(|x| x.key() == pc.key());
+                    if same {
                         p.pcs.remove(i);
                         save(&p.pcs);
                         p.refresh_found();
                     }
-                });
-                let _ = std::fs::remove_file(rdp_path(&pc));
+                    same
+                })
+                .unwrap_or(false);
+                if removed {
+                    // Hesapla birlikte parolası ve açık oturumu da gider.
+                    delete_password(&pc.addr, &pc.user);
+                    rdpview::close_key(&pc.key());
+                    let _ = std::fs::remove_file(rdp_path(&pc));
+                }
                 place(hwnd);
             }
             let _ = SetForegroundWindow(hwnd);
@@ -1454,6 +1709,8 @@ impl Panel {
         let (top, bottom) = (TITLE_H * s, (TITLE_H + self.list_height()) * s);
         let rows = self.geometry(wf);
         let (online, checking) = if light { (hex(0x34C759), hex(0xFFCC00)) } else { (hex(0x30D158), hex(0xFFD60A)) };
+        // Ayna penceresinde açık oturumu olan hesaplar.
+        let open: Vec<bool> = self.pcs.iter().map(|pc| rdpview::is_open(&pc.key())).collect();
         for (line, b) in &rows {
             let cy = (b[1] + b[3]) / 2.0;
             match *line {
@@ -1469,6 +1726,9 @@ impl Panel {
                         _ => checking,
                     };
                     dot(c, b[0] + 16.0 * s, cy, 4.5 * s, color);
+                    if open[i] {
+                        card_bg_alpha(c, open_badge(b, s), p.accent, 9.0 * s, 0.16);
+                    }
                     let m = more_rect(b, s);
                     let (mx, my) = ((m[0] + m[2]) / 2.0, (m[1] + m[3]) / 2.0);
                     if self.hover == Some(Hit::More(i)) {
@@ -1519,8 +1779,12 @@ impl Panel {
                         let pc = &self.pcs[i];
                         let sub = if pc.user.is_empty() { pc.addr.clone() } else { format!("{} · {}", pc.addr, pc.user) };
                         let right = b[2] - 44.0 * s;
-                        text(mem, f.name, p.text, &pc.name, [tx, b[1] + 6.0 * s, right, cy + 1.0 * s], DT_LEFT | DT_END_ELLIPSIS);
+                        let name_right = if open[i] { open_badge(b, s)[0] - 6.0 * s } else { right };
+                        text(mem, f.name, p.text, &pc.label(), [tx, b[1] + 6.0 * s, name_right, cy + 1.0 * s], DT_LEFT | DT_END_ELLIPSIS);
                         text(mem, f.small, p.secondary, &sub, [tx, cy + 1.0 * s, right, b[3] - 6.0 * s], DT_LEFT | DT_END_ELLIPSIS);
+                        if open[i] {
+                            text(mem, f.small, p.accent, t("açık", "open"), open_badge(b, s), DT_CENTER);
+                        }
                     }
                     Line::Empty => wrap_text(
                         mem,
@@ -1589,11 +1853,30 @@ impl Panel {
         hub::blit(self.hwnd, wf as i32, hf as i32, c, |mem| {
             let title = if index.is_some() { t("Bilgisayarı düzenle", "Edit computer") } else { t("Bilgisayar ekle", "Add a computer") };
             text(mem, f.title, p.text, title, [20.0 * s, 0.0, wf - 20.0 * s, TITLE_H * s], DT_LEFT);
-            let labels = [t("Ad", "Name"), t("Adres (ad, IP ya da ad:kapı)", "Address (name, IP or name:port)"), t("Kullanıcı adı (isteğe bağlı)", "User name (optional)")];
+            let password = if self.has_password {
+                t("Parola (değiştirmek için yazın)", "Password (type to change)")
+            } else {
+                t("Parola (isteğe bağlı)", "Password (optional)")
+            };
+            let labels = [
+                t("Ad", "Name"),
+                t("Adres (ad, IP ya da ad:kapı)", "Address (name, IP or name:port)"),
+                t("Kullanıcı adı (isteğe bağlı)", "User name (optional)"),
+                password,
+            ];
             for (label, b) in labels.iter().zip(l.labels) {
                 text(mem, f.small, p.secondary, label, b, DT_LEFT);
             }
-            wrap_text(mem, f.small, p.secondary, t("Parolayı Windows soracak ve isterseniz hatırlayacak.", "Windows will ask for the password and can remember it."), l.note);
+            wrap_text(
+                mem,
+                f.small,
+                p.secondary,
+                t(
+                    "Parola bu hesaba özel olarak Windows Kimlik Bilgisi Yöneticisi'nde saklanır.",
+                    "The password is stored for this account only, in Windows Credential Manager.",
+                ),
+                l.note,
+            );
             text(mem, f.small, p.danger, &self.error, l.error, DT_LEFT | DT_END_ELLIPSIS);
             text(mem, f.body, p.text, t("İptal", "Cancel"), l.cancel, DT_CENTER);
             text(mem, f.body, [1.0, 1.0, 1.0], t("Kaydet", "Save"), l.save, DT_CENTER);
@@ -1616,9 +1899,83 @@ mod tests {
     }
 
     #[test]
-    fn parse_skips_bad_lines_and_fills_names() {
-        let got = parse("\n\tpc1\t\t\r\nadsız\t\t\t\nİç\tic.local\tÖzge\tbozuk-mac\n");
-        assert_eq!(got, vec![pc("pc1", "pc1", "", ""), pc("İç", "ic.local", "Özge", "")]);
+    fn parse_skips_bad_lines_and_labels_unnamed_accounts() {
+        let got = parse("\n\tpc1\t\t\r\nadsız\t\t\t\nİç\tic.local\tÖzge\tbozuk-mac\n\tofis:3390\tburak\n");
+        assert_eq!(got, vec![pc("", "pc1", "", ""), pc("İç", "ic.local", "Özge", ""), pc("", "ofis:3390", "burak", "")]);
+        assert_eq!(got[0].label(), "pc1");
+        assert_eq!(got[1].label(), "İç");
+        assert_eq!(got[2].label(), "burak@ofis:3390");
+    }
+
+    #[test]
+    fn old_saved_lists_still_load() {
+        // Önceki sürümlerin yazdığı kayıt: dört alan, adı dolu; kullanıcısız ve donanım adressiz satırlar.
+        let old = "Ofis\tofis-pc\tburak\t36:ba:7f:b9:93:a6\nSunucu\t10.0.0.5:3390\t\t\nEv\tev-pc\tÖzge";
+        let got = parse(old);
+        assert_eq!(
+            got,
+            vec![pc("Ofis", "ofis-pc", "burak", "36:ba:7f:b9:93:a6"), pc("Sunucu", "10.0.0.5:3390", "", ""), pc("Ev", "ev-pc", "Özge", "")]
+        );
+        // Yeniden yazınca biçim aynı kalır (eski sürüm de okuyabilir).
+        assert_eq!(serialize(&got).lines().next(), Some("Ofis\tofis-pc\tburak\t36:ba:7f:b9:93:a6"));
+        assert!(serialize(&got).lines().all(|l| l.split('\t').count() == 4));
+    }
+
+    #[test]
+    fn accounts_are_address_plus_user() {
+        // Aynı adres, farklı kullanıcı: ayrı hesaplar; büyük/küçük harf ve boşluk farkı: aynı hesap.
+        assert_ne!(account_key("ofis-pc", "burak"), account_key("ofis-pc", "özge"));
+        assert_eq!(account_key("OFIS-PC", " Burak "), account_key("ofis-pc", "burak"));
+        assert_ne!(account_key("ofis-pc", ""), account_key("ofis-pc", "burak"));
+        assert_eq!(account_key("Ofis-PC:3390", "Admin"), "admin@ofis-pc:3390");
+        // UPN biçimli kullanıcı adı ("a@b.com") anahtarı bozmaz: adreste '@' olamaz, son '@' hep ayırıcıdır.
+        assert!(!valid_addr("b.com@pc"));
+        assert_eq!(account_key("pc", "a@b.com"), "a@b.com@pc");
+
+        let list = "A\tofis-pc\tburak\t\nB\tofis-pc\tözge\t\nC\tOFIS-PC\tBURAK\t\nD\tofis-pc\t\t";
+        let got = parse(list);
+        assert_eq!(got.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["A", "B", "D"], "C, A ile aynı hesap");
+        // Durum ve donanım adresi adrese ait: aynı adres bir kez denetlenir.
+        assert_eq!(unique_addrs(&got), vec!["ofis-pc".to_string()]);
+    }
+
+    #[test]
+    fn credential_targets_are_per_account() {
+        assert_eq!(cred_target("Ofis-PC", "Burak"), "Ayna/RDP/burak@ofis-pc");
+        assert_eq!(cred_target("10.0.0.5:3390", "DOMAIN\\Admin"), "Ayna/RDP/domain\\admin@10.0.0.5:3390");
+        assert_eq!(cred_target("ofis-pc", " burak\r\n"), cred_target("OFIS-PC", "BURAK"));
+        assert_ne!(cred_target("ofis-pc", "burak"), cred_target("ofis-pc", "özge"));
+        assert_ne!(cred_target("ofis-pc", "burak"), cred_target("ev-pc", "burak"));
+    }
+
+    #[test]
+    fn secrets_are_wiped() {
+        let mut buf: Vec<u16> = "gizli".encode_utf16().collect();
+        wipe(&mut buf);
+        assert!(buf.iter().all(|&c| c == 0));
+        let s = Secret::from_test("parola");
+        assert_eq!(String::from_utf16_lossy(s.as_wide()), "parola");
+        assert!(!s.is_empty());
+    }
+
+    /// Elle: `cargo test --release --locked credential_manager_round_trip -- --ignored --nocapture`. Rastgele bir
+    /// test hesabıyla yazar, okur ve SİLER; gerçek hesaplara dokunmaz.
+    #[test]
+    #[ignore]
+    fn credential_manager_round_trip() {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let (addr, user) = ("ayna-test.invalid", format!("ayna-test-{n:x}"));
+        let other = format!("{user}-2");
+        assert!(read_password(addr, &user).is_none());
+        let secret = Secret::from_test("Deneme-Parola-ğüşİ-123");
+        assert!(save_password(addr, &user, &secret));
+        let back = read_password(addr, &user).expect("okunamadı");
+        assert_eq!(back.as_wide(), secret.as_wide());
+        assert!(has_password(addr, &user));
+        assert!(!has_password(addr, &other), "başka hesabın parolası görünmemeli");
+        delete_password(addr, &user);
+        assert!(read_password(addr, &user).is_none(), "silinmedi");
+        println!("Kimlik Bilgisi Yöneticisi: {} yazıldı, okundu, silindi.", cred_target(addr, &user));
     }
 
     #[test]
