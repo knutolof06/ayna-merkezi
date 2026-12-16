@@ -1048,11 +1048,7 @@ unsafe fn place(hwnd: HWND) {
     if !GetMonitorInfoW(mon, &mut info).as_bool() {
         return;
     }
-    let (w, h) = centered_size(&info.rcWork, size_percent(), aspect, util::scale(hwnd));
-    // Monitörün (görev çubuğu dışındaki alanın) ortasında; büyüdükçe dört yana eşit açılır.
-    let work = info.rcWork;
-    let x = work.left + (width(&work) - w) / 2;
-    let y = work.top + (height(&work) - h) / 2;
+    let (x, y, w, h) = bottom_center(&info.rcWork, size_percent(), aspect, util::scale(hwnd));
     let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
     square_when_full(hwnd, size_percent());
     layout(hwnd);
@@ -1062,6 +1058,14 @@ unsafe fn place(hwnd: HWND) {
 pub(crate) unsafe fn square_when_full(hwnd: HWND, pct: u32) {
     let corner = if pct >= SIZE_MAX { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
+}
+
+/// Pencerenin yeri ve boyutu: yatayda ortada, altta görev çubuğuna hafif bir payla yaslı; büyüdükçe yukarı ve
+/// iki yana açılır, %100'de çalışma alanını kaplar.
+pub(crate) fn bottom_center(work: &RECT, pct: u32, aspect: f32, scale: f32) -> (i32, i32, i32, i32) {
+    let (w, h) = centered_size(work, pct, aspect, scale);
+    let gap = (height(work) - h).min((MARGIN * scale) as i32).max(0);
+    (work.left + (width(work) - w) / 2, work.bottom - gap - h, w, h)
 }
 
 /// Pencere boyutu: `pct` çalışma alanı yüksekliğinin yüzdesi, oran Mac ekranınınki. Kenar payı büyüdükçe
@@ -2768,6 +2772,16 @@ mod tests {
             assert!(w * h >= last, "{pct}");
             last = w * h;
         }
+    }
+
+    #[test]
+    fn the_window_sits_at_the_bottom_middle() {
+        let work = RECT { left: 0, top: 0, right: 3840, bottom: 2100 };
+        let (x, y, w, h) = bottom_center(&work, 60, 16.0 / 9.0, 1.0);
+        // Yatayda ortada (tek genişlikte bir piksel sapabilir).
+        assert!((x + w / 2 - 1920).abs() <= 1, "{x} {w}");
+        assert_eq!(y + h, 2100 - MARGIN as i32);
+        assert_eq!(bottom_center(&work, SIZE_MAX, 16.0 / 9.0, 1.0), (0, 0, 3840, 2100));
     }
 
     #[test]

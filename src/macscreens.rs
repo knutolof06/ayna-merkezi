@@ -373,15 +373,13 @@ fn screen_size(index: u8) -> Option<(u16, u16)> {
     macview::with_mac(|m| if mode() == Mode::Mirror { m.screen() } else { m.screen_size(index) }).flatten()
 }
 
-/// Mac penceresi gibi: o monitörün ortasında, ayarlı boyda, görüntünün oranında (%100'de monitörü kaplar).
+/// Mac penceresi gibi: o monitörün alt ortasında, ayarlı boyda, görüntünün oranında (%100'de monitörü kaplar).
 unsafe fn place(hwnd: HWND, index: u8) {
     let Some(monitor) = with(index, |s| s.monitor.clone()) else { return };
     let Some(m) = monitors().into_iter().find(|x| x.name == monitor) else { return };
     let aspect = screen_size(index).map_or(DEFAULT_ASPECT, |(w, h)| w as f32 / h.max(1) as f32);
     let work = m.work;
-    let (w, h) = macview::centered_size(&work, macview::size_percent(), aspect, util::scale(hwnd));
-    let x = work.left + (util::width(&work) - w) / 2;
-    let y = work.top + (util::height(&work) - h) / 2;
+    let (x, y, w, h) = macview::bottom_center(&work, macview::size_percent(), aspect, util::scale(hwnd));
     let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
     macview::square_when_full(hwnd, macview::size_percent());
     layout_video(hwnd);

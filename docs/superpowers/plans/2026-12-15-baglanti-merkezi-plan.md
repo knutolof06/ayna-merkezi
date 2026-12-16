@@ -63,9 +63,15 @@
   fare/sürükleme gönderilmez.
 
 ## Sonraki Adım
-Arka planda: RDP ikonu + paneli (ajan), Mac yardımcısı 6 dil (ajan). Sonra: README çevirileri (5 dil),
-RDP metinlerinin çevirisi (`every_text_has_a_translation` ignore'u kaldır), inceleme, commit, push onayı.
-PC↔PC (4a protokol sunucusu, 4b istemci penceresi, 4c Mac istemcisi) bir sonraki tur; kullanıcıya söylendi.
+v46 yayında (ca96e7a). 2026-12-16 kullanıcı istekleri ve kararları:
+- Mac penceresi tam ortada değil ALT ORTADA, görev çubuğuna hafif payla (`macview::bottom_center`) — yapıldı, commit bekliyor.
+- RDP "Mac ekranı gibi" Ayna'nın kendi penceresinde (MsTscAx ActiveX, atl.dll ile; `src/rdpview.rs`) — ajan yazıyor.
+- RDP'de birden çok hesap; hesap = (adres, kullanıcı); her hesabın kendi parolası (kullanıcı: "rdp için ise her
+  hesabın şifresi var") → Windows Kimlik Bilgisi Yöneticisi'nde hesap başına (`Ayna/RDP/<kullanıcı>@<adres>`).
+  KRİTİK ALAN (kimlik bilgisi): güvenlik incelemesi zorunlu.
+- Görev çubuğunda TÜRE GÖRE ÜÇ İKON (Mac, Uzak Masaüstü, Windows), Ayarlar'da her biri ayrı aç/kapat. Windows ikonu
+  PC↔PC özelliğiyle gelir (henüz yok).
+Sonra: PC↔PC (4a protokol sunucusu `pchost`, 4b istemci penceresi Mac/RDP penceresi gibi, 4c Mac istemcisi) + Windows ikonu.
 
 ## Bitenler
 - 25496bc telefon kaldırma, Ayna adı, logo, Mac penceresi ortada, 6 dil altyapısı
