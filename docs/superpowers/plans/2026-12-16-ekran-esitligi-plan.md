@@ -165,11 +165,11 @@ yine de DPI testleri eklendi.
 - [x] Köşedeki ×: bağlantıyı kesip gizler.
 - [x] Şerit kalkınca bağlantı açılışında bir kez Windows bildirimi: evet.
 - [x] Güven kutusu varsayılan işaretsiz.
-- [ ] Şerit kalkınca yerine **küçük, düğmesiz kalıcı gösterge** (üst ortada ince hap) kabul mü? Simge `^` içine
-      gizlenebildiği ve bildirim bastırılabildiği için gösterge olmadan "sessiz izleme" riski var.
+- [x] Şerit yerine üst ortada küçük, düğmesiz kalıcı gösterge: evet (kullanıcı 2026-12-16).
 
 ## Karar Geçmişi
 - 2026-12-16: Kullanıcı yedi maddeyi verdi; "yaratıcı şekilde planla ama hemen yapma".
+- 2026-12-16: Kullanıcı kalıcı göstergeyi kabul etti: büyük şerit kalkar, üst ortada ince hap + bildirim alanı simgesi.
 - 2026-12-16: Dış teknik inceleme değerlendirildi, plana işlendi (bkz. "Dış inceleme").
 - 2026-12-16: Açık soruların beşi de önerildiği gibi yanıtlandı (harf = ad ilk harfi). 8. madde eklendi: dosya sürükle-bırak RDP/Windows'a (Faz 5).
 
