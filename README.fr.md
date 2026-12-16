@@ -32,13 +32,13 @@
 | | |
 |---|---|
 | 🖥️ **Le Mac dans une fenêtre** | L'écran de votre Mac arrive sur Windows en temps réel (H.264, ou HEVC en 4K pour environ 100 fps). Souris, clavier, presse-papiers, fichiers et son passent dans les deux sens. Aucun serveur de bureau à distance sur le Mac, juste un petit assistant dans la barre des menus. |
-| 🗂️ **Le Bureau à distance, bien rangé** | La liste de vos machines RDP avec un point qui indique en direct si elles sont en ligne, une analyse du réseau qui les trouve pour vous, le Wake-on-LAN et la connexion en un clic via le client Bureau à distance de Windows. Ayna ne voit jamais votre mot de passe. |
+| 🗂️ **Le Bureau à distance, bien rangé** | Vos comptes RDP avec un point qui indique en direct si les machines sont en ligne, une analyse du réseau qui les trouve pour vous et le Wake-on-LAN. Les sessions s'ouvrent dans la fenêtre d'Ayna, comme le Mac. Chaque compte garde son propre mot de passe dans le Gestionnaire d'identification de Windows. |
 | 📍 **Il vit dans la barre des tâches** | Chaque type de connexion a sa propre icône à gauche du bouton Démarrer, sur chaque écran. Un clic pour ouvrir, un autre pour masquer. |
 | 🌍 **Six langues** | English, 中文, हिन्दी, Español, Français, Türkçe. Il prend par défaut la langue de Windows. |
 | 🔒 **Privé par conception** | Réseau local uniquement : pas de cloud, pas de compte. Chaque session utilise des clés neuves (ECDH P-256 + AES-256-GCM) ; les nouveaux appareils sont approuvés sur les deux écrans. |
 | 🔄 **Il se met à jour tout seul** | Chaque version est signée ; les applications vérifient la signature avant de se remplacer. |
 
-<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Un clic sur l'icône du Mac ouvre le Mac au milieu de l'écran ; un clic sur l'icône Bureau à distance ouvre la liste des PC"></p>
+<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Un clic sur l'icône du Mac ouvre le Mac en bas au milieu de l'écran ; un clic sur l'icône Bureau à distance ouvre la liste des PC"></p>
 
 ## Pour commencer
 
@@ -51,7 +51,7 @@
 <details open>
 <summary><b>Voir et contrôler</b></summary>
 
-- Elle s'ouvre au **milieu de l'écran** ; faites glisser le curseur de taille (clic droit sur l'icône du Mac) : elle grandit depuis le centre jusqu'à **remplir l'écran à 100 %**.
+- Elle s'ouvre en **bas au milieu de l'écran**, juste au-dessus de la barre des tâches ; faites glisser le curseur de taille (clic droit sur l'icône du Mac) : elle grandit vers le haut et des deux côtés jusqu'à **remplir l'écran à 100 %**.
 - **Plein écran** (Ctrl+Alt+F) et une **mini-fenêtre** qui reste au premier plan (Ctrl+Alt+K).
 - **Qualité d'image :** Normal (1080p), 2K, 4K, et un mode **120 FPS** en option. En 4K, le Mac passe automatiquement au HEVC quand ce PC sait le décoder (un Apple M4 atteint environ 100 images par seconde en 4K).
 - **Un seul pointeur :** le curseur Windows prend la forme du curseur du Mac, sans aucun décalage. Les jeux qui capturent la souris (Minecraft et consorts) reçoivent le mouvement relatif brut, la caméra tourne donc librement.
@@ -97,11 +97,11 @@
 
 L'icône **Bureau à distance** ouvre la liste de vos machines RDP.
 
-- **Ajoutez** un PC par son nom ou son adresse (et, si vous voulez, un nom d'utilisateur). Les mots de passe sont gérés par le client Bureau à distance de Windows et le Gestionnaire d'identification ; Ayna ne les demande, ne les voit et ne les stocke jamais.
+- **Ajoutez** un compte : le nom ou l'adresse d'un PC, un nom d'utilisateur et, si vous voulez, son mot de passe. Plusieurs comptes sur le même PC restent distincts : chaque mot de passe est enregistré pour ce compte seulement, dans le Gestionnaire d'identification de Windows, jamais dans les réglages, les fichiers ni le journal d'Ayna.
 - **Analyser le réseau :** Ayna cherche dans votre réseau local les machines qui répondent sur le port Bureau à distance et vous propose de les ajouter.
 - **État en direct :** un point vert quand une machine répond, gris quand elle ne répond pas.
 - **La réveiller :** dès qu'Ayna a vu une machine en ligne, il retient son adresse réseau et peut la réveiller par Wake-on-LAN.
-- **Connectez-vous** en plein écran ou dans une fenêtre ; le presse-papiers suit.
+- **Connectez-vous :** la session s'ouvre dans la fenêtre d'Ayna, en bas au milieu de l'écran comme la fenêtre du Mac, et suit le même réglage de taille. Une fine bande en haut propose plein écran, déconnexion et masquage. La fenêtre Bureau à distance de Windows reste là en secours.
 
 Le PC cible doit avoir le Bureau à distance activé (Windows Professionnel, Entreprise ou Server).
 

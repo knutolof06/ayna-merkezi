@@ -32,13 +32,13 @@
 | | |
 |---|---|
 | 🖥️ **El Mac en una ventana** | La pantalla de su Mac llega a Windows en tiempo real (H.264, o HEVC en 4K para unos 100 fps). Ratón, teclado, portapapeles, archivos y sonido van en los dos sentidos. No hace falta ningún servidor de escritorio remoto en el Mac, solo un pequeño asistente en la barra de menús. |
-| 🗂️ **Escritorio remoto, ordenado** | Una lista de sus equipos RDP con un punto que indica en directo si están en línea, un escaneo de red que los encuentra por usted, Wake-on-LAN y conexión con un clic mediante el propio cliente de Escritorio remoto de Windows. Ayna nunca ve su contraseña. |
+| 🗂️ **Escritorio remoto, ordenado** | Sus cuentas RDP con un punto que indica en directo si están en línea, un escaneo de red que encuentra los equipos por usted y Wake-on-LAN. Las sesiones se abren en la propia ventana de Ayna, igual que el Mac. Cada cuenta guarda su propia contraseña en el Administrador de credenciales de Windows. |
 | 📍 **Vive en la barra de tareas** | Cada tipo de conexión tiene su propio icono a la izquierda de Inicio, en cada monitor. Un clic para abrir, otro para ocultar. |
 | 🌍 **Seis idiomas** | English, 中文, हिन्दी, Español, Français, Türkçe. Por defecto usa el idioma de Windows. |
 | 🔒 **Privado desde el diseño** | Solo red local: sin nube y sin cuenta. Cada sesión usa claves nuevas (ECDH P-256 + AES-256-GCM); los dispositivos nuevos se aprueban en las dos pantallas. |
 | 🔄 **Se actualiza solo** | Cada versión va firmada; las aplicaciones comprueban la firma antes de reemplazarse. |
 
-<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Al hacer clic en el icono del Mac, el Mac se abre en el centro de la pantalla; al hacer clic en el icono de Escritorio remoto, se abre la lista de PC"></p>
+<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Al hacer clic en el icono del Mac, el Mac se abre en la parte inferior central de la pantalla; al hacer clic en el icono de Escritorio remoto, se abre la lista de PC"></p>
 
 ## Primeros pasos
 
@@ -51,7 +51,7 @@
 <details open>
 <summary><b>Ver y controlar</b></summary>
 
-- Se abre en el **centro del monitor**; arrastre el control de tamaño (clic derecho en el icono del Mac) y crece desde el centro hasta **llenar la pantalla al 100 %**.
+- Se abre en la **parte inferior central del monitor**, justo encima de la barra de tareas; arrastre el control de tamaño (clic derecho en el icono del Mac) y crece hacia arriba y hacia los dos lados hasta **llenar la pantalla al 100 %**.
 - **Pantalla completa** (Ctrl+Alt+F) y una **miniventana** que se mantiene encima (Ctrl+Alt+K).
 - **Calidad de imagen:** Normal (1080p), 2K, 4K y un modo opcional de **120 FPS**. En 4K el Mac pasa a HEVC automáticamente cuando este PC puede decodificarlo (un Apple M4 llega a unos 100 fotogramas por segundo en 4K).
 - **Un solo puntero:** el cursor de Windows toma la forma del cursor del Mac sin ningún retraso. Los juegos que capturan el ratón (Minecraft y compañía) reciben el movimiento relativo en bruto, así que la cámara gira con libertad.
@@ -97,11 +97,11 @@
 
 El icono de **Escritorio remoto** abre una lista de sus equipos RDP.
 
-- **Agregue** un PC por nombre o dirección (y, si quiere, un nombre de usuario). Las contraseñas las gestionan el propio cliente de Escritorio remoto de Windows y el Administrador de credenciales; Ayna nunca las pide, las ve ni las guarda.
+- **Agregue** una cuenta: el nombre o la dirección de un PC, un nombre de usuario y, si quiere, su contraseña. Varias cuentas del mismo PC se mantienen separadas: cada contraseña se guarda solo para esa cuenta, en el Administrador de credenciales de Windows, nunca en los ajustes, los archivos ni el registro de Ayna.
 - **Escanear la red:** Ayna busca en su red local equipos que respondan en el puerto de Escritorio remoto y le propone agregarlos.
 - **Estado en directo:** un punto verde cuando un equipo responde, gris cuando no.
 - **Despertarlo:** en cuanto Ayna ha visto un equipo en línea, recuerda su dirección de red y puede despertarlo con Wake-on-LAN.
-- **Conéctese** a pantalla completa o en una ventana; el portapapeles viaja con usted.
+- **Conéctese:** la sesión se abre en la propia ventana de Ayna, en la parte inferior central de la pantalla como la ventana del Mac, y sigue el mismo ajuste de tamaño. Una fina franja en el borde superior ofrece pantalla completa, desconectar y ocultar. La ventana de Escritorio remoto de Windows sigue ahí como respaldo.
 
 El PC de destino necesita tener activado Escritorio remoto (Windows Pro, Enterprise o Server).
 

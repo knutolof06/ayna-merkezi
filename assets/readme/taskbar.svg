@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" aria-label="The Mac and Remote Desktop icons sit left of Start; a click opens the Mac in the middle of the screen, another click opens the Remote Desktop list">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" aria-label="The Mac and Remote Desktop icons sit left of Start; a click opens the Mac at the bottom middle of the screen, another click opens the Remote Desktop list">
   <defs>
     <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#1d4ed8"/>
@@ -24,11 +24,13 @@
 
     <!-- Mac penceresi: ortadan büyür, bekler, küçülür (10 sn döngü) -->
     <g filter="url(#shadow)">
-      <g transform="translate(480 185)">
+      <g transform="translate(480 362)">
         <g>
           <animateTransform attributeName="transform" type="scale" dur="10s" repeatCount="indefinite"
             keyTimes="0;0.1;0.18;0.42;0.5;1" values="0;0;1;1;0;0" calcMode="spline"
             keySplines="0 0 1 1;0.2 0.8 0.2 1;0 0 1 1;0.6 0 1 1;0 0 1 1"/>
+          <!-- Pencere alt kenarından büyür: alt orta, görev çubuğunun hemen üstü. -->
+          <g transform="translate(0 -130)">
           <rect x="-230" y="-130" width="460" height="260" rx="14" fill="#0b1220"/>
           <rect x="-222" y="-122" width="444" height="244" rx="9" fill="url(#macScreen)"/>
           <!-- Mac menü çubuğu ve Dock -->
@@ -50,6 +52,7 @@
           <rect x="-136" y="-18" width="140" height="8" rx="4" fill="#e2e8f0"/>
           <rect x="70" y="-60" width="130" height="90" rx="8" fill="#0b1220" opacity="0.55"/>
           <text x="135" y="-8" text-anchor="middle" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" fill="#ffffff">Mac</text>
+          </g>
         </g>
       </g>
     </g>

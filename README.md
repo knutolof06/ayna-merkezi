@@ -32,13 +32,13 @@
 | | |
 |---|---|
 | 🖥️ **Mac in a window** | Your Mac's screen streams to Windows in real time (H.264, or HEVC at 4K for ~100 fps). Mouse, keyboard, clipboard, files and sound go both ways. No remote-desktop server on the Mac, just a tiny menu-bar helper. |
-| 🗂️ **Remote Desktop, organised** | A list of your RDP machines with live online dots, a network scan that finds them for you, Wake-on-LAN and one-click connect through Windows' own Remote Desktop client. Ayna never sees your password. |
+| 🗂️ **Remote Desktop, organised** | Your RDP accounts with live online dots, a network scan that finds machines for you and Wake-on-LAN. Sessions open in Ayna's own window, just like the Mac. Each account keeps its own password in Windows Credential Manager. |
 | 📍 **Lives on the taskbar** | Each kind of connection has its own icon left of Start, on every monitor. Click to open, click again to hide. |
 | 🌍 **Six languages** | English, 中文, हिन्दी, Español, Français, Türkçe. Picks your Windows language by default. |
 | 🔒 **Private by design** | Local network only, no cloud, no account. Every session uses fresh keys (ECDH P-256 + AES-256-GCM); new devices are approved on both screens. |
 | 🔄 **Updates itself** | Every release is signed; the apps check the signature before they replace themselves. |
 
-<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Clicking the Mac icon opens the Mac in the middle of the screen; clicking the Remote Desktop icon opens the list of PCs"></p>
+<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Clicking the Mac icon opens the Mac at the bottom middle of the screen; clicking the Remote Desktop icon opens the list of PCs"></p>
 
 ## Get started
 
@@ -51,7 +51,7 @@
 <details open>
 <summary><b>Seeing and controlling</b></summary>
 
-- Opens in the **middle of the monitor**; drag the size slider (right-click the Mac icon) and it grows from the centre until it **fills the screen at 100%**.
+- Opens at the **bottom middle of the monitor**, just above the taskbar; drag the size slider (right-click the Mac icon) and it grows upwards and to both sides until it **fills the screen at 100%**.
 - **Full screen** (Ctrl+Alt+F) and a **mini window** that stays on top (Ctrl+Alt+K).
 - **Picture quality:** Normal (1080p), 2K, 4K, and an optional **120 FPS** mode. At 4K the Mac switches to HEVC automatically when this PC can decode it (an Apple M4 reaches about 100 frames a second at 4K).
 - **One pointer:** the Windows cursor takes the Mac cursor's shape with zero lag. Games that capture the mouse (Minecraft and friends) get raw relative movement, so the camera turns freely.
@@ -97,11 +97,11 @@
 
 The **Remote Desktop** icon opens a list of your RDP machines.
 
-- **Add** a PC by name or address (and, if you like, a user name). Passwords are handled by Windows' own Remote Desktop client and Credential Manager; Ayna never asks for, sees or stores them.
+- **Add** an account: a PC's name or address, a user name and, if you like, its password. Several accounts on the same PC stay separate: each password is saved for that account only, in Windows Credential Manager, never in Ayna's settings, files or log.
 - **Scan the network:** Ayna looks for machines answering on the Remote Desktop port in your local network and offers to add them.
 - **Live status:** a green dot when a machine answers, grey when it doesn't.
 - **Wake it up:** once Ayna has seen a machine online it remembers its network address and can wake it with Wake-on-LAN.
-- **Connect** full screen or in a window; the clipboard comes along.
+- **Connect:** the session opens in Ayna's own window at the bottom middle of the screen, like the Mac window, and follows the same size setting. A thin strip at the top edge offers full screen, disconnect and hide. Windows' own Remote Desktop window is still there as a fallback.
 
 The target PC needs Remote Desktop turned on (Windows Pro, Enterprise or Server).
 

@@ -32,13 +32,13 @@
 | | |
 |---|---|
 | 🖥️ **Pencerede Mac** | Mac'inizin ekranı Windows'a anlık akar (H.264, 4K'da ise yaklaşık 100 fps için HEVC). Fare, klavye, pano, dosyalar ve ses iki yönlü çalışır. Mac'e uzak masaüstü sunucusu kurulmaz, menü çubuğunda küçük bir yardımcı çalışması yeter. |
-| 🗂️ **Derli toplu Uzak Masaüstü** | RDP makinelerinizin listesi: açık olanlar canlı bir noktayla görünür, ağ taraması onları sizin yerinize bulur, Wake-on-LAN ile uyandırır, Windows'un kendi Uzak Masaüstü istemcisiyle tek tıkla bağlanırsınız. Ayna parolanızı hiç görmez. |
+| 🗂️ **Derli toplu Uzak Masaüstü** | RDP hesaplarınız: açık olanlar canlı bir noktayla görünür, ağ taraması makineleri sizin yerinize bulur, Wake-on-LAN ile uyandırır. Oturumlar Mac gibi Ayna'nın kendi penceresinde açılır. Her hesap kendi parolasını Windows Kimlik Bilgileri Yöneticisi'nde saklar. |
 | 📍 **Görev çubuğunda durur** | Her bağlantı türünün, her monitörde Başlat'ın solunda kendi simgesi var. Açmak için tıklayın, gizlemek için bir daha tıklayın. |
 | 🌍 **Altı dil** | English, 中文, हिन्दी, Español, Français, Türkçe. Varsayılan olarak Windows'un dilini seçer. |
 | 🔒 **Gizlilik baştan düşünüldü** | Yalnız yerel ağ; bulut yok, hesap yok. Her oturum yeni anahtarlarla açılır (ECDH P-256 + AES-256-GCM); yeni cihazlar iki ekranda da onaylanır. |
 | 🔄 **Kendini günceller** | Her sürüm imzalıdır; uygulamalar kendilerini yenilemeden önce imzayı kontrol eder. |
 
-<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Mac simgesine tıklayınca Mac ekranın ortasında açılır; Uzak Masaüstü simgesine tıklayınca bilgisayar listesi açılır"></p>
+<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Mac simgesine tıklayınca Mac ekranın alt ortasında açılır; Uzak Masaüstü simgesine tıklayınca bilgisayar listesi açılır"></p>
 
 ## Başlarken
 
@@ -51,7 +51,7 @@
 <details open>
 <summary><b>Görmek ve yönetmek</b></summary>
 
-- **Monitörün ortasında** açılır; boyut kaydırıcısını sürükleyin (Mac simgesine sağ tıklayın), pencere ortadan büyür ve **%100'de ekranı doldurur**.
+- **Monitörün alt ortasında**, görev çubuğunun hemen üstünde açılır; boyut kaydırıcısını sürükleyin (Mac simgesine sağ tıklayın), pencere yukarı ve iki yana doğru büyür ve **%100'de ekranı doldurur**.
 - **Tam ekran** (Ctrl+Alt+F) ve hep üstte duran bir **mini pencere** (Ctrl+Alt+K).
 - **Görüntü kalitesi:** Normal (1080p), 2K, 4K ve isteğe bağlı **120 FPS** modu. 4K'da, bu bilgisayar çözebiliyorsa Mac kendiliğinden HEVC'ye geçer (Apple M4, 4K'da saniyede yaklaşık 100 kareye çıkar).
 - **Tek imleç:** Windows imleci, Mac imlecinin şeklini hiç gecikmeden alır. Fareyi yakalayan oyunlar (Minecraft ve benzerleri) ham göreli hareketi alır, kamera rahatça döner.
@@ -97,11 +97,11 @@
 
 **Uzak Masaüstü** simgesi RDP makinelerinizin listesini açar.
 
-- Bir bilgisayarı adıyla ya da adresiyle **ekleyin** (isterseniz kullanıcı adıyla birlikte). Parolalarla Windows'un kendi Uzak Masaüstü istemcisi ve Kimlik Bilgileri Yöneticisi ilgilenir; Ayna onları hiç sormaz, görmez, saklamaz.
+- Bir hesap **ekleyin**: bilgisayarın adı ya da adresi, kullanıcı adı ve isterseniz parolası. Aynı bilgisayardaki birden çok hesap ayrı kalır: her parola yalnızca o hesap için, Windows Kimlik Bilgileri Yöneticisi'nde saklanır; Ayna'nın ayarlarına, dosyalarına ya da günlüğüne asla yazılmaz.
 - **Ağı tarayın:** Ayna yerel ağınızda Uzak Masaüstü bağlantı noktasından yanıt veren makineleri arar ve eklemeyi önerir.
 - **Canlı durum:** makine yanıt veriyorsa yeşil, vermiyorsa gri nokta.
 - **Uyandırın:** Ayna bir makineyi bir kez açık gördüğünde ağ adresini hatırlar ve onu Wake-on-LAN ile uyandırabilir.
-- Tam ekran ya da pencerede **bağlanın**; pano da sizinle gelir.
+- **Bağlanın:** oturum Ayna'nın kendi penceresinde, Mac penceresi gibi ekranın alt ortasında açılır ve aynı boyut ayarını izler. Üst kenardaki ince şerit tam ekran, bağlantıyı kesme ve gizleme düğmelerini sunar. Windows'un kendi Uzak Masaüstü penceresi yedek olarak durur.
 
 Hedef bilgisayarda Uzak Masaüstü açık olmalıdır (Windows Pro, Enterprise ya da Server).
 
