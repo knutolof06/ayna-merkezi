@@ -16,7 +16,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
@@ -35,13 +35,16 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, separator, text, Fonts, Palette, WM_MOUSELEAVE};
 use crate::i18n::{t, tf};
-use crate::taskbar::{self, fill, hex, Canvas, Device, WM_APP_SHOW, WM_APP_TOGGLE};
+use crate::taskbar::{self, fill, hex, Canvas, WM_APP_SHOW, WM_APP_TOGGLE};
 use crate::util::{self, height, width};
-use crate::{rdpview, wol};
+use crate::{macview, rdpview, wol};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakMasaustu");
 const LIST_SETTING: PCWSTR = w!("RdpListesi");
+/// Uzak Masaüstü ikonlarının ana anahtarı: kapalıyken hiçbir RDP ikonu (hesaplar, ekleme ikonu) görünmez.
 const ENABLED_SETTING: PCWSTR = w!("RdpAcik");
+/// Görev çubuğunda gösterilmeyen hesapların anahtarları (satır başına bir); liste kaydı değişmesin diye ayrı.
+const HIDDEN_SETTING: PCWSTR = w!("RdpGizliIkonlar");
 const DEFAULT_PORT: u16 = 3389;
 /// Form alanları: ad, adres, kullanıcı adı, parola.
 const FIELDS: usize = 4;
@@ -275,6 +278,22 @@ fn fmt_mac(m: &wol::HwAddr) -> String {
     m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
 }
 
+/// Gizli ikon ayarı: satır başına bir hesap anahtarı; boş ve yinelenen satırlar atlanır, küçük harfe çevrilir.
+pub fn parse_hidden(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in s.lines() {
+        let k = clean(line).to_lowercase();
+        if !k.is_empty() && !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+pub fn serialize_hidden(keys: &[String]) -> String {
+    keys.iter().map(|k| clean(k)).filter(|k| !k.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 // ---------------------------------------------------------------------------------------------
 // Ayarlar.
 
@@ -300,19 +319,76 @@ fn save(pcs: &[Pc]) {
         util::log("Uzak Masaüstü listesi kaydedilemedi.");
     }
     COUNT.with(|c| c.set(Some(pcs.len())));
+    push_taskbar(pcs);
+}
+
+/// Görev çubuğuna güncel hesaplar (her birinin ikonu) bildirilir; ikonlar bir sonraki iletide kurulur.
+fn push_taskbar(pcs: &[Pc]) {
+    taskbar::set_rdp(enabled(), pcs.iter().map(|p| (p.key(), p.label())).collect(), hidden_keys());
+}
+
+fn current_pcs() -> Vec<Pc> {
+    with(|p| p.pcs.clone()).unwrap_or_else(load)
 }
 
 pub fn enabled() -> bool {
     util::read_setting(ENABLED_SETTING) != Some(0)
 }
 
-/// Görev çubuğu ikonunu açar/kapatır (ayarlar penceresinden).
+/// Uzak Masaüstü ikonlarının ana anahtarı (ayarlar penceresinden).
 pub fn set_enabled(on: bool) {
     util::write_setting(ENABLED_SETTING, u32::from(on));
-    taskbar::set_enabled(Device::Rdp, on);
+    push_taskbar(&current_pcs());
     if !on {
         hide(panel_hwnd());
     }
+}
+
+thread_local! {
+    /// Gizli ikon ayarının önbelleği: Ayarlar penceresi yarım saniyede bir okur, kayıt defterine her seferinde gidilmez.
+    static HIDDEN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+fn hidden_keys() -> Vec<String> {
+    if let Some(v) = HIDDEN.with(|h| h.borrow().clone()) {
+        return v;
+    }
+    let v = util::read_text_setting(HIDDEN_SETTING).map(|s| parse_hidden(&s)).unwrap_or_default();
+    HIDDEN.with(|h| *h.borrow_mut() = Some(v.clone()));
+    v
+}
+
+/// Hesabın görev çubuğu ikonu açık mı (ayrı ayar; ana anahtar ayrıca).
+pub fn icon_shown(account: &str) -> bool {
+    !hidden_keys().iter().any(|k| k == account)
+}
+
+/// Hesabın ikonunu görev çubuğunda gösterir ya da kaldırır.
+pub fn set_icon_shown(account: &str, shown: bool) {
+    let mut keys = hidden_keys();
+    keys.retain(|k| k != account);
+    if !shown {
+        keys.push(account.to_lowercase());
+    }
+    write_hidden(keys);
+    push_taskbar(&current_pcs());
+}
+
+/// Gizli ikon ayarını yazar (görev çubuğunu çağıran bildirir).
+fn write_hidden(keys: Vec<String>) {
+    if !util::write_text_setting(HIDDEN_SETTING, &serialize_hidden(&keys)) {
+        util::log("Uzak Masaüstü ikon ayarı kaydedilemedi.");
+    }
+    HIDDEN.with(|h| *h.borrow_mut() = Some(keys));
+}
+
+/// Hesabın anahtarı değişti (düzenlendi): gizliyse yeni anahtarla gizli kalır, eskisi yetim kalmaz.
+pub fn rekey_hidden(keys: &[String], old: &str, new: &str) -> Vec<String> {
+    let mut out: Vec<String> = keys.iter().filter(|k| *k != old).cloned().collect();
+    if keys.iter().any(|k| k == old) && !out.iter().any(|k| k == new) {
+        out.push(new.to_string());
+    }
+    out
 }
 
 /// Ayarlar penceresindeki kısa durum.
@@ -463,7 +539,7 @@ fn rdp_path(pc: &Pc) -> PathBuf {
 
 /// Pencerede bağlanırken: ikonun monitöründeki çalışma alanının %80'i (4'ün katı).
 unsafe fn window_size() -> (i32, i32) {
-    let mon = match taskbar::icon_rect_for(Device::Rdp) {
+    let mon = match taskbar::rdp_icon_rect(None) {
         Some(a) => MonitorFromRect(&a, MONITOR_DEFAULTTOPRIMARY),
         None => {
             let mut pt = POINT::default();
@@ -714,6 +790,8 @@ enum Hit {
     Add,
     Scan,
     Save,
+    /// Giriş ekranında: kaydedip bağlan.
+    Connect,
     Cancel,
 }
 
@@ -763,6 +841,8 @@ struct Panel {
     /// Düzenlenen hesabın kayıtlı parolası var mı (alan boş bırakılırsa korunur).
     has_password: bool,
     error: String,
+    /// Giriş ekranı görünümü: aynı form, Mac'in kod ekranı gibi büyük ve alt ortada; "Bağlan" ve "Yalnız kaydet".
+    setup: bool,
 }
 
 fn with<R>(f: impl FnOnce(&mut Panel) -> R) -> Option<R> {
@@ -846,16 +926,17 @@ pub fn create() -> Option<HWND> {
             edits,
             has_password: false,
             error: String::new(),
+            setup: false,
         };
         let font = panel.fonts.body;
+        let pcs = panel.pcs.clone();
         STATE.with(|c| *c.borrow_mut() = Some(panel));
         for e in edits {
             SendMessageW(e, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(0));
         }
         PANEL.store(hwnd.0 as isize, Ordering::Relaxed);
-        taskbar::set_target(Device::Rdp, hwnd);
-        taskbar::set_view(Device::Rdp, hwnd);
-        taskbar::set_enabled(Device::Rdp, enabled());
+        // Her hesabın kendi görev çubuğu ikonu; hiç hesap yoksa ekleme ikonu.
+        push_taskbar(&pcs);
         Some(hwnd)
     }
 }
@@ -868,6 +949,7 @@ unsafe fn show(hwnd: HWND) {
     let addrs = with(|p| {
         p.pcs = pcs;
         p.mode = Mode::List;
+        p.setup = false;
         p.hover = None;
         p.pressed = None;
         p.scroll = 0.0;
@@ -915,7 +997,11 @@ fn hide(hwnd: HWND) {
 /// İkonun üstüne yerleştirir: sol kenarı ikonla hizalı, boyu içeriğe göre (en çok çalışma alanının
 /// dörtte üçü; fazlası kaydırılır).
 unsafe fn place(hwnd: HWND) {
-    let anchor = taskbar::icon_rect_for(Device::Rdp);
+    if with(|p| p.setup).unwrap_or(false) {
+        place_setup(hwnd);
+        return;
+    }
+    let anchor = taskbar::rdp_icon_rect(None);
     let mon = match anchor {
         Some(a) => MonitorFromRect(&a, MONITOR_DEFAULTTOPRIMARY),
         None => {
@@ -950,6 +1036,45 @@ unsafe fn place(hwnd: HWND) {
     let top_bar = anchor.is_some_and(|a| a.bottom <= work.top + 2);
     let y = if top_bar { work.top + m } else { (work.bottom - m - h).max(work.top) };
     let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+    macview::square_when_full(hwnd, 0);
+    place_edits(hwnd);
+    hub::invalidate(hwnd);
+}
+
+/// Giriş ekranı: Mac penceresinin kod ekranı gibi, RDP ikonunun monitöründe alt ortada ve Mac'in boyut
+/// ayarıyla; form ortada. Form sığmayacak kadar küçükse en az formun boyu.
+unsafe fn place_setup(hwnd: HWND) {
+    let mon = match taskbar::rdp_icon_rect(None) {
+        Some(a) => MonitorFromRect(&a, MONITOR_DEFAULTTOPRIMARY),
+        None => {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY)
+        }
+    };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !GetMonitorInfoW(mon, &mut info).as_bool() {
+        return;
+    }
+    let work = info.rcWork;
+    if !IsWindowVisible(hwnd).as_bool() {
+        let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, work.left + 40, work.top + 40, 100, 100, SWP_NOACTIVATE);
+    }
+    let s = util::scale(hwnd);
+    with(|p| p.rescale(s));
+    let m = info.rcMonitor;
+    let aspect = width(&m) as f32 / height(&m).max(1) as f32;
+    let pct = macview::size_percent();
+    let (mut x, mut y, mut w, mut h) = macview::bottom_center(&work, pct, aspect, s);
+    let (min_w, min_h) = (((W + 48.0) * s) as i32, ((FORM_H + 48.0) * s) as i32);
+    if w < min_w || h < min_h {
+        w = w.max(min_w).min(width(&work));
+        h = h.max(min_h).min(height(&work));
+        x = work.left + (width(&work) - w) / 2;
+        y = (work.bottom - (MARGIN * s) as i32 - h).max(work.top);
+    }
+    let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, x, y, w, h, SWP_NOACTIVATE);
+    macview::square_when_full(hwnd, pct);
     place_edits(hwnd);
     hub::invalidate(hwnd);
 }
@@ -962,8 +1087,8 @@ unsafe fn show_edits(_hwnd: HWND, on: bool) {
 }
 
 unsafe fn place_edits(_hwnd: HWND) {
-    let Some((edits, s)) = with(|p| (p.edits, p.scale)) else { return };
-    let f = form_layout(s);
+    let Some((edits, s, o)) = with(|p| (p.edits, p.scale, p.form_origin())) else { return };
+    let f = form_layout(s, o);
     for (e, b) in edits.iter().zip(f.fields) {
         let cy = (b[1] + b[3]) / 2.0;
         let r = [b[0] + 10.0 * s, cy - 11.0 * s, b[2] - 10.0 * s, cy + 11.0 * s];
@@ -988,10 +1113,11 @@ struct FormLayout {
     save: [f32; 4],
 }
 
-fn form_layout(s: f32) -> FormLayout {
-    let (x0, x1, mid) = (16.0 * s, (W - 16.0) * s, W / 2.0 * s);
-    let row = |i: usize| (TITLE_H + i as f32 * FIELD_STEP) * s;
-    let y = (TITLE_H + FIELDS as f32 * FIELD_STEP) * s;
+/// Formun yerleşimi; `o` formun sol üst köşesi (panelde 0,0; giriş ekranında ortalı).
+fn form_layout(s: f32, o: (f32, f32)) -> FormLayout {
+    let (x0, x1, mid) = (o.0 + 16.0 * s, o.0 + (W - 16.0) * s, o.0 + W / 2.0 * s);
+    let row = |i: usize| o.1 + (TITLE_H + i as f32 * FIELD_STEP) * s;
+    let y = o.1 + (TITLE_H + FIELDS as f32 * FIELD_STEP) * s;
     FormLayout {
         labels: [0, 1, 2, 3].map(|i| [x0 + 2.0 * s, row(i), x1, row(i) + 20.0 * s]),
         fields: [0, 1, 2, 3].map(|i| [x0, row(i) + 22.0 * s, x1, row(i) + 56.0 * s]),
@@ -1012,6 +1138,11 @@ fn foot_buttons(s: f32, w: f32, h: f32) -> ([f32; 4], [f32; 4]) {
 fn more_rect(b: &[f32; 4], s: f32) -> [f32; 4] {
     let cy = (b[1] + b[3]) / 2.0;
     [b[2] - 40.0 * s, cy - 16.0 * s, b[2] - 8.0 * s, cy + 16.0 * s]
+}
+
+/// Giriş ekranının sağ üst köşesindeki kapatma düğmesi.
+fn close_rect(w: f32, s: f32) -> [f32; 4] {
+    [w - 44.0 * s, 14.0 * s, w - 16.0 * s, 42.0 * s]
 }
 
 /// "açık" rozeti: ad satırının hizasında, menü düğmesinin solunda.
@@ -1094,16 +1225,30 @@ impl Panel {
         (width(&rc) as f32, height(&rc) as f32)
     }
 
+    /// Formun sol üst köşesi: panelde (0, 0), giriş ekranında pencerenin ortası.
+    fn form_origin(&self) -> (f32, f32) {
+        if !self.setup {
+            return (0.0, 0.0);
+        }
+        let (w, h) = self.client();
+        let s = self.scale;
+        (((w - W * s) / 2.0).max(0.0), ((h - FORM_H * s) / 2.0).max(0.0))
+    }
+
     fn hit_at(&self, x: i32, y: i32) -> Option<Hit> {
         let s = self.scale;
         let (w, h) = self.client();
         match self.mode {
             Mode::Form(_) => {
-                let f = form_layout(s);
-                if hit(&f.save, x, y) {
-                    Some(Hit::Save)
-                } else if hit(&f.cancel, x, y) {
+                let f = form_layout(s, self.form_origin());
+                // Giriş ekranında sol düğme "Yalnız kaydet", sağdaki "Bağlan"; köşedeki çarpı vazgeçer.
+                let (left, right) = if self.setup { (Hit::Save, Hit::Connect) } else { (Hit::Cancel, Hit::Save) };
+                if self.setup && hit(&close_rect(w, s), x, y) {
                     Some(Hit::Cancel)
+                } else if hit(&f.save, x, y) {
+                    Some(right)
+                } else if hit(&f.cancel, x, y) {
+                    Some(left)
                 } else {
                     None
                 }
@@ -1180,11 +1325,16 @@ impl Panel {
         self.refresh_found();
     }
 
-    fn open_form(&mut self, index: Option<usize>) {
+    /// `prefill`: ağ taramasında bulunan bilgisayarın adı ve adresi (yeni hesap için).
+    fn open_form(&mut self, index: Option<usize>, prefill: Option<(String, String)>) {
         self.mode = Mode::Form(index);
         self.error.clear();
         self.hover = None;
-        let pc = index.and_then(|i| self.pcs.get(i)).cloned().unwrap_or_default();
+        let mut pc = index.and_then(|i| self.pcs.get(i)).cloned().unwrap_or_default();
+        if let (None, Some((name, addr))) = (index, prefill) {
+            pc.name = name;
+            pc.addr = addr;
+        }
         // Kayıtlı parola alana konmaz: boş bırakılırsa korunur.
         self.has_password = index.is_some() && !pc.user.is_empty() && has_password(&pc.addr, &pc.user);
         let empty = String::new();
@@ -1198,28 +1348,28 @@ impl Panel {
 
     /// Formu kaydeder; geçersizse hata metni kalır ve false. Parola Kimlik Bilgisi Yöneticisi'ne gider: alan boşsa
     /// mevcut parola korunur, adres ya da kullanıcı değiştiyse yeni hedefe taşınır.
-    fn save_form(&mut self) -> bool {
-        let Mode::Form(index) = self.mode else { return false };
+    fn save_form(&mut self) -> Option<usize> {
+        let Mode::Form(index) = self.mode else { return None };
         let [name, addr, user] = [0, 1, 2].map(|i| clean(&edit_text(self.edits[i])));
         if !valid_addr(&addr) {
             self.error = t("Adres yazın: bilgisayar adı, IP ya da ad:kapı.", "Enter an address: computer name, IP or name:port.").into();
-            return false;
+            return None;
         }
         let new_key = account_key(&addr, &user);
         let dup = self.pcs.iter().enumerate().any(|(i, p)| Some(i) != index && p.key() == new_key);
         if dup {
             self.error = t("Bu hesap zaten listede.", "This account is already in the list.").into();
-            return false;
+            return None;
         }
         if index.is_none() && self.pcs.len() >= MAX_PCS {
             self.error = t("Liste dolu.", "The list is full.").into();
-            return false;
+            return None;
         }
         // Kullanıcısız parola işe yaramaz (Uzak Masaüstü kimin parolası olduğunu bilmez).
         let typed = unsafe { GetWindowTextLengthW(self.edits[PASSWORD]) } > 0;
         if typed && user.is_empty() {
             self.error = t("Parola için kullanıcı adını da yazın.", "Enter a user name to save a password.").into();
-            return false;
+            return None;
         }
         let old = index.and_then(|i| self.pcs.get(i)).cloned();
         // Kullanıcı adı boşaltılırsa kayıtlı parola tutulamaz: sessizce silinmesin, kullanıcı karar versin.
@@ -1229,17 +1379,22 @@ impl Panel {
                 "A saved password needs a user name; enter the user name.",
             )
             .into();
-            return false;
+            return None;
         }
         // Alan hemen boşaltılır; tampon düşerken sıfırlanır.
         let password = take_password(self.edits[PASSWORD]);
         if !password.is_empty() && !save_password(&addr, &user, &password) {
             self.error = t("Parola kaydedilemedi.", "Could not save the password.").into();
-            return false;
+            return None;
         }
         drop(password);
         if let Some(old) = &old {
             if old.key() != new_key {
+                // Gizli ikon ayarı da yeni anahtara geçer (görev çubuğuna aşağıdaki `save` bildirir).
+                let hidden = hidden_keys();
+                if hidden.contains(&old.key()) {
+                    write_hidden(rekey_hidden(&hidden, &old.key(), &new_key));
+                }
                 // Eski hedefteki parola yeni hesaba taşınır (yeni parola yazılmadıysa); taşınamazsa silinmez.
                 let moved = match read_password(&old.addr, &old.user) {
                     Some(s) if !typed && !user.is_empty() => save_password(&addr, &user, &s),
@@ -1250,6 +1405,7 @@ impl Panel {
                 }
             }
         }
+        let saved = index.unwrap_or(self.pcs.len());
         match index.and_then(|i| self.pcs.get_mut(i)) {
             Some(pc) => {
                 // Adres değiştiyse eski donanım adresi artık o bilgisayarın değil.
@@ -1270,7 +1426,7 @@ impl Panel {
         self.mode = Mode::List;
         self.error.clear();
         self.refresh_found();
-        true
+        Some(saved)
     }
 }
 
@@ -1327,7 +1483,8 @@ enum Act {
     AddFound(usize),
     Form(Option<usize>),
     Scan,
-    Save,
+    /// Formu kaydet; true: ardından bağlan (giriş ekranı).
+    Save(bool),
     Cancel,
 }
 
@@ -1350,8 +1507,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return LRESULT(field_brush(light, &p));
         }
         WM_ACTIVATE => {
-            // Dışarı tıklandı: kapanır (soru kutusu açıkken değil).
-            if wp.0 & 0xFFFF == 0 && !MODAL.with(|m| m.get()) {
+            // Dışarı tıklandı: panel kapanır (soru kutusu açıkken ve giriş ekranında değil).
+            if wp.0 & 0xFFFF == 0 && !MODAL.with(|m| m.get()) && !with(|p| p.setup).unwrap_or(false) {
                 hide(hwnd);
             }
             return LRESULT(0);
@@ -1395,7 +1552,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             Act::Paint
         }
-        WM_APP_SAVE => Act::Save,
+        // Enter: giriş ekranında kaydedip bağlanır.
+        WM_APP_SAVE => Act::Save(with(|p| p.setup).unwrap_or(false)),
         WM_APP_CANCEL => Act::Cancel,
         WM_MOUSEMOVE => with(|p| {
             if !p.tracking {
@@ -1446,7 +1604,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     Some(Hit::Found(j)) => Act::AddFound(j),
                     Some(Hit::Add) => Act::Form(None),
                     Some(Hit::Scan) => Act::Scan,
-                    Some(Hit::Save) => Act::Save,
+                    Some(Hit::Save) => Act::Save(false),
+                    Some(Hit::Connect) => Act::Save(true),
                     Some(Hit::Cancel) => Act::Cancel,
                     None => Act::Paint,
                 }
@@ -1499,46 +1658,21 @@ unsafe fn run(hwnd: HWND, act: Act) {
         Act::Connect(i, mstsc) => {
             let Some(pc) = with(|p| p.pcs.get(i).cloned()).flatten() else { return };
             hide(hwnd);
-            if mstsc {
-                connect(&pc, true);
-            } else if !rdpview::open(&pc) {
-                // Denetim yok (mstscax kayıtlı değil, atl.dll yok): Windows'un istemcisine düşülür.
-                alert(
-                    HWND::default(),
-                    t(
-                        "Gömülü Uzak Masaüstü bu bilgisayarda açılamadı; Windows'un istemcisi açılıyor.",
-                        "The built-in Remote Desktop could not start on this PC; opening the Windows client instead.",
-                    ),
-                );
-                connect(&pc, true);
+            connect_pc(&pc, mstsc);
+        }
+        Act::Menu(i) => {
+            if let Some(k) = with(|p| p.pcs.get(i).map(|x| x.key())).flatten() {
+                account_menu(hwnd, &k, MenuFrom::Panel);
             }
         }
-        Act::Menu(i) => menu(hwnd, i),
+        // Bulunan bilgisayar giriş ekranında adresi dolu açılır (kullanıcı adı ve parola orada yazılır).
         Act::AddFound(j) => {
-            let addrs = with(|p| {
-                let (name, ip) = p.found.get(j).cloned()?;
-                if p.pcs.len() >= MAX_PCS {
-                    return None;
-                }
-                let addr = ip.to_string();
-                if p.pcs.iter().any(|x| x.key() == account_key(&addr, "")) {
-                    return None;
-                }
-                p.pcs.push(Pc { name: short_host(&name), addr, user: String::new(), mac: String::new() });
-                p.status.insert(ip.to_string(), Status::Checking);
-                save(&p.pcs);
-                p.refresh_found();
-                Some(vec![ip.to_string()])
-            })
-            .flatten();
-            if let Some(addrs) = addrs {
-                // Donanım adresi hemen öğrenilsin (uyandırma için).
-                start_check(addrs);
-                place(hwnd);
+            if let Some((name, ip)) = with(|p| p.found.get(j).cloned()).flatten() {
+                open_form_window(None, Some((short_host(&name), ip.to_string())));
             }
         }
         Act::Form(index) => {
-            with(|p| p.open_form(index));
+            with(|p| p.open_form(index, None));
             show_edits(hwnd, true);
             place(hwnd);
             let first = with(|p| p.edits[if index.is_none() { 1 } else { 0 }]).unwrap_or_default();
@@ -1547,67 +1681,290 @@ unsafe fn run(hwnd: HWND, act: Act) {
             SendMessageW(first, EM_SETSEL, WPARAM(0), LPARAM(-1));
         }
         Act::Scan => start_scan(),
-        Act::Save => {
-            if with(|p| p.save_form()) == Some(true) {
-                show_edits(hwnd, false);
-                let _ = SetFocus(hwnd);
-                place(hwnd);
-                if let Some(addrs) = with(|p| unique_addrs(&p.pcs)) {
-                    start_check(addrs);
+        Act::Save(then_connect) => {
+            let Some(i) = with(|p| p.save_form()).flatten() else {
+                hub::invalidate(hwnd);
+                return;
+            };
+            show_edits(hwnd, false);
+            if let Some(addrs) = with(|p| unique_addrs(&p.pcs)) {
+                start_check(addrs);
+            }
+            if with(|p| p.setup).unwrap_or(false) {
+                // Giriş ekranı işini bitirdi: kapanır; "Bağlan" ise hesabın oturumu açılır.
+                hide(hwnd);
+                if then_connect {
+                    run(hwnd, Act::Connect(i, false));
                 }
             } else {
-                hub::invalidate(hwnd);
+                let _ = SetFocus(hwnd);
+                place(hwnd);
             }
         }
         Act::Cancel => {
-            with(|p| {
+            let setup = with(|p| {
                 p.mode = Mode::List;
                 p.error.clear();
                 unsafe {
                     let _ = SetWindowTextW(p.edits[PASSWORD], w!(""));
                 }
-            });
+                p.setup
+            })
+            .unwrap_or(false);
             show_edits(hwnd, false);
-            let _ = SetFocus(hwnd);
-            place(hwnd);
+            if setup {
+                hide(hwnd);
+            } else {
+                let _ = SetFocus(hwnd);
+                place(hwnd);
+            }
         }
     }
 }
 
-/// Satırın menüsü: bağlan (Ayna'nın penceresinde), Windows'un istemcisinde bağlan, uyandır (donanım adresi
-/// biliniyorsa), düzenle, sil.
-unsafe fn menu(hwnd: HWND, i: usize) {
-    let Some((pc, ip)) = with(|p| p.pcs.get(i).cloned().map(|pc| (pc.clone(), p.ips.get(&key(&pc.addr)).copied()))).flatten() else {
+/// Hesap ikonu tıklandı: oturum yoksa bağlanır; öndeyse gizlenir, değilse öne gelir (başka monitördeki
+/// ikondan tıklandıysa oraya taşınır).
+pub fn icon_click(account: &str, moved: bool) {
+    let Some(pc) = with(|p| p.pcs.iter().find(|x| x.key() == account).cloned()).flatten() else { return };
+    if !moved && rdpview::is_front(account) {
+        rdpview::hide_key(account);
+        return;
+    }
+    unsafe { connect_pc(&pc, false) };
+}
+
+/// Ayna'nın penceresinde (`mstsc` false) ya da Windows'un istemcisinde bağlanır. Denetim kurulamazsa
+/// (mstscax kayıtlı değil, atl.dll yok) Windows'un istemcisine düşülür.
+unsafe fn connect_pc(pc: &Pc, mstsc: bool) {
+    if mstsc {
+        connect(pc, true);
+    } else if !rdpview::open(pc) {
+        alert(
+            HWND::default(),
+            t(
+                "Gömülü Uzak Masaüstü bu bilgisayarda açılamadı; Windows'un istemcisi açılıyor.",
+                "The built-in Remote Desktop could not start on this PC; opening the Windows client instead.",
+            ),
+        );
+        connect(pc, true);
+    }
+}
+
+/// Giriş ekranı: yeni hesap (`edit` yok) ya da o hesabı düzenleme. Görev çubuğundaki ekleme ikonu, hesap menüsü
+/// ve Ayarlar açar.
+pub fn open_setup(edit: Option<&str>) {
+    unsafe { open_form_window(edit, None) };
+}
+
+unsafe fn open_form_window(edit: Option<&str>, prefill: Option<(String, String)>) {
+    let hwnd = panel_hwnd();
+    if hwnd.is_invalid() {
+        return;
+    }
+    // Aynı giriş ekranı zaten açıksa yazılanlar silinmez: yalnız öne gelir.
+    let same = IsWindowVisible(hwnd).as_bool()
+        && with(|p| {
+            let want = edit.and_then(|k| p.pcs.iter().position(|x| x.key() == k));
+            p.setup && p.mode == Mode::Form(want) && prefill.is_none() && (edit.is_none() || want.is_some())
+        })
+        .unwrap_or(false);
+    if same {
+        util::bring_front(hwnd);
+        return;
+    }
+    // Panel kapalıyken liste kayıttan tazelenir.
+    let fresh = (!IsWindowVisible(hwnd).as_bool()).then(load);
+    let Some(index) = with(|p| {
+        if let Some(pcs) = fresh {
+            p.pcs = pcs;
+        }
+        p.setup = true;
+        let index = edit.and_then(|k| p.pcs.iter().position(|x| x.key() == k));
+        p.open_form(index, prefill);
+        index
+    }) else {
+        return;
+    };
+    let dark = BOOL::from(!util::light_apps());
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+    let _ = KillTimer(hwnd, TIMER_CHECK);
+    show_edits(hwnd, true);
+    place(hwnd);
+    let _ = ShowWindow(hwnd, SW_SHOW);
+    util::bring_front(hwnd);
+    // Yeni hesapta adresten (bulunan bilgisayarda kullanıcı adından) başlanır.
+    let field = match (index, with(|p| edit_text(p.edits[1]).is_empty()).unwrap_or(true)) {
+        (Some(_), _) => 0,
+        (None, true) => 1,
+        (None, false) => 2,
+    };
+    if let Some(first) = with(|p| p.edits[field]) {
+        let _ = SetFocus(first);
+        SendMessageW(first, EM_SETSEL, WPARAM(0), LPARAM(-1));
+    }
+    taskbar::refresh();
+}
+
+/// Görev çubuğundaki ekleme ikonunun göstergesi için: açık giriş ekranı.
+pub fn setup_window() -> HWND {
+    let h = panel_hwnd();
+    let open = unsafe { !h.is_invalid() && IsWindowVisible(h).as_bool() } && with(|p| p.setup).unwrap_or(false);
+    if open {
+        h
+    } else {
+        HWND::default()
+    }
+}
+
+/// Listeyi (ve isterse ağ taramasını) gösteren panel: Ayarlar'daki "Ağı tara" ve "Tümü".
+pub fn open_panel(scan: bool) {
+    let h = panel_hwnd();
+    if h.is_invalid() {
+        return;
+    }
+    unsafe { show(h) };
+    if scan {
+        start_scan();
+    }
+}
+
+/// Ayarlar penceresindeki hesap satırı.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub key: String,
+    pub label: String,
+    /// "adres · kullanıcı".
+    pub sub: String,
+    /// Uzak Masaüstü kapısı açık mı (bilinmiyorsa yok); aynı adresteki hesaplar paylaşır.
+    pub online: Option<bool>,
+    /// Görev çubuğunda ikonu var mı.
+    pub shown: bool,
+    /// Ayna'da açık oturumu var mı.
+    pub open: bool,
+}
+
+/// Hesap satırları; panel durumu o an ödünçteyse `None` (çağıran eskisini korur).
+pub fn rows() -> Option<Vec<Row>> {
+    let hidden = hidden_keys();
+    with(|p| {
+        p.pcs
+            .iter()
+            .map(|pc| {
+                let k = pc.key();
+                Row {
+                    online: match p.status.get(&key(&pc.addr)) {
+                        Some(Status::Online) => Some(true),
+                        Some(Status::Offline) => Some(false),
+                        _ => None,
+                    },
+                    shown: !hidden.contains(&k),
+                    open: rdpview::is_open(&k),
+                    sub: if pc.user.is_empty() { pc.addr.clone() } else { format!("{} · {}", pc.addr, pc.user) },
+                    label: pc.label(),
+                    key: k,
+                }
+            })
+            .collect()
+    })
+}
+
+thread_local! {
+    static LAST_CHECK: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Ayarlar açıkken: on saniyede bir hesapların çevrimiçi durumu denetlenir (panel kapalı da olsa).
+pub fn check_if_due() {
+    if LAST_CHECK.with(|c| c.get().is_some_and(|t| t.elapsed() < Duration::from_millis(CHECK_EVERY_MS as u64))) {
+        return;
+    }
+    LAST_CHECK.with(|c| c.set(Some(Instant::now())));
+    if let Some(addrs) = with(|p| unique_addrs(&p.pcs)) {
+        start_check(addrs);
+    }
+}
+
+/// Hesap menüsünün açıldığı yer: seçenekler yere göre değişir.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuFrom {
+    Panel,
+    Taskbar,
+    Hub,
+}
+
+/// Hesabın menüsü. Panelde ve Ayarlar'da: bağlan, Windows'un istemcisinde bağlan, uyandır, düzenle, sil.
+/// Görev çubuğunda: bağlan / bağlantıyı kes, uyandır, düzenle, ayarlar, görev çubuğundan kaldır.
+pub fn account_menu(owner: HWND, account: &str, from: MenuFrom) {
+    unsafe { account_menu_inner(owner, account, from) }
+}
+
+unsafe fn account_menu_inner(owner: HWND, account: &str, from: MenuFrom) {
+    let Some((index, pc, ip)) = with(|p| {
+        let i = p.pcs.iter().position(|x| x.key() == account)?;
+        let pc = p.pcs[i].clone();
+        let ip = p.ips.get(&key(&pc.addr)).copied();
+        Some((i, pc, ip))
+    })
+    .flatten() else {
         return;
     };
     let Ok(popup) = CreatePopupMenu() else { return };
     let mac = wol::parse(&pc.mac);
+    let open = rdpview::is_open(account);
+    let taskbar_menu = from == MenuFrom::Taskbar;
     let labels = [
         t("Bağlan", "Connect"),
         t("Windows'un penceresinde bağlan", "Connect in Windows' own window"),
         t("Uyandır", "Wake"),
         t("Düzenle", "Edit"),
         t("Sil", "Delete"),
+        t("Bağlantıyı kes", "Disconnect"),
+        t("Ayarlar", "Settings"),
+        t("Görev çubuğundan kaldır", "Remove from the taskbar"),
     ];
     // Menü metinleri menü yaşadıkça bellekte kalmalı.
     let wide: Vec<Vec<u16>> = labels.iter().map(|l| util::wide(l)).collect();
     let item = |n: usize| PCWSTR(wide[n].as_ptr());
-    let _ = AppendMenuW(popup, MF_STRING, 1, item(0));
-    let _ = SetMenuDefaultItem(popup, 1, 0);
-    let _ = AppendMenuW(popup, MF_STRING, 2, item(1));
+    if taskbar_menu && open {
+        let _ = AppendMenuW(popup, MF_STRING, 7, item(5));
+    } else {
+        let _ = AppendMenuW(popup, MF_STRING, 1, item(0));
+        let _ = SetMenuDefaultItem(popup, 1, 0);
+    }
+    if !taskbar_menu {
+        let _ = AppendMenuW(popup, MF_STRING, 2, item(1));
+    }
     let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
     if mac.is_some() {
         let _ = AppendMenuW(popup, MF_STRING, 4, item(2));
     }
     let _ = AppendMenuW(popup, MF_STRING, 5, item(3));
-    let _ = AppendMenuW(popup, MF_STRING, 6, item(4));
+    if taskbar_menu {
+        let _ = AppendMenuW(popup, MF_STRING, 8, item(6));
+        let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(popup, MF_STRING, 9, item(7));
+    } else {
+        let _ = AppendMenuW(popup, MF_STRING, 6, item(4));
+    }
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
-    let picked = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None).0;
+    // Görev çubuğu ikonu etkinleşmez: menü dışarı tıklanınca kapansın diye önce öne alınır.
+    if taskbar_menu {
+        let _ = SetForegroundWindow(owner);
+    }
+    let picked = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner, None).0;
+    if taskbar_menu {
+        let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
+    }
     let _ = DestroyMenu(popup);
+    let panel = panel_hwnd();
     match picked {
-        1 => run(hwnd, Act::Connect(i, false)),
-        2 => run(hwnd, Act::Connect(i, true)),
+        1 | 2 => {
+            if from == MenuFrom::Panel {
+                hide(panel);
+            }
+            connect_pc(&pc, picked == 2);
+        }
+        7 => rdpview::close_key(account),
         4 => {
             if let Some(m) = mac {
                 let ip = ip.or_else(|| split_addr(&pc.addr).and_then(|(h, _)| h.parse().ok()));
@@ -1616,38 +1973,56 @@ unsafe fn menu(hwnd: HWND, i: usize) {
                 wol::wake_addr(m, ip);
                 // Açılana dek "denetleniyor"; on saniyelik denetim durumu günceller.
                 with(|p| p.status.insert(key(&pc.addr), Status::Checking));
-                hub::invalidate(hwnd);
+                hub::invalidate(panel);
             }
         }
-        5 => run(hwnd, Act::Form(Some(i))),
-        6 => {
-            let q = util::wide(&tf("“{}” listeden silinsin mi?", "Remove “{}” from the list?", &[&pc.label()]));
-            MODAL.with(|m| m.set(true));
-            let answer = MessageBoxW(hwnd, PCWSTR(q.as_ptr()), w!("Ayna"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
-            MODAL.with(|m| m.set(false));
-            if answer == IDYES {
-                let removed = with(|p| {
-                    let same = p.pcs.get(i).is_some_and(|x| x.key() == pc.key());
-                    if same {
-                        p.pcs.remove(i);
-                        save(&p.pcs);
-                        p.refresh_found();
-                    }
-                    same
-                })
-                .unwrap_or(false);
-                if removed {
-                    // Hesapla birlikte parolası ve açık oturumu da gider.
-                    delete_password(&pc.addr, &pc.user);
-                    rdpview::close_key(&pc.key());
-                    let _ = std::fs::remove_file(rdp_path(&pc));
-                }
-                place(hwnd);
-            }
-            let _ = SetForegroundWindow(hwnd);
-        }
+        5 if from == MenuFrom::Panel => run(panel, Act::Form(Some(index))),
+        5 => open_form_window(Some(account), None),
+        6 => delete_account(owner, &pc, from),
+        8 => taskbar::open_hub(),
+        9 => set_icon_shown(account, false),
         _ => {}
     }
+}
+
+/// Hesabı (sorarak) siler: parolası, açık oturumu, .rdp dosyası ve gizli ikon kaydı da gider.
+unsafe fn delete_account(owner: HWND, pc: &Pc, from: MenuFrom) {
+    let q = util::wide(&tf("“{}” listeden silinsin mi?", "Remove “{}” from the list?", &[&pc.label()]));
+    let panel = from == MenuFrom::Panel;
+    if panel {
+        MODAL.with(|m| m.set(true));
+    }
+    let answer = MessageBoxW(owner, PCWSTR(q.as_ptr()), w!("Ayna"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+    if panel {
+        MODAL.with(|m| m.set(false));
+    }
+    if answer == IDYES {
+        let account = pc.key();
+        let removed = with(|p| {
+            let before = p.pcs.len();
+            p.pcs.retain(|x| x.key() != account);
+            let removed = p.pcs.len() != before;
+            if removed {
+                save(&p.pcs);
+                p.refresh_found();
+            }
+            removed
+        })
+        .unwrap_or(false);
+        if removed {
+            delete_password(&pc.addr, &pc.user);
+            rdpview::close_key(&account);
+            let _ = std::fs::remove_file(rdp_path(pc));
+            if !icon_shown(&account) {
+                set_icon_shown(&account, true);
+            }
+        }
+        let h = panel_hwnd();
+        if IsWindowVisible(h).as_bool() {
+            place(h);
+        }
+    }
+    let _ = SetForegroundWindow(owner);
 }
 
 /// Alanların zemin fırçası: tema değişince yenisi.
@@ -1841,18 +2216,35 @@ impl Panel {
 
     unsafe fn paint_form(&self, c: &mut Canvas, p: &Palette, index: Option<usize>, wf: f32) {
         let s = self.scale;
-        let l = form_layout(s);
+        let o = self.form_origin();
+        let l = form_layout(s, o);
+        let (left, right) = if self.setup { (Hit::Save, Hit::Connect) } else { (Hit::Cancel, Hit::Save) };
+        if self.setup {
+            // Giriş ekranı: form bir kartın içinde; sağ üstte kapatma.
+            card_bg(c, [o.0, o.1, o.0 + W * s, o.1 + FORM_H * s], p.card, 14.0 * s);
+            let b = close_rect(wf, s);
+            let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+            if self.hover == Some(Hit::Cancel) {
+                dot(c, cx, cy, 14.0 * s, p.field);
+            }
+            let arm = 5.0 * s;
+            c.draw_in(b, p.secondary, 1.0, |x, y| {
+                let d = taskbar::segment_sdf(x, y, (cx - arm, cy - arm), (cx + arm, cy + arm))
+                    .min(taskbar::segment_sdf(x, y, (cx - arm, cy + arm), (cx + arm, cy - arm)));
+                fill(d - 0.75 * s)
+            });
+        }
         for b in l.fields {
             card_bg(c, b, p.field, 8.0 * s);
         }
         let alpha = |hit: Hit| if self.pressed == Some(hit) { 0.75 } else if self.hover == Some(hit) { 0.88 } else { 1.0 };
-        card_bg_alpha(c, l.cancel, p.field, 8.0 * s, alpha(Hit::Cancel));
-        card_bg_alpha(c, l.save, p.accent, 8.0 * s, alpha(Hit::Save));
+        card_bg_alpha(c, l.cancel, p.field, 8.0 * s, alpha(left));
+        card_bg_alpha(c, l.save, p.accent, 8.0 * s, alpha(right));
         let f = &self.fonts;
         let (_, hf) = self.client();
         hub::blit(self.hwnd, wf as i32, hf as i32, c, |mem| {
             let title = if index.is_some() { t("Bilgisayarı düzenle", "Edit computer") } else { t("Bilgisayar ekle", "Add a computer") };
-            text(mem, f.title, p.text, title, [20.0 * s, 0.0, wf - 20.0 * s, TITLE_H * s], DT_LEFT);
+            text(mem, f.title, p.text, title, [o.0 + 20.0 * s, o.1, o.0 + (W - 20.0) * s, o.1 + TITLE_H * s], DT_LEFT);
             let password = if self.has_password {
                 t("Parola (değiştirmek için yazın)", "Password (type to change)")
             } else {
@@ -1878,8 +2270,13 @@ impl Panel {
                 l.note,
             );
             text(mem, f.small, p.danger, &self.error, l.error, DT_LEFT | DT_END_ELLIPSIS);
-            text(mem, f.body, p.text, t("İptal", "Cancel"), l.cancel, DT_CENTER);
-            text(mem, f.body, [1.0, 1.0, 1.0], t("Kaydet", "Save"), l.save, DT_CENTER);
+            let (left_label, right_label) = if self.setup {
+                (t("Yalnız kaydet", "Save only"), t("Bağlan", "Connect"))
+            } else {
+                (t("İptal", "Cancel"), t("Kaydet", "Save"))
+            };
+            text(mem, f.body, p.text, left_label, l.cancel, DT_CENTER);
+            text(mem, f.body, [1.0, 1.0, 1.0], right_label, l.save, DT_CENTER);
         });
     }
 }
@@ -1946,6 +2343,27 @@ mod tests {
         assert_eq!(cred_target("ofis-pc", " burak\r\n"), cred_target("OFIS-PC", "BURAK"));
         assert_ne!(cred_target("ofis-pc", "burak"), cred_target("ofis-pc", "özge"));
         assert_ne!(cred_target("ofis-pc", "burak"), cred_target("ev-pc", "burak"));
+    }
+
+    #[test]
+    fn hidden_icons_setting_parses() {
+        assert_eq!(parse_hidden(""), Vec::<String>::new());
+        assert_eq!(parse_hidden("Burak@Ofis-PC\r\n\n  \nözge@ev-pc\nburak@ofis-pc\n"), vec!["burak@ofis-pc".to_string(), "özge@ev-pc".to_string()]);
+        let keys = vec!["burak@ofis-pc".to_string(), "@10.0.0.5:3390".to_string()];
+        assert_eq!(parse_hidden(&serialize_hidden(&keys)), keys);
+        // Hesap anahtarıyla aynı biçim: gizlenen hesap görev çubuğu listesinden düşer.
+        let pcs = [pc("", "Ofis-PC", "Burak", ""), pc("", "ev-pc", "", "")];
+        let hidden = parse_hidden(&serialize_hidden(&[pcs[0].key()]));
+        let accounts: Vec<String> = pcs.iter().map(|p| p.key()).collect();
+        assert_eq!(taskbar::device_list(&[], true, &accounts, &hidden, true), vec![taskbar::Device::Rdp("@ev-pc".into()), taskbar::Device::Mac]);
+    }
+
+    #[test]
+    fn hidden_icon_follows_an_edited_account() {
+        let keys = vec!["burak@ofis-pc".to_string(), "@ev-pc".to_string()];
+        assert_eq!(rekey_hidden(&keys, "burak@ofis-pc", "burak@ofis-pc:3390"), vec!["@ev-pc".to_string(), "burak@ofis-pc:3390".to_string()]);
+        // Gizli olmayan hesabın düzenlenmesi ayarı değiştirmez.
+        assert_eq!(rekey_hidden(&keys, "özge@ofis-pc", "özge@ev-pc"), keys);
     }
 
     #[test]

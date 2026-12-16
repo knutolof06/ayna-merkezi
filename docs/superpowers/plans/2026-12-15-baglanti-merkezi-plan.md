@@ -63,15 +63,16 @@
   fare/sürükleme gönderilmez.
 
 ## Sonraki Adım
-v46 yayında (ca96e7a). 2026-12-16 kullanıcı istekleri ve kararları:
-- Mac penceresi tam ortada değil ALT ORTADA, görev çubuğuna hafif payla (`macview::bottom_center`) — yapıldı, commit bekliyor.
-- RDP "Mac ekranı gibi" Ayna'nın kendi penceresinde (MsTscAx ActiveX, atl.dll ile; `src/rdpview.rs`) — ajan yazıyor.
-- RDP'de birden çok hesap; hesap = (adres, kullanıcı); her hesabın kendi parolası (kullanıcı: "rdp için ise her
-  hesabın şifresi var") → Windows Kimlik Bilgisi Yöneticisi'nde hesap başına (`Ayna/RDP/<kullanıcı>@<adres>`).
-  KRİTİK ALAN (kimlik bilgisi): güvenlik incelemesi zorunlu.
-- Görev çubuğunda TÜRE GÖRE ÜÇ İKON (Mac, Uzak Masaüstü, Windows), Ayarlar'da her biri ayrı aç/kapat. Windows ikonu
-  PC↔PC özelliğiyle gelir (henüz yok).
-Sonra: PC↔PC (4a protokol sunucusu `pchost`, 4b istemci penceresi Mac/RDP penceresi gibi, 4c Mac istemcisi) + Windows ikonu.
+v47 yayında (0d2f2bc). 2026-12-16 ikinci istek (kullanıcı ikon kararını DEĞİŞTİRDİ: türe göre üç ikon → HESAP BAŞINA ikon):
+- RDP ikonu: hiç hesap yokken tıklanınca alt ortada Mac kod ekranı gibi bir GİRİŞ EKRANI (adres, kullanıcı, parola, Bağlan).
+- Yeni hesaplar AYARLAR'dan eklenir. HER HESABIN AYRI İKONU (tıklayınca doğrudan o hesaba bağlanır). Her ikon
+  Ayarlar'dan ayrı açılıp kapanır.
+- Windows-to-Windows'un da ayrı ikonu; o da açılıp kapanır.
+Plan: (1) taskbar dinamik cihazlar: `Device::{Mac, Rdp(hesap), RdpSetup, Pc(eş)}` + Ayarlar'da hesap yönetimi ve ikon
+anahtarları + RDP giriş ekranı — RDP ajanında (rdp.rs/rdpview.rs bağlamı onda). (2) Paralel: `src/pchost.rs` Windows
+sunucusu (AYNA2 sunucu tarafı, keşif yanıtı, onay penceresi, pccapture ile görüntü, SendInput, bağlıyken şerit; ayar
+"Bu bilgisayara bağlanılabilsin" VARSAYILAN KAPALI). (3) Sonra: `src/pcview.rs` izleyici (Mac penceresi gibi; `mac.rs`
+`Mac` istemcisinin ayrı örneği), Windows eş hesapları ve ikonları. (4) Güvenlik incelemesi (kritik alan) + push onayı.
 
 ## Bitenler
 - 25496bc telefon kaldırma, Ayna adı, logo, Mac penceresi ortada, 6 dil altyapısı

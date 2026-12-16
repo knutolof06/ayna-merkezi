@@ -4,8 +4,9 @@
 //! Windows 11 uygulamaların Başlat'ın soluna sabitlenmesine izin vermez. Her ikon, sahibi bir
 //! görev çubuğu (`Shell_TrayWnd` ya da ikinci monitörlerdeki `Shell_SecondaryTrayWnd`) olan
 //! katmanlı (layered) bir açılır pencere: sahiplik onu görev çubuğunun hep üstünde tutar, konumu
-//! UI Automation ile okunan o görev çubuğundaki `StartButton` sınırlarından hesaplanır. Sıra
-//! soldan sağa `DEVICES` dizisindeki gibi; sonuncusu Başlat'a bitişik. UI Automation, Explorer'a
+//! UI Automation ile okunan o görev çubuğundaki `StartButton` sınırlarından hesaplanır. Cihaz listesi
+//! çalışma anında değişir (`device_list`): her Uzak Masaüstü hesabının kendi ikonu var; sonuncusu (Mac)
+//! Başlat'a bitişik. UI Automation, Explorer'a
 //! eşzamanlı COM çağrısı yaptığı için ayrı bir iş parçacığında çalışır: Explorer yavaşlarsa
 //! görüntü ve girdi iletimi donmaz.
 //!
@@ -23,7 +24,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT};
 
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -51,16 +52,59 @@ pub const WM_APP_DISCONNECT: u32 = WM_APP + 21;
 /// Ana uygulama penceresini aç.
 pub const WM_APP_HUB: u32 = WM_APP + 22;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Ana pencereye: cihaz listesi değişti, ikonlar yeniden kurulsun (çağıranın durumu ödünçteyken değil).
+const WM_APP_SYNC: u32 = WM_APP + 30;
+const WM_MOUSEHOVER: u32 = 0x02A1;
+const TIP_CLASS: PCWSTR = w!("iPhoneAyna.Ipucu");
+
+/// Görev çubuğundaki bir ikon. Liste çalışma anında değişir: her Uzak Masaüstü hesabının (ve ileride her
+/// Windows eşinin) kendi ikonu olur.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Device {
-    Mac = 0,
-    /// Uzak Masaüstü (RDP) bilgisayarları: ikon bir bilgisayar listesi paneli açar.
-    Rdp = 1,
+    Mac,
+    /// Uzak Masaüstü hesabı (`rdp::account_key`).
+    Rdp(String),
+    /// Hiç Uzak Masaüstü hesabı yokken: hesap ekleme ikonu (giriş ekranını açar).
+    RdpSetup,
+    /// Windows eşi (ileride; şimdilik listede yok).
+    Pc(String),
 }
 
-/// Görev çubuğundaki sıra, soldan sağa (sonuncusu Başlat'a bitişik).
-const DEVICES: [Device; 2] = [Device::Rdp, Device::Mac];
-const N: usize = DEVICES.len();
+impl Device {
+    fn is_mac(&self) -> bool {
+        matches!(self, Device::Mac)
+    }
+}
+
+/// Görev çubuğundaki sıra, soldan sağa (sonuncusu Başlat'a bitişik): Windows eşleri, Uzak Masaüstü hesapları
+/// (hiç hesap yoksa ekleme ikonu), Mac. Gizlenen hesaplar listede yok; RDP ana anahtarı kapalıysa hiçbir RDP
+/// ikonu yok.
+pub fn device_list(pcs: &[String], rdp_on: bool, accounts: &[String], hidden: &[String], mac_on: bool) -> Vec<Device> {
+    let mut v: Vec<Device> = pcs.iter().map(|k| Device::Pc(k.clone())).collect();
+    if rdp_on {
+        if accounts.is_empty() {
+            v.push(Device::RdpSetup);
+        } else {
+            v.extend(accounts.iter().filter(|k| !hidden.contains(k)).map(|k| Device::Rdp(k.clone())));
+        }
+    }
+    if mac_on {
+        v.push(Device::Mac);
+    }
+    v
+}
+
+/// Hesabı ayırt eden renk: anahtardan kararlı (FNV-1a), sekiz belirgin renkten biri.
+pub fn account_color_index(key: &str) -> usize {
+    let h = key.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    (h % ACCOUNT_COLORS.len() as u32) as usize
+}
+
+const ACCOUNT_COLORS: [u32; 8] = [0xE81123, 0xFF8C00, 0xFFB900, 0x16C60C, 0x00B7C3, 0x0078D4, 0x8764B8, 0xE3008C];
+
+pub fn account_color(key: &str) -> [f32; 3] {
+    hex(ACCOUNT_COLORS[account_color_index(key)])
+}
 
 struct Icon {
     hwnd: HWND,
@@ -74,28 +118,66 @@ struct Icon {
     drawn_key: Option<(i32, i32, bool, bool, bool, u8)>,
 }
 
+/// Uzak Masaüstü ikonlarının kaynağı (`rdp` yazar): ana anahtar, hesaplar (anahtar, ad) ve gizlenenler.
+#[derive(Default)]
+struct RdpIcons {
+    on: bool,
+    accounts: Vec<(String, String)>,
+    hidden: Vec<String>,
+}
+
 thread_local! {
     static ICONS: RefCell<Vec<Icon>> = const { RefCell::new(Vec::new()) };
     static LAST_SYNC: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// Cihaz başına: tıklamaların gönderildiği pencere (Mac: Mac penceresi).
-    static TARGETS: Cell<[isize; N]> = const { Cell::new([0; N]) };
-    /// Cihaz başına: alt göstergenin izlediği pencere (açık mı, önde mi).
-    static VIEWS: Cell<[isize; N]> = const { Cell::new([0; N]) };
-    static ENABLED: Cell<[bool; N]> = const { Cell::new([false; N]) };
-    /// Cihaz başına: en son tıklanan ikonun görev çubuğu; pencere o monitörde açılır.
-    static ANCHORS: Cell<[isize; N]> = const { Cell::new([0; N]) };
+    /// Mac: tıklamaların gönderildiği pencere, alt göstergenin izlediği pencere, ikon açık mı.
+    static MAC_TARGET: Cell<isize> = const { Cell::new(0) };
+    static MAC_VIEW: Cell<isize> = const { Cell::new(0) };
+    static MAC_ON: Cell<bool> = const { Cell::new(false) };
+    static RDP: RefCell<RdpIcons> = RefCell::new(RdpIcons::default());
+    /// Windows eşleri (anahtar, ad); ileride doldurulacak.
+    static PCS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    /// En son tıklanan ikonun görev çubuğu; pencere o monitörde açılır. Mac'inki ayrı (davranışı aynen kalsın);
+    /// öbür cihazlarda ikon başına (B hesabına başka monitörden tıklamak A'nınkini değiştirmez) ve hangisi olursa
+    /// olsun en sonuncusu (ikonu olmayan pencereler, ör. panel, için).
+    static ANCHOR_MAC: Cell<isize> = const { Cell::new(0) };
+    static ANCHORS: RefCell<HashMap<String, isize>> = RefCell::new(HashMap::new());
+    static ANCHOR_LAST: Cell<isize> = const { Cell::new(0) };
     static HUB: Cell<isize> = const { Cell::new(0) };
     /// Görünmeyen ana pencere ve Explorer'ın "TaskbarCreated" iletisi.
     static HOST: Cell<isize> = const { Cell::new(0) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     /// İlk kurulum zamanı: Başlat düğmesi okunamazsa bu kadar sonra yedek konuma geçilir.
     static FIRST_SYNC: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Hesap ikonlarının ad ipucu penceresi.
+    static TIP: Cell<isize> = const { Cell::new(0) };
+    static TIP_TEXT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Arka plan iş parçacığının en son okuduğu Başlat düğmesi sınırları, görev çubuğu başına
 /// (fiziksel piksel).
 static START_RECTS: Mutex<Vec<(isize, RECT)>> = Mutex::new(Vec::new());
 static WATCHER: std::sync::Once = std::sync::Once::new();
+
+/// Şu anki cihaz listesi (soldan sağa).
+fn devices() -> Vec<Device> {
+    let pcs: Vec<String> = PCS.with(|p| p.try_borrow().map(|v| v.iter().map(|x| x.0.clone()).collect()).unwrap_or_default());
+    let (on, accounts, hidden) = RDP.with(|r| {
+        r.try_borrow()
+            .map(|r| (r.on, r.accounts.iter().map(|a| a.0.clone()).collect::<Vec<_>>(), r.hidden.clone()))
+            .unwrap_or_default()
+    });
+    device_list(&pcs, on, &accounts, &hidden, MAC_ON.with(|m| m.get()))
+}
+
+/// İpucunda görünen ad (Mac'te ipucu yok).
+fn label(device: &Device) -> Option<String> {
+    match device {
+        Device::Mac => None,
+        Device::RdpSetup => Some(t("Uzak Masaüstü hesabı ekle", "Add a Remote Desktop account").into()),
+        Device::Rdp(k) => RDP.with(|r| r.try_borrow().ok()?.accounts.iter().find(|a| &a.0 == k).map(|a| a.1.clone())),
+        Device::Pc(k) => PCS.with(|p| p.try_borrow().ok()?.iter().find(|a| &a.0 == k).map(|a| a.1.clone())),
+    }
+}
 
 /// Görünmeyen ana pencereyi açar ve ikonları kurar. Ana pencere kapanınca uygulama biter.
 pub fn ensure() -> Option<HWND> {
@@ -146,6 +228,11 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             sync(false);
             LRESULT(0)
         }
+        WM_APP_SYNC => {
+            sync(true);
+            refresh();
+            LRESULT(0)
+        }
         // Eski ana pencere gibi: WM_CLOSE uygulamayı kapatmaz (çıkış menüden).
         WM_CLOSE => LRESULT(0),
         WM_DESTROY => {
@@ -157,22 +244,28 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
 }
 
-/// Cihaz ikonuna tıklanınca `WM_APP_TOGGLE`/`WM_APP_SHOW` alacak pencere.
-pub fn set_target(device: Device, hwnd: HWND) {
-    TARGETS.with(|t| {
-        let mut a = t.get();
-        a[device as usize] = hwnd.0 as isize;
-        t.set(a);
-    });
+/// İkonlar bir sonraki iletide yeniden kurulur (çağıran kendi durumunu ödünç almışken de güvenli).
+fn request_sync() {
+    let host = HWND(HOST.with(|h| h.get()) as _);
+    if !host.is_invalid() {
+        unsafe {
+            let _ = PostMessageW(host, WM_APP_SYNC, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
-/// İkon altındaki göstergenin durumunu izlediği pencere (ör. Mac oturum penceresi).
+/// Mac ikonuna tıklanınca `WM_APP_TOGGLE`/`WM_APP_SHOW` alacak pencere. Öbür cihazlar kendi modüllerini çağırır.
+pub fn set_target(device: Device, hwnd: HWND) {
+    if device.is_mac() {
+        MAC_TARGET.with(|t| t.set(hwnd.0 as isize));
+    }
+}
+
+/// Mac ikonunun altındaki göstergenin durumunu izlediği pencere (Mac oturum penceresi).
 pub fn set_view(device: Device, hwnd: HWND) {
-    VIEWS.with(|t| {
-        let mut a = t.get();
-        a[device as usize] = hwnd.0 as isize;
-        t.set(a);
-    });
+    if device.is_mac() {
+        MAC_VIEW.with(|t| t.set(hwnd.0 as isize));
+    }
     refresh();
 }
 
@@ -180,34 +273,41 @@ pub fn set_hub(hwnd: HWND) {
     HUB.with(|h| h.set(hwnd.0 as isize));
 }
 
-/// İkonu gösterir/gizler (cihaz ana uygulamada kapatıldı ya da açıldı).
+/// Mac ikonunu gösterir/gizler (Mac ana uygulamada kapatıldı ya da açıldı).
 pub fn set_enabled(device: Device, on: bool) {
-    let changed = ENABLED.with(|e| {
-        let mut a = e.get();
-        let changed = a[device as usize] != on;
-        a[device as usize] = on;
-        e.set(a);
-        changed
-    });
-    if changed {
-        refresh();
+    if device.is_mac() && MAC_ON.with(|m| m.replace(on)) != on {
+        request_sync();
     }
 }
 
-pub fn enabled(device: Device) -> bool {
-    ENABLED.with(|e| e.get()[device as usize])
+/// Uzak Masaüstü ikonları: ana anahtar, hesaplar (anahtar, ad; listedeki sırayla) ve gizlenen hesaplar.
+pub fn set_rdp(on: bool, accounts: Vec<(String, String)>, hidden: Vec<String>) {
+    RDP.with(|r| {
+        if let Ok(mut r) = r.try_borrow_mut() {
+            *r = RdpIcons { on, accounts, hidden };
+        }
+    });
+    request_sync();
 }
 
-fn target(device: Device) -> HWND {
-    HWND(TARGETS.with(|t| t.get()[device as usize]) as _)
+fn mac_target() -> HWND {
+    HWND(MAC_TARGET.with(|t| t.get()) as _)
 }
 
-fn view(device: Device) -> HWND {
-    let v = VIEWS.with(|t| t.get()[device as usize]);
-    if v != 0 {
-        HWND(v as _)
-    } else {
-        target(device)
+/// Alt göstergenin izlediği pencere: Mac penceresi, hesabın oturum penceresi ya da giriş ekranı.
+fn view(device: &Device) -> HWND {
+    match device {
+        Device::Mac => {
+            let v = MAC_VIEW.with(|t| t.get());
+            if v != 0 {
+                HWND(v as _)
+            } else {
+                mac_target()
+            }
+        }
+        Device::Rdp(k) => crate::rdpview::frame(k).unwrap_or_default(),
+        Device::RdpSetup => crate::rdp::setup_window(),
+        Device::Pc(_) => HWND::default(),
     }
 }
 
@@ -235,11 +335,40 @@ pub fn refresh() {
 /// Cihazın en son tıklanan ikonunun ekrandaki yeri (görünürse; yoksa ana görev çubuğundaki ya da
 /// herhangi bir görünür ikonu). Cihaz penceresi bunun tam üstünde açılır.
 pub fn icon_rect_for(device: Device) -> Option<RECT> {
-    let anchor = ANCHORS.with(|a| a.get()[device as usize]);
+    let anchor = anchor_of(&device);
+    icon_rect_where(|d| *d == device, anchor)
+}
+
+/// Cihazın anahtarı (Mac dışı ikonların sabitleme tablosu için).
+fn anchor_key(device: &Device) -> String {
+    match device {
+        Device::Mac => "mac".into(),
+        Device::Rdp(k) => format!("rdp:{k}"),
+        Device::RdpSetup => "rdp+".into(),
+        Device::Pc(k) => format!("pc:{k}"),
+    }
+}
+
+fn anchor_of(device: &Device) -> isize {
+    if device.is_mac() {
+        ANCHOR_MAC.with(|a| a.get())
+    } else {
+        ANCHORS.with(|a| a.borrow().get(&anchor_key(device)).copied().unwrap_or(0))
+    }
+}
+
+/// Herhangi bir Uzak Masaüstü ikonunun (hesap ya da ekleme ikonu) yeri: hesabın kendi ikonu yoksa (gizli)
+/// pencere yine o görev çubuğunda açılsın.
+pub fn rdp_icon_rect(key: Option<&str>) -> Option<RECT> {
+    key.and_then(|k| icon_rect_for(Device::Rdp(k.to_string())))
+        .or_else(|| icon_rect_where(|d| matches!(d, Device::Rdp(_) | Device::RdpSetup), ANCHOR_LAST.with(|a| a.get())))
+}
+
+fn icon_rect_where(f: impl Fn(&Device) -> bool, anchor: isize) -> Option<RECT> {
     let primary = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default() };
     ICONS.with(|c| {
         let v = c.try_borrow().ok()?;
-        let shown = |i: &&Icon| i.device == device && i.shown;
+        let shown = |i: &&Icon| f(&i.device) && i.shown;
         v.iter()
             .filter(shown)
             .find(|i| i.tray.0 as isize == anchor)
@@ -249,8 +378,8 @@ pub fn icon_rect_for(device: Device) -> Option<RECT> {
     })
 }
 
-/// Açık görev çubuklarını bulur; eksik ikonları kurar, görev çubuğu kapanmış (monitör çıkarıldı)
-/// ikonları kaldırır. Saniyede bir kez; `force` beklemeden.
+/// Açık görev çubuklarını bulur; eksik ikonları kurar, görev çubuğu kapanmış (monitör çıkarıldı) ya da
+/// listeden çıkmış cihazın ikonlarını kaldırır. Saniyede bir kez; `force` beklemeden.
 fn sync(force: bool) {
     let recent = LAST_SYNC.with(|t| t.get().is_some_and(|t| t.elapsed() < Duration::from_secs(1)));
     if recent && !force {
@@ -266,11 +395,12 @@ fn sync(force: bool) {
         std::thread::spawn(watch_start_buttons);
     });
     let trays = unsafe { taskbars() };
+    let list = devices();
     let stale: Vec<HWND> = ICONS.with(|c| {
         let Ok(mut v) = c.try_borrow_mut() else { return Vec::new() };
         let mut stale = Vec::new();
         v.retain(|i| {
-            let keep = trays.contains(&i.tray) && unsafe { IsWindow(i.hwnd).as_bool() };
+            let keep = trays.contains(&i.tray) && list.contains(&i.device) && unsafe { IsWindow(i.hwnd).as_bool() };
             if !keep {
                 stale.push(i.hwnd);
             }
@@ -278,20 +408,27 @@ fn sync(force: bool) {
         });
         stale
     });
+    let removed = !stale.is_empty();
     for h in stale {
         unsafe {
             let _ = DestroyWindow(h);
         }
     }
+    let mut added = false;
     for &tray in &trays {
-        for device in DEVICES {
+        for device in &list {
             let exists = ICONS.with(|c| {
-                c.try_borrow().map(|v| v.iter().any(|i| i.tray == tray && i.device == device)).unwrap_or(true)
+                c.try_borrow().map(|v| v.iter().any(|i| i.tray == tray && i.device == *device)).unwrap_or(true)
             });
             if !exists {
-                unsafe { create(tray, device) };
+                unsafe { create(tray, device.clone()) };
+                added = true;
             }
         }
+    }
+    // Sıra değişti: kalan ikonlar da yeni yerlerine.
+    if removed || added {
+        refresh();
     }
 }
 
@@ -326,7 +463,8 @@ unsafe fn create(tray: HWND, device: Device) {
 
     let title = match device {
         Device::Mac => w!("Mac"),
-        Device::Rdp => w!("RDP"),
+        Device::Rdp(_) | Device::RdpSetup => w!("RDP"),
+        Device::Pc(_) => w!("PC"),
     };
     let Ok(hwnd) = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
@@ -373,17 +511,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let start_tracking = with(hwnd, |i| {
                 let first = !i.hover;
                 i.hover = true;
-                first
-            });
-            if start_tracking == Some(true) {
+                first.then_some(i.device.is_mac())
+            })
+            .flatten();
+            if let Some(mac) = start_tracking {
+                // Hesap ikonlarında üstünde bekleyince adı görünür (Mac ikonu eskisi gibi).
+                let flags = if mac { TME_LEAVE } else { TME_LEAVE | TME_HOVER };
                 let mut t = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
+                    dwFlags: flags,
                     hwndTrack: hwnd,
-                    dwHoverTime: 0,
+                    dwHoverTime: windows::Win32::UI::Controls::HOVER_DEFAULT,
                 };
                 let _ = TrackMouseEvent(&mut t);
                 update(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEHOVER => {
+            if let Some((device, bounds)) = with(hwnd, |i| (i.device.clone(), i.bounds)) {
+                if let Some(text) = label(&device) {
+                    show_tip(&text, bounds, util::scale(hwnd));
+                }
             }
             LRESULT(0)
         }
@@ -392,11 +541,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 i.hover = false;
                 i.pressed = false;
             });
+            hide_tip();
             update(hwnd);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             with(hwnd, |i| i.pressed = true);
+            hide_tip();
             update(hwnd);
             LRESULT(0)
         }
@@ -404,34 +555,50 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let clicked = with(hwnd, |i| {
                 let was = i.pressed;
                 i.pressed = false;
-                was.then_some((i.device, i.tray))
+                was.then(|| (i.device.clone(), i.tray))
             })
             .flatten();
+            update(hwnd);
             if let Some((device, tray)) = clicked {
                 // Başka monitördeki ikona tıklandıysa açık pencere gizlenmez, o monitöre taşınır.
-                let moved = set_anchor(device, tray);
-                let t = target(device);
-                let open = IsWindowVisible(view(device)).as_bool();
-                let msg = if moved && open { WM_APP_SHOW } else { WM_APP_TOGGLE };
-                let _ = PostMessageW(t, msg, WPARAM(0), LPARAM(0));
+                let moved = set_anchor(&device, tray);
+                match &device {
+                    Device::Mac => {
+                        let open = IsWindowVisible(view(&device)).as_bool();
+                        let msg = if moved && open { WM_APP_SHOW } else { WM_APP_TOGGLE };
+                        let _ = PostMessageW(mac_target(), msg, WPARAM(0), LPARAM(0));
+                    }
+                    Device::Rdp(key) => crate::rdp::icon_click(key, moved),
+                    Device::RdpSetup => crate::rdp::open_setup(None),
+                    Device::Pc(_) => {}
+                }
             }
-            update(hwnd);
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            // Mac ikonunda sağ tık boyut penceresini açar (menü onun "Ayna" bağlantısında); Uzak
-            // Masaüstü ikonunda küçük bir menü.
-            match with(hwnd, |i| (i.device, i.tray)) {
+            hide_tip();
+            // Mac ikonunda sağ tık boyut penceresini açar (menü onun "Ayna" bağlantısında); hesap ikonunda
+            // hesabın menüsü; ekleme ikonunda küçük bir menü.
+            match with(hwnd, |i| (i.device.clone(), i.tray)) {
                 Some((Device::Mac, tray)) => {
-                    set_anchor(Device::Mac, tray);
-                    let _ = PostMessageW(target(Device::Mac), crate::macview::WM_APP_SIZER, WPARAM(0), LPARAM(0));
+                    set_anchor(&Device::Mac, tray);
+                    let _ = PostMessageW(mac_target(), crate::macview::WM_APP_SIZER, WPARAM(0), LPARAM(0));
                 }
+                Some((device @ Device::Rdp(_), tray)) => {
+                    set_anchor(&device, tray);
+                    if let Device::Rdp(key) = device {
+                        crate::rdp::account_menu(hwnd, &key, crate::rdp::MenuFrom::Taskbar);
+                    }
+                }
+                Some((Device::Pc(_), _)) => {}
                 _ => show_menu(hwnd),
             }
             LRESULT(0)
         }
         WM_DESTROY => {
             let _ = KillTimer(hwnd, TIMER_POSITION);
+            // Kaldırılan ikonun (hesap silindi, ikon gizlendi) ipucu ortada kalmasın.
+            hide_tip();
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -440,15 +607,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 /// Cihaz penceresinin açılacağı görev çubuğunu kaydeder; öncekinden farklıysa true. Henüz hiç
 /// tıklanmadıysa ana görev çubuğu sayılır.
-unsafe fn set_anchor(device: Device, tray: HWND) -> bool {
+unsafe fn set_anchor(device: &Device, tray: HWND) -> bool {
     let primary = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default();
-    ANCHORS.with(|a| {
-        let mut all = a.get();
-        let previous = if all[device as usize] == 0 { primary.0 as isize } else { all[device as usize] };
-        all[device as usize] = tray.0 as isize;
-        a.set(all);
-        previous != tray.0 as isize
-    })
+    let tray = tray.0 as isize;
+    let fresh = |old: isize| if old == 0 { primary.0 as isize } else { old };
+    if device.is_mac() {
+        return ANCHOR_MAC.with(|a| fresh(a.replace(tray))) != tray;
+    }
+    ANCHOR_LAST.with(|a| a.set(tray));
+    let old = ANCHORS.with(|a| a.borrow_mut().insert(anchor_key(device), tray)).unwrap_or(0);
+    fresh(old) != tray
 }
 
 fn with<R>(hwnd: HWND, f: impl FnOnce(&mut Icon) -> R) -> Option<R> {
@@ -473,12 +641,11 @@ pub fn quit() {
     }
 }
 
-/// Uzak Masaüstü ikonunun sağ tık menüsü: panel, ayarlar, çıkış.
+/// Hesap ekleme ikonunun sağ tık menüsü: hesap ekle, ayarlar, çıkış.
 unsafe fn show_menu(hwnd: HWND) {
-    let Some((device, tray)) = with(hwnd, |i| (i.device, i.tray)) else { return };
+    let Some((device, tray)) = with(hwnd, |i| (i.device.clone(), i.tray)) else { return };
     let Ok(menu) = CreatePopupMenu() else { return };
-    // Menü odağı aldığında açık panel zaten kapanır: seçenek hep "aç".
-    let items = [util::wide(t("Paneli aç", "Open panel")), util::wide(t("Ayarlar", "Settings")), util::wide(t("Çık", "Quit"))];
+    let items = [util::wide(t("Hesap ekle", "Add account")), util::wide(t("Ayarlar", "Settings")), util::wide(t("Çık", "Quit"))];
     let item = |i: usize| PCWSTR(items[i].as_ptr());
     let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, item(0));
     let _ = AppendMenuW(menu, MF_STRING, MENU_HUB, item(1));
@@ -502,8 +669,8 @@ unsafe fn show_menu(hwnd: HWND) {
 
     match cmd.0 as usize {
         MENU_OPEN => {
-            set_anchor(device, tray);
-            let _ = PostMessageW(target(device), WM_APP_SHOW, WPARAM(0), LPARAM(0));
+            set_anchor(&device, tray);
+            crate::rdp::open_setup(None);
         }
         MENU_HUB => open_hub(),
         MENU_EXIT => quit(),
@@ -511,9 +678,126 @@ unsafe fn show_menu(hwnd: HWND) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// İpucu: hesap ikonunun üstünde adı.
+
+unsafe fn tip_window() -> HWND {
+    let h = HWND(TIP.with(|t| t.get()) as _);
+    if !h.is_invalid() && IsWindow(h).as_bool() {
+        return h;
+    }
+    let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(tip_proc),
+        hInstance: instance,
+        lpszClassName: TIP_CLASS,
+        ..Default::default()
+    };
+    RegisterClassExW(&wc);
+    let h = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+        TIP_CLASS,
+        w!(""),
+        WS_POPUP,
+        0,
+        0,
+        10,
+        10,
+        HWND::default(),
+        HMENU::default(),
+        instance,
+        None,
+    )
+    .unwrap_or_default();
+    let corner = windows::Win32::Graphics::Dwm::DWMWCP_ROUNDSMALL;
+    let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+        h,
+        windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE,
+        &corner as *const _ as _,
+        4,
+    );
+    TIP.with(|t| t.set(h.0 as isize));
+    h
+}
+
+/// İkonun üstünde (görev çubuğu üstteyse altında), ortalı.
+unsafe fn show_tip(text: &str, icon: RECT, s: f32) {
+    let tip = tip_window();
+    if tip.is_invalid() {
+        return;
+    }
+    TIP_TEXT.with(|t| *t.borrow_mut() = text.to_string());
+    let fonts = crate::hub::Fonts::new(s);
+    let tw = measure(fonts.small, text);
+    fonts.delete();
+    let (w, h) = ((tw + 20.0 * s).round() as i32, (26.0 * s).round() as i32);
+    let mon = MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST);
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let _ = GetMonitorInfoW(mon, &mut info);
+    let m = info.rcMonitor;
+    let gap = (6.0 * s) as i32;
+    let x = (icon.left + util::width(&icon) / 2 - w / 2).clamp(m.left, (m.right - w).max(m.left));
+    let above = icon.top - gap - h;
+    let y = if above >= m.top { above } else { icon.bottom + gap };
+    let _ = SetWindowPos(tip, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    let _ = InvalidateRect(tip, None, false);
+}
+
+fn hide_tip() {
+    let h = HWND(TIP.with(|t| t.get()) as _);
+    if !h.is_invalid() {
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+unsafe fn measure(font: HFONT, s: &str) -> f32 {
+    let dc = GetDC(HWND::default());
+    let old = SelectObject(dc, font);
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    let mut size = SIZE::default();
+    let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
+    SelectObject(dc, old);
+    ReleaseDC(HWND::default(), dc);
+    size.cx as f32
+}
+
+unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            let (w, h) = (util::width(&rc), util::height(&rc));
+            if w > 0 && h > 0 {
+                let light = util::light_taskbar();
+                let p = crate::hub::palette(light);
+                let s = util::scale(hwnd);
+                let fonts = crate::hub::Fonts::new(s);
+                let mut c = Canvas::new(w as usize, h as usize);
+                c.fill_background(p.card, 1.0);
+                let text = TIP_TEXT.with(|t| t.borrow().clone());
+                crate::hub::blit(hwnd, w, h, &c, |mem| {
+                    crate::hub::text(mem, fonts.small, p.text, &text, [0.0, 0.0, w as f32, h as f32], DT_CENTER);
+                });
+                fonts.delete();
+            }
+            let mut ps = PAINTSTRUCT::default();
+            BeginPaint(hwnd, &mut ps);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+
 /// Konumu yeniden hesaplar, gerekirse yeniden çizer.
 unsafe fn update(hwnd: HWND) {
-    let Some((device, tray)) = with(hwnd, |i| (i.device, i.tray)) else { return };
+    let Some((device, tray)) = with(hwnd, |i| (i.device.clone(), i.tray)) else { return };
     if !IsWindow(tray).as_bool() {
         let _ = ShowWindow(hwnd, SW_HIDE);
         return;
@@ -529,9 +813,11 @@ unsafe fn update(hwnd: HWND) {
     let scale = util::scale(tray);
     let w = (44.0 * scale).round() as i32;
     let h = util::height(&bar);
-    // Başlat'tan sola doğru sıra: sağındaki açık ikonlar kadar kayar (kapalı cihaz yer tutmaz).
-    let slot = DEVICES.iter().skip_while(|&&d| d != device).skip(1).filter(|&&d| enabled(d)).count() as i32;
-    let count = DEVICES.iter().filter(|&&d| enabled(d)).count() as i32;
+    // Başlat'tan sola doğru sıra: sağındaki ikonlar kadar kayar (listede olmayan cihaz yer tutmaz).
+    let list = devices();
+    let pos = list.iter().position(|d| *d == device);
+    let count = list.len() as i32;
+    let slot = pos.map_or(0, |p| (list.len() - 1 - p) as i32);
     let x = match start {
         // Görev çubuğu sola hizalı (Başlat'ın solunda bütün grup için yer yok): grup Başlat'ın
         // sağına, aynı sırayla.
@@ -545,12 +831,12 @@ unsafe fn update(hwnd: HWND) {
     // birkaç saniye sonra yedek konumda görünür.
     let located =
         start.is_some() || FIRST_SYNC.with(|t| t.get().is_some_and(|t| t.elapsed() > Duration::from_secs(8)));
-    let visible = enabled(device)
+    let visible = pos.is_some()
         && located
         && IsWindowVisible(tray).as_bool()
         && taskbar_on_screen(&bar)
         && !fullscreen_app(&bar);
-    let v = view(device);
+    let v = view(&device);
     let indicator = if !IsWindowVisible(v).as_bool() || IsIconic(v).as_bool() {
         0
     } else if GetForegroundWindow() == v {
@@ -576,7 +862,7 @@ unsafe fn update(hwnd: HWND) {
         return;
     }
     if changed && h > 0 {
-        let pixels = render_taskbar_icon(device, w, h, scale, util::light_taskbar(), hover, pressed, indicator);
+        let pixels = render_taskbar_icon(&device, w, h, scale, util::light_taskbar(), hover, pressed, indicator);
         present(hwnd, x, y, w, h, &pixels);
     }
     if !IsWindowVisible(hwnd).as_bool() {
@@ -800,6 +1086,25 @@ impl Canvas {
         }
     }
 
+    /// (cx, cy) çevresindeki `r` yarıçaplı daireyi zemine döndürür (neredeyse saydam, tıklanabilir kalır).
+    fn punch(&mut self, cx: f32, cy: f32, r: f32) {
+        let ground = [1.0 / 255.0; 4];
+        let (x0, y0) = (((cx - r - 1.0).floor().max(0.0)) as usize, ((cy - r - 1.0).floor().max(0.0)) as usize);
+        let (x1, y1) = ((((cx + r + 1.0).ceil()).max(0.0) as usize).min(self.w), (((cy + r + 1.0).ceil()).max(0.0) as usize).min(self.h));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let k = fill(((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt() - r);
+                if k <= 0.0 {
+                    continue;
+                }
+                let p = &mut self.px[y * self.w + x];
+                for (c, g) in p.iter_mut().zip(ground) {
+                    *c = *c * (1.0 - k) + g * k;
+                }
+            }
+        }
+    }
+
     pub(crate) fn to_premultiplied_bgra(&self) -> Vec<u32> {
         self.px
             .iter()
@@ -873,8 +1178,25 @@ pub(crate) fn draw_rdp(c: &mut Canvas, cx: f32, cy: f32, s: f32, rgb: [f32; 3]) 
     });
 }
 
+/// Windows bilgisayarı: ayaklı ekran, içinde dört bölmeli Windows logosu.
+pub(crate) fn draw_pc(c: &mut Canvas, cx: f32, cy: f32, s: f32, rgb: [f32; 3]) {
+    let (hw, hh, r, sw) = (9.0 * s, 6.2 * s, 1.6 * s, 1.4 * s);
+    let my = cy - 1.6 * s;
+    c.draw(rgb, 1.0, |x, y| stroke(round_rect_sdf(x, y, cx, my, hw - sw / 2.0, hh - sw / 2.0, r), sw));
+    let neck = my + hh + 1.4 * s;
+    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, neck, 1.1 * s, 1.4 * s, 0.3 * s)));
+    let foot = neck + 1.9 * s;
+    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, foot, 4.2 * s, 0.7 * s, 0.7 * s)));
+    // Logo: 2×2 kare, aralarında ince boşluk.
+    let (q, g) = (1.5 * s, 0.45 * s);
+    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let (qx, qy) = (cx + dx * (q + g / 2.0), my + dy * (q + g / 2.0));
+        c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, qx, qy, q, q, 0.2 * s)));
+    }
+}
+
 /// Noktanın (a, b) doğru parçasına uzaklığı.
-fn segment_sdf(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+pub(crate) fn segment_sdf(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     let (vx, vy) = (b.0 - a.0, b.1 - a.1);
     let (wx, wy) = (px - a.0, py - a.1);
     let len2 = vx * vx + vy * vy;
@@ -885,7 +1207,7 @@ fn segment_sdf(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
 
 #[allow(clippy::too_many_arguments)]
 fn render_taskbar_icon(
-    device: Device,
+    device: &Device,
     w: i32,
     h: i32,
     s: f32,
@@ -911,9 +1233,36 @@ fn render_taskbar_icon(
 
     let fg = if light { hex(0x1A1A1A) } else { hex(0xFFFFFF) };
     let glyph_s = if pressed { s * 0.92 } else { s };
+    let gy = cy - 1.0 * s;
+    // Hesabı ayırt eden işaret glifin sağ üstünde: çevresi boşaltılır, küçük boyutta da ayrı okunsun.
+    let (mx, my) = (cx + 8.6 * glyph_s, gy - 7.4 * glyph_s);
     match device {
-        Device::Mac => draw_mac(&mut c, cx, cy - 1.0 * s, glyph_s, fg),
-        Device::Rdp => draw_rdp(&mut c, cx, cy - 1.0 * s, glyph_s, fg),
+        Device::Mac => draw_mac(&mut c, cx, gy, glyph_s, fg),
+        Device::Rdp(key) => {
+            draw_rdp(&mut c, cx, gy, glyph_s, fg);
+            c.punch(mx, my, 4.9 * glyph_s);
+            let rgb = account_color(key);
+            c.draw_in([mx - 5.0 * s, my - 5.0 * s, mx + 5.0 * s, my + 5.0 * s], rgb, 1.0, |x, y| {
+                fill(((x - mx).powi(2) + (y - my).powi(2)).sqrt() - 3.6 * glyph_s)
+            });
+        }
+        Device::RdpSetup => {
+            draw_rdp(&mut c, cx, gy, glyph_s, fg);
+            c.punch(mx, my, 5.2 * glyph_s);
+            let (arm, w) = (3.6 * glyph_s, 1.4 * glyph_s);
+            c.draw_in([mx - 5.0 * s, my - 5.0 * s, mx + 5.0 * s, my + 5.0 * s], fg, 1.0, |x, y| {
+                let d = segment_sdf(x, y, (mx - arm, my), (mx + arm, my)).min(segment_sdf(x, y, (mx, my - arm), (mx, my + arm)));
+                fill(d - w / 2.0)
+            });
+        }
+        Device::Pc(key) => {
+            draw_pc(&mut c, cx, gy, glyph_s, fg);
+            c.punch(mx, my, 4.9 * glyph_s);
+            let rgb = account_color(key);
+            c.draw_in([mx - 5.0 * s, my - 5.0 * s, mx + 5.0 * s, my + 5.0 * s], rgb, 1.0, |x, y| {
+                fill(((x - mx).powi(2) + (y - my).powi(2)).sqrt() - 3.6 * glyph_s)
+            });
+        }
     }
 
     if indicator > 0 {
@@ -971,5 +1320,50 @@ fn load_icon(size: i32) -> HICON {
     let Some((_, off, len)) = best else { return HICON::default() };
     unsafe {
         CreateIconFromResourceEx(&ico[off..off + len], TRUE, 0x0003_0000, size, size, LR_DEFAULTCOLOR).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn device_order_left_to_right() {
+        // Hesap yokken ekleme ikonu; sıra: Windows eşleri, RDP, Mac (Başlat'a bitişik).
+        assert_eq!(device_list(&[], true, &[], &[], true), vec![Device::RdpSetup, Device::Mac]);
+        let acc = keys(&["burak@ofis", "özge@ofis", "@ev"]);
+        assert_eq!(
+            device_list(&keys(&["pc1"]), true, &acc, &[], true),
+            vec![
+                Device::Pc("pc1".into()),
+                Device::Rdp("burak@ofis".into()),
+                Device::Rdp("özge@ofis".into()),
+                Device::Rdp("@ev".into()),
+                Device::Mac
+            ]
+        );
+        // Gizlenen hesap listede yok; hepsi gizliyse ekleme ikonu da çıkmaz (hesap var).
+        assert_eq!(device_list(&[], true, &acc, &keys(&["özge@ofis"]), false), vec![Device::Rdp("burak@ofis".into()), Device::Rdp("@ev".into())]);
+        assert_eq!(device_list(&[], true, &acc, &acc, true), vec![Device::Mac]);
+        // Ana anahtar kapalı: hiçbir RDP ikonu yok.
+        assert_eq!(device_list(&[], false, &acc, &[], true), vec![Device::Mac]);
+        assert_eq!(device_list(&[], false, &[], &[], false), vec![]);
+    }
+
+    #[test]
+    fn account_colors_are_stable() {
+        let a = account_color_index("burak@ofis-pc");
+        assert_eq!(a, account_color_index("burak@ofis-pc"));
+        assert!(a < ACCOUNT_COLORS.len());
+        // FNV-1a: değeri sabit (sürümler arasında hesabın rengi değişmesin).
+        assert_eq!(account_color_index(""), (0x811c_9dc5u32 % 8) as usize);
+        assert_eq!(account_color_index("a"), (0xe40c_292cu32 % 8) as usize);
+        // Farklı hesaplar çoğunlukla farklı renk alır.
+        let many: std::collections::HashSet<usize> = (0..32).map(|i| account_color_index(&format!("kullanici{i}@pc"))).collect();
+        assert!(many.len() >= 6, "{many:?}");
     }
 }

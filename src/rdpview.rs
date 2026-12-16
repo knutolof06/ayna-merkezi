@@ -28,7 +28,7 @@ use crate::hub::{self, card_bg_alpha, hit, palette, point, text, Fonts, WM_MOUSE
 use crate::i18n::t;
 use crate::macview;
 use crate::rdp::{self, Pc, Secret};
-use crate::taskbar::{self, Canvas, Device};
+use crate::taskbar::{self, Canvas};
 use crate::util::{self, height, width};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakOturum");
@@ -323,6 +323,23 @@ pub fn is_open(key: &str) -> bool {
     find(key).is_some()
 }
 
+/// Hesabın görünür oturum penceresi (görev çubuğu ikonunun alt göstergesi için).
+pub fn frame(key: &str) -> Option<HWND> {
+    find(key).filter(|h| unsafe { IsWindowVisible(*h).as_bool() })
+}
+
+/// Oturum penceresi görünür ve önde mi (ikona tıklamak onu gizler).
+pub fn is_front(key: &str) -> bool {
+    frame(key).is_some_and(|h| unsafe { GetForegroundWindow() == h })
+}
+
+/// Hesabın oturum penceresini gizler; oturum sürer.
+pub fn hide_key(key: &str) {
+    if let Some(h) = find(key) {
+        unsafe { hide(h) };
+    }
+}
+
 /// Hesap panelde düzenlendi: açık oturum yeni anahtara, ada ve bağlantı bilgisine geçer ("Yeniden bağlan"
 /// yeni adres/kullanıcıyla ve yeni hedefteki parolayla bağlansın).
 pub fn rekey(old: &str, pc: &Pc) {
@@ -422,9 +439,9 @@ unsafe fn owner(instance: HINSTANCE) -> HWND {
     h
 }
 
-/// Görev çubuğundaki RDP ikonunun monitörü (yoksa imlecinki).
-unsafe fn monitor_info() -> Option<MONITORINFO> {
-    let mon = match taskbar::icon_rect_for(Device::Rdp) {
+/// Hesabın görev çubuğu ikonunun (gizliyse herhangi bir RDP ikonunun) monitörü; yoksa imlecinki.
+unsafe fn monitor_info(key: &str) -> Option<MONITORINFO> {
+    let mon = match taskbar::rdp_icon_rect(Some(key)) {
         Some(a) => MonitorFromRect(&a, MONITOR_DEFAULTTOPRIMARY),
         None => {
             let mut pt = POINT::default();
@@ -488,7 +505,7 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
     let _ = DwmSetWindowAttribute(bar, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
 
     // Önce ikonun monitörüne: ölçek (DPI) ve oran oradan okunur.
-    let aspect = match monitor_info() {
+    let aspect = match monitor_info(&key) {
         Some(info) => {
             let work = info.rcWork;
             let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 100, 100, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -530,7 +547,8 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
 
 /// Mac penceresi gibi: ikonun monitöründe alt ortada, Mac'in boyut ayarıyla; %100'de köşesiz.
 unsafe fn place(hwnd: HWND) {
-    let Some(info) = monitor_info() else { return };
+    let Some(key) = with(hwnd, |s| s.key.clone()) else { return };
+    let Some(info) = monitor_info(&key) else { return };
     let work = info.rcWork;
     if !IsWindowVisible(hwnd).as_bool() {
         let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 100, 100, SWP_NOZORDER | SWP_NOACTIVATE);

@@ -1,10 +1,10 @@
 //! Ayna: uygulamanın ana penceresi.
 //!
 //! Mac'i açıp kapatma (kapalıyken görev çubuğu ikonu da kalkar), Mac bağlantı durumu, Uzak
-//! Masaüstü ikonu ve genel ayarlar. Çerçevesiz, yuvarlak köşeli tek bir pencere; denetimler
+//! Masaüstü hesapları (her birinin görev çubuğu ikonu ayrı açılıp kapanır) ve genel ayarlar. Çerçevesiz, yuvarlak köşeli tek bir pencere; denetimler
 //! (anahtar, kaydırıcı, düğme) kendi çizilir. Buradaki çizim yardımcılarını Mac penceresi de kullanır.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -15,6 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, Tr
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::macview;
+use crate::rdp::{self, MenuFrom, Row};
 use crate::taskbar::{self, draw_mac, draw_rdp, fill, hex, round_rect_sdf, Canvas, Device, WM_APP_HUB};
 use crate::i18n::t;
 use crate::update;
@@ -29,7 +30,13 @@ const W: f32 = 400.0;
 const PAD: f32 = 16.0;
 const TITLE_H: f32 = 56.0;
 const MAC_H: f32 = 196.0;
-const RDP_H: f32 = 64.0;
+/// Uzak Masaüstü kartı: başlık, hesap satırları (en çok `MAX_ROWS`, ekran küçükse daha az; fazlası tekerlekle
+/// kaydırılır), alt düğmeler.
+const RDP_HEAD: f32 = 64.0;
+const RDP_ROW: f32 = 52.0;
+const RDP_LINE: f32 = 36.0;
+const RDP_FOOT: f32 = 56.0;
+const MAX_ROWS: usize = 6;
 const GENERAL_H: f32 = 162.0;
 const GAP: f32 = 12.0;
 
@@ -43,6 +50,12 @@ enum Ctl {
     AutostartSwitch,
     Language,
     Update,
+    /// Hesap satırı (bağlanır), satırdaki ikon anahtarı ve menü düğmesi.
+    Row(usize),
+    RowSwitch(usize),
+    RowMore(usize),
+    RdpAdd,
+    RdpScan,
 }
 
 struct Hub {
@@ -57,6 +70,9 @@ struct Hub {
     painted: (String, bool),
     painted_rdp: String,
     painted_update: Option<update::Status>,
+    /// Uzak Masaüstü hesap satırları (son okunan) ve listede yukarıdan atlanan satır sayısı (kaydırma).
+    rows: Vec<Row>,
+    scroll: usize,
 }
 
 pub(crate) struct Fonts {
@@ -215,6 +231,8 @@ pub fn create() -> Option<HWND> {
             painted: Default::default(),
             painted_rdp: String::new(),
             painted_update: None,
+            rows: Vec::new(),
+            scroll: 0,
         };
         STATE.with(|c| *c.borrow_mut() = Some(hub));
         with(|h| h.apply_theme());
@@ -227,6 +245,10 @@ pub fn create() -> Option<HWND> {
 /// Pencereyi imlecin bulunduğu monitörün ortasında açar.
 pub fn show(hwnd: HWND) {
     unsafe {
+        // Hesap satırları pencere boyu hesaplanmadan okunur.
+        if let Some(rows) = rdp::rows() {
+            with(|h| h.take_rows(rows));
+        }
         if !IsWindowVisible(hwnd).as_bool() {
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -237,6 +259,7 @@ pub fn show(hwnd: HWND) {
                 // Önce o monitöre taşınır ki ölçek (DPI) doğru monitörden okunsun.
                 let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 100, 100, SWP_NOZORDER | SWP_NOACTIVATE);
                 let s = util::scale(hwnd);
+                set_row_cap(height(&work), s);
                 let (w, h) = ((W * s).round() as i32, (total_height() * s).round() as i32);
                 let x = work.left + (width(&work) - w) / 2;
                 let y = (work.top + (height(&work) - h) / 2).max(work.top);
@@ -249,8 +272,50 @@ pub fn show(hwnd: HWND) {
     }
 }
 
+thread_local! {
+    /// Uzak Masaüstü kartındaki hesap sayısı (pencere boyu ödünç almadan hesaplansın).
+    static ROW_COUNT: Cell<usize> = const { Cell::new(0) };
+    /// Ekrana sığan hesap satırı sayısı (çalışma alanından): pencere ekrandan taşmasın, Genel kart erişilsin.
+    static ROW_CAP: Cell<usize> = const { Cell::new(MAX_ROWS) };
+}
+
+/// Görünen hesap satırları: en çok `MAX_ROWS`, çalışma alanına sığdığı kadar, en az 2.
+fn set_row_cap(work_h: i32, s: f32) {
+    let fixed = TITLE_H + MAC_H + GAP + RDP_HEAD + RDP_FOOT + GAP + GENERAL_H + PAD;
+    let room = (work_h as f32 / s.max(0.5) - fixed) / RDP_ROW;
+    ROW_CAP.with(|c| c.set((room.max(0.0).floor() as usize).clamp(2, MAX_ROWS)));
+}
+
+fn visible_rows(n: usize) -> usize {
+    n.min(ROW_CAP.with(|c| c.get()))
+}
+
+fn row_count() -> usize {
+    ROW_COUNT.with(|c| c.get())
+}
+
+/// Hesap yoksa "henüz yok" satırı.
+fn has_line(n: usize) -> bool {
+    n == 0
+}
+
+fn rdp_height(n: usize) -> f32 {
+    RDP_HEAD + visible_rows(n) as f32 * RDP_ROW + if has_line(n) { RDP_LINE } else { 0.0 } + RDP_FOOT
+}
+
 fn total_height() -> f32 {
-    TITLE_H + MAC_H + GAP + RDP_H + GAP + GENERAL_H + PAD
+    TITLE_H + MAC_H + GAP + rdp_height(row_count()) + GAP + GENERAL_H + PAD
+}
+
+/// Satırdaki ikon anahtarı ve menü düğmesi.
+fn row_switch(b: &[f32; 4], s: f32) -> [f32; 4] {
+    let cy = (b[1] + b[3]) / 2.0;
+    [b[2] - 92.0 * s, cy - 14.0 * s, b[2] - 46.0 * s, cy + 14.0 * s]
+}
+
+fn row_more(b: &[f32; 4], s: f32) -> [f32; 4] {
+    let cy = (b[1] + b[3]) / 2.0;
+    [b[2] - 40.0 * s, cy - 16.0 * s, b[2] - 8.0 * s, cy + 16.0 * s]
 }
 
 /// Kartların ve denetimlerin konumları (fiziksel piksel).
@@ -262,18 +327,32 @@ struct Layout {
     features: [f32; 4],
     rdp: [f32; 4],
     rdp_switch: [f32; 4],
+    rdp_rows: Vec<[f32; 4]>,
+    rdp_line: [f32; 4],
+    rdp_add: [f32; 4],
+    rdp_scan: [f32; 4],
     general: [f32; 4],
     autostart_switch: [f32; 4],
     language: [f32; 4],
     update: [f32; 4],
 }
 
-fn layout(s: f32) -> Layout {
+/// `n`: Uzak Masaüstü hesap sayısı.
+fn layout(s: f32, n: usize) -> Layout {
     let x0 = PAD * s;
     let x1 = (W - PAD) * s;
     let my = TITLE_H * s;
     let ry = my + (MAC_H + GAP) * s;
-    let gy = ry + (RDP_H + GAP) * s;
+    let rh = rdp_height(n);
+    let gy = ry + (rh + GAP) * s;
+    let rows_top = ry + RDP_HEAD * s;
+    // Görünen satır yuvaları (kaydırmada hangi hesabın hangi yuvada olduğunu `Hub::scroll` belirler).
+    let rdp_rows: Vec<[f32; 4]> = (0..visible_rows(n))
+        .map(|i| [x0 + 8.0 * s, rows_top + i as f32 * RDP_ROW * s, x1 - 8.0 * s, rows_top + (i + 1) as f32 * RDP_ROW * s])
+        .collect();
+    let line_y = rows_top + visible_rows(n) as f32 * RDP_ROW * s;
+    let foot_y = ry + (rh - RDP_FOOT) * s;
+    let mid = (x0 + x1) / 2.0;
     let sw = |y: f32| [x1 - (16.0 + 46.0) * s, y, x1 - 16.0 * s, y + 28.0 * s];
     Layout {
         close: [(W - 44.0) * s, 14.0 * s, (W - 16.0) * s, 42.0 * s],
@@ -281,8 +360,12 @@ fn layout(s: f32) -> Layout {
         mac_switch: sw(my + 18.0 * s),
         mac_button: [x0 + 16.0 * s, my + 78.0 * s, x1 - 16.0 * s, my + 112.0 * s],
         features: [x0 + 16.0 * s, my + 146.0 * s, x1 - 16.0 * s, my + 180.0 * s],
-        rdp: [x0, ry, x1, ry + RDP_H * s],
+        rdp: [x0, ry, x1, ry + rh * s],
         rdp_switch: sw(ry + 18.0 * s),
+        rdp_rows,
+        rdp_line: if has_line(n) { [x0 + 16.0 * s, line_y, x1 - 16.0 * s, line_y + RDP_LINE * s] } else { [0.0; 4] },
+        rdp_add: [x0 + 16.0 * s, foot_y + 8.0 * s, mid - 6.0 * s, foot_y + 44.0 * s],
+        rdp_scan: [mid + 6.0 * s, foot_y + 8.0 * s, x1 - 16.0 * s, foot_y + 44.0 * s],
         general: [x0, gy, x1, gy + GENERAL_H * s],
         autostart_switch: sw(gy + 13.0 * s),
         language: [x1 - (16.0 + 110.0) * s, gy + 67.0 * s, x1 - 16.0 * s, gy + 95.0 * s],
@@ -305,6 +388,12 @@ enum Action {
     ToggleMac,
     MacButton,
     ToggleRdp,
+    /// Hesap: bağlan, ikonunu aç/kapat, menüsü.
+    RdpConnect(String),
+    RdpIcon(String),
+    RdpMenu(String),
+    RdpAdd,
+    RdpScan,
     Features,
     Autostart,
     Language,
@@ -323,7 +412,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let _ = ScreenToClient(hwnd, &mut pt);
             let s = util::scale(hwnd);
             // Başlık şeridi pencereyi taşır.
-            if (pt.y as f32) < TITLE_H * s && !hit(&layout(s).close, pt.x, pt.y) {
+            if (pt.y as f32) < TITLE_H * s && !hit(&layout(s, 0).close, pt.x, pt.y) {
                 return LRESULT(HTCAPTION as isize);
             }
             return r;
@@ -337,7 +426,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ERASEBKGND => return LRESULT(1),
         WM_TIMER => {
-            with(|h| h.refresh_if_changed());
+            // Hesap sayısı değiştiyse pencere boyu da (durum ödünç alınmadan).
+            if with(|h| h.refresh_if_changed()) == Some(true) {
+                fit_height(hwnd);
+            }
             apply_update_when_idle();
             return LRESULT(0);
         }
@@ -358,6 +450,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_CAPTURECHANGED => {
             with(|h| h.pressed = None);
             Action::Paint
+        }
+        WM_MOUSEWHEEL => {
+            let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            // Hassas tekerleklerde 120'den küçük adımlar da bir satır sayılır.
+            let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let notches = if delta.abs() >= 120 { delta / 120 } else { delta.signum() };
+            if with(|h| h.wheel((pt.x, pt.y), notches)) == Some(true) {
+                Action::Paint
+            } else {
+                Action::None
+            }
         }
         WM_KEYDOWN if wp.0 == 0x1B => Action::Hide,
         WM_DPICHANGED => {
@@ -413,6 +517,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             crate::rdp::set_enabled(!crate::rdp::enabled());
             invalidate(hwnd);
         }
+        Action::RdpConnect(k) => rdp::icon_click(&k, false),
+        Action::RdpIcon(k) => {
+            rdp::set_icon_shown(&k, !rdp::icon_shown(&k));
+            if with(|h| h.refresh_if_changed()) == Some(true) {
+                fit_height(hwnd);
+            }
+            invalidate(hwnd);
+        }
+        Action::RdpMenu(k) => {
+            rdp::account_menu(hwnd, &k, MenuFrom::Hub);
+            if with(|h| h.refresh_if_changed()) == Some(true) {
+                fit_height(hwnd);
+            }
+            invalidate(hwnd);
+        }
+        Action::RdpAdd => rdp::open_setup(None),
+        Action::RdpScan => rdp::open_panel(true),
         Action::Features => crate::featview::show(),
         Action::Autostart => {
             util::set_autostart(!util::autostart_enabled());
@@ -516,6 +637,26 @@ fn apply_update_when_idle() {
     }
 }
 
+/// Pencere boyunu hesap sayısına uydurur: üst kenar yerinde kalır, çalışma alanından taşarsa yukarı kayar.
+fn fit_height(hwnd: HWND) {
+    unsafe {
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return;
+        }
+        let s = util::scale(hwnd);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+        let work = info.rcWork;
+        set_row_cap(height(&work), s);
+        with(|h| h.clamp_scroll());
+        let h = (total_height() * s).round() as i32;
+        let top = r.top.min(work.bottom - h).max(work.top);
+        let _ = SetWindowPos(hwnd, HWND::default(), r.left, top, width(&r), h, SWP_NOZORDER | SWP_NOACTIVATE);
+        invalidate(hwnd);
+    }
+}
+
 pub(crate) fn point(lp: LPARAM) -> (i32, i32) {
     ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
 }
@@ -535,9 +676,56 @@ impl Hub {
         }
     }
 
+    /// Yeni hesap satırları; sayı değiştiyse true (pencere boyu değişmeli).
+    fn take_rows(&mut self, rows: Vec<Row>) -> bool {
+        let resized = rows.len() != self.rows.len();
+        self.rows = rows;
+        ROW_COUNT.with(|c| c.set(self.rows.len()));
+        self.clamp_scroll();
+        resized
+    }
+
+    fn clamp_scroll(&mut self) {
+        let n = self.rows.len();
+        self.scroll = self.scroll.min(n - visible_rows(n));
+    }
+
+    /// Tekerlek: hesap kartının üstündeyse satır satır kaydırır.
+    fn wheel(&mut self, (x, y): (i32, i32), notches: i32) -> bool {
+        let l = layout(self.scale, self.rows.len());
+        if !hit(&l.rdp, x, y) || self.rows.len() <= visible_rows(self.rows.len()) {
+            return false;
+        }
+        let before = self.scroll;
+        self.scroll = (self.scroll as i32 - notches).max(0) as usize;
+        self.clamp_scroll();
+        self.hover = self.control_at(x, y);
+        self.scroll != before
+    }
+
     fn control_at(&self, x: i32, y: i32) -> Option<Ctl> {
-        let l = layout(self.scale);
+        let s = self.scale;
+        let l = layout(s, self.rows.len());
+        for (j, b) in l.rdp_rows.iter().enumerate() {
+            let i = self.scroll + j;
+            if hit(b, x, y) {
+                // Ana anahtar kapalıyken satır anahtarları soluk ve tıklanmaz.
+                let rdp_on = crate::rdp::enabled();
+                if hit(&row_switch(b, s), x, y) && !rdp_on {
+                    return None;
+                }
+                return Some(if hit(&row_switch(b, s), x, y) {
+                    Ctl::RowSwitch(i)
+                } else if hit(&row_more(b, s), x, y) {
+                    Ctl::RowMore(i)
+                } else {
+                    Ctl::Row(i)
+                });
+            }
+        }
         [
+            (Ctl::RdpAdd, l.rdp_add),
+            (Ctl::RdpScan, l.rdp_scan),
             (Ctl::Close, l.close),
             (Ctl::MacSwitch, l.mac_switch),
             (Ctl::MacButton, l.mac_button),
@@ -597,15 +785,32 @@ impl Hub {
             Some(Ctl::AutostartSwitch) => Action::Autostart,
             Some(Ctl::Language) => Action::Language,
             Some(Ctl::Update) => Action::Update,
+            Some(Ctl::Row(i)) => self.rows.get(i).map_or(Action::Paint, |r| Action::RdpConnect(r.key.clone())),
+            Some(Ctl::RowSwitch(i)) => self.rows.get(i).map_or(Action::Paint, |r| Action::RdpIcon(r.key.clone())),
+            Some(Ctl::RowMore(i)) => self.rows.get(i).map_or(Action::Paint, |r| Action::RdpMenu(r.key.clone())),
+            Some(Ctl::RdpAdd) => Action::RdpAdd,
+            Some(Ctl::RdpScan) => Action::RdpScan,
             _ => Action::Paint,
         }
     }
 
-    fn refresh_if_changed(&mut self) {
+    /// Durum değiştiyse yeniden çizer; hesap sayısı değiştiyse true. Açıkken hesapların çevrimiçi durumu
+    /// arada bir denetlenir.
+    fn refresh_if_changed(&mut self) -> bool {
         let now = (macview::status(), macview::enabled());
-        if now != self.painted || crate::rdp::summary() != self.painted_rdp || Some(update::status()) != self.painted_update {
+        let rows = rdp::rows();
+        let rows_changed = rows.as_ref().is_some_and(|r| *r != self.rows);
+        let resized = match rows {
+            Some(r) if rows_changed => self.take_rows(r),
+            _ => false,
+        };
+        if rows_changed || now != self.painted || crate::rdp::summary() != self.painted_rdp || Some(update::status()) != self.painted_update {
             invalidate(self.hwnd);
         }
+        if unsafe { IsWindowVisible(self.hwnd).as_bool() } {
+            rdp::check_if_due();
+        }
+        resized
     }
 
     fn paint(&mut self) {
@@ -618,7 +823,7 @@ impl Hub {
             }
             let s = self.scale;
             let p = palette(self.light);
-            let l = layout(s);
+            let l = layout(s, self.rows.len());
             let mac_status = macview::status();
             let mac_on = macview::enabled();
             let mac_connected = macview::connected();
@@ -652,10 +857,63 @@ impl Hub {
             let alpha = if pressed { 0.75 } else if hover { 0.9 } else { 1.0 };
             card_bg_alpha(&mut c, l.mac_button, if mac_on { color } else { p.switch_off }, 10.0 * s, alpha);
 
-            // Uzak Masaüstü kartı: yalnız görev çubuğu ikonunun anahtarı.
+            // Uzak Masaüstü kartı: ana ikon anahtarı, hesap satırları (çevrimiçi noktası, hesabın görev çubuğu rengi,
+            // ikon anahtarı, menü), "+ Hesap ekle" ve "Ağı tara".
             let rb = l.rdp;
-            badge(&mut c, rb[0] + 16.0 * s, rb[1] + 15.0 * s, s, hex(0x0078D4), Device::Rdp);
-            switch(&mut c, l.rdp_switch, crate::rdp::enabled(), p.accent, p.switch_off, s);
+            let rdp_on = crate::rdp::enabled();
+            badge(&mut c, rb[0] + 16.0 * s, rb[1] + 15.0 * s, s, hex(0x0078D4), Device::RdpSetup);
+            switch(&mut c, l.rdp_switch, rdp_on, p.accent, p.switch_off, s);
+            separator(&mut c, rb[0] + 16.0 * s, rb[2], rb[1] + (RDP_HEAD - 2.0) * s, p.separator, s);
+            let (online, checking) = if self.light { (hex(0x34C759), hex(0xFFCC00)) } else { (hex(0x30D158), hex(0xFFD60A)) };
+            for ((i, row), b) in self.rows.iter().enumerate().skip(self.scroll).zip(&l.rdp_rows) {
+                let cy = (b[1] + b[3]) / 2.0;
+                if matches!(self.hover, Some(Ctl::Row(n) | Ctl::RowSwitch(n) | Ctl::RowMore(n)) if n == i) {
+                    let a = if self.pressed == Some(Ctl::Row(i)) { 0.7 } else { 1.0 };
+                    card_bg_alpha(&mut c, *b, p.field, 10.0 * s, a * 0.6);
+                }
+                let color = match row.online {
+                    Some(true) => online,
+                    Some(false) => p.secondary,
+                    None => checking,
+                };
+                let (dx, r) = (b[0] + 16.0 * s, 4.5 * s);
+                c.draw_in([dx - r - 1.0, cy - r - 1.0, dx + r + 1.0, cy + r + 1.0], color, 1.0, |x, y| fill(((x - dx).powi(2) + (y - cy).powi(2)).sqrt() - r));
+                // Hesabın görev çubuğu ikonundaki rengi: hangi ikonun hangi hesap olduğu buradan da görülür.
+                let ax = b[0] + 30.0 * s;
+                c.draw_in([ax - 1.0, cy - 10.0 * s, ax + 4.0 * s, cy + 10.0 * s], taskbar::account_color(&row.key), 1.0, |x, y| {
+                    fill(round_rect_sdf(x, y, ax + 1.5 * s, cy, 1.5 * s, 9.0 * s, 1.5 * s))
+                });
+                switch(&mut c, row_switch(b, s), row.shown, p.accent, p.switch_off, s);
+                if !rdp_on {
+                    // Ana anahtar kapalı: satır anahtarı soluk (tıklanmaz).
+                    card_bg_alpha(&mut c, row_switch(b, s), p.card, 14.0 * s, 0.6);
+                }
+                let m = row_more(b, s);
+                let (mx, my) = ((m[0] + m[2]) / 2.0, (m[1] + m[3]) / 2.0);
+                if self.hover == Some(Ctl::RowMore(i)) {
+                    c.draw_in(m, p.field, 1.0, |x, y| fill(((x - mx).powi(2) + (y - my).powi(2)).sqrt() - 14.0 * s));
+                }
+                for ddx in [-5.0, 0.0, 5.0] {
+                    let px = mx + ddx * s;
+                    c.draw_in([px - 3.0 * s, my - 3.0 * s, px + 3.0 * s, my + 3.0 * s], p.secondary, 1.0, |x, y| {
+                        fill(((x - px).powi(2) + (y - my).powi(2)).sqrt() - 1.6 * s)
+                    });
+                }
+            }
+            // Kaydırılabilir listede sağda ince konum çubuğu.
+            let n = self.rows.len();
+            if let (Some(first), Some(last)) = (l.rdp_rows.first(), l.rdp_rows.last()) {
+                let vis = l.rdp_rows.len();
+                if n > vis {
+                    let (top, bottom) = (first[1] + 4.0 * s, last[3] - 4.0 * s);
+                    let len = ((bottom - top) * vis as f32 / n as f32).max(20.0 * s);
+                    let y0 = top + (bottom - top - len) * self.scroll as f32 / (n - vis) as f32;
+                    card_bg_alpha(&mut c, [rb[2] - 6.0 * s, y0, rb[2] - 3.0 * s, y0 + len], p.secondary, 1.5 * s, 0.5);
+                }
+            }
+            let alpha = |ctl: Ctl| if self.pressed == Some(ctl) { 0.75 } else if self.hover == Some(ctl) { 0.88 } else { 1.0 };
+            card_bg_alpha(&mut c, l.rdp_add, p.accent, 8.0 * s, alpha(Ctl::RdpAdd));
+            card_bg_alpha(&mut c, l.rdp_scan, p.field, 8.0 * s, alpha(Ctl::RdpScan));
 
             // Genel kart.
             let gb = l.general;
@@ -698,6 +956,18 @@ impl Hub {
                 let tx = rb[0] + 62.0 * s;
                 text(mem, f.name, p.text, t("Uzak Masaüstü", "Remote Desktop"), [tx, rb[1] + 12.0 * s, rb[2] - 80.0 * s, rb[1] + 33.0 * s], DT_LEFT);
                 text(mem, f.small, p.secondary, &rdp_status, [tx, rb[1] + 33.0 * s, rb[2] - 80.0 * s, rb[1] + 53.0 * s], DT_LEFT | DT_END_ELLIPSIS);
+                for (row, b) in self.rows.iter().skip(self.scroll).zip(&l.rdp_rows) {
+                    let cy = (b[1] + b[3]) / 2.0;
+                    let (lx, right) = (b[0] + 42.0 * s, row_switch(b, s)[0] - 8.0 * s);
+                    let sub = if row.open { format!("{} · {}", row.sub, t("açık", "open")) } else { row.sub.clone() };
+                    text(mem, f.name, p.text, &row.label, [lx, b[1] + 6.0 * s, right, cy + 1.0 * s], DT_LEFT | DT_END_ELLIPSIS);
+                    text(mem, f.small, p.secondary, &sub, [lx, cy + 1.0 * s, right, b[3] - 6.0 * s], DT_LEFT | DT_END_ELLIPSIS);
+                }
+                if self.rows.is_empty() {
+                    text(mem, f.small, p.secondary, t("Henüz hesap yok.", "No accounts yet."), l.rdp_line, DT_LEFT);
+                }
+                text(mem, f.body, [1.0, 1.0, 1.0], t("+ Hesap ekle", "+ Add account"), l.rdp_add, DT_CENTER);
+                text(mem, f.body, p.text, t("Ağı tara", "Scan network"), l.rdp_scan, DT_CENTER);
 
                 text(mem, f.body, p.text, t("Özellikler: ses, kalite, güç, kısayollar…", "Features: sound, quality, power, shortcuts…"), l.features, DT_CENTER);
                 text(mem, f.body, p.text, t("Windows ile başlat", "Start with Windows"), [gb[0] + 16.0 * s, gb[1] + 14.0 * s, gb[2] - 80.0 * s, gb[1] + 40.0 * s], DT_LEFT);
@@ -790,7 +1060,8 @@ pub(crate) fn badge(c: &mut Canvas, x: f32, y: f32, s: f32, rgb: [f32; 3], devic
     });
     match device {
         Device::Mac => draw_mac(c, cx, cy + 1.0 * s, s * 1.05, [1.0, 1.0, 1.0]),
-        Device::Rdp => draw_rdp(c, cx, cy, s, [1.0, 1.0, 1.0]),
+        Device::Rdp(_) | Device::RdpSetup => draw_rdp(c, cx, cy, s, [1.0, 1.0, 1.0]),
+        Device::Pc(_) => taskbar::draw_pc(c, cx, cy + 1.0 * s, s * 1.05, [1.0, 1.0, 1.0]),
     }
 }
 
