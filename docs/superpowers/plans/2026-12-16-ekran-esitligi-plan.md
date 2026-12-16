@@ -29,11 +29,20 @@ pencere, tam ekran, geçiş tuşu ve kayıt araçları bir kez yazılır, her t�
 - RDP yenilenme nedeni: `rdpview::open` → `show(hwnd)` pencereyi yeniden yerleştiriyor; boyut değişirse denetim
   masaüstü boyutunu güncelliyor (yeniden çizim / kısa yeniden bağlanma). `WM_SIZE` ve
   `UpdateSessionDisplaySettings` çağrıları günlüğe yazılarak doğrulanır.
+- **Köşe katmanı prototipi (RDP):** mstscax kendi alt pencerelerini açar; üst pencereye çizilen düğme onların altında
+  kalır ve fare olayı üst pencereye gelmez. Yarım saatlik prototip: RDP penceresine ait (owned) ayrı bir
+  `WS_POPUP | WS_EX_LAYERED | WS_EX_NOACTIVATE` katman + 50 ms imleç yoklaması (`GetCursorPos`). Pencere kipinde,
+  tam ekranda ve RDP odaktayken belirip tıklanabildiği **kullanıcının elle denemesiyle** doğrulanır (yapay fare testi yok).
+- RDP klavye kancası sırası: `KeyboardHookMode` değeri ve control.rs'in düşük düzey kancasının RDP odaktayken tuşu
+  önce görüp görmediği günlükle ölçülür (Faz 5a geçiş tuşu buna bağlı).
 
 ### Faz 1 — Hızlı kazançlar (6, 4-hata, 7) → bir sürüm
 - **İkon harfi (6):** RDP/Windows ikonlarındaki renkli nokta kalkar. Sağ altta küçük, yuvarlak köşeli bir rozet içinde
-  hesabın adının **ilk harfi** (büyük harf; Türkçe İ/I doğru). Aynı harfli iki hesapta ikinci harf eklenir (`Ev`, `Eş`).
-  Rozet tema renginde, kontrastı açık/koyu temada denetlenir. Mac ikonu değişmez.
+  hesabın adının **ilk harfi** (büyük harf; Türkçe İ/I doğru). Çakışma kuralı, sırayla: (1) ilk harf tekse yalnız o;
+  (2) çakışıyorsa ilk harf + addaki son rakam (`Sunucu-1`→`S1`, `Sunucu-2`→`S2`); (3) rakam yoksa ilk harf + sıra
+  (`İ1`, `İ2`). Ayarlar'daki hesap satırından 1–2 karakterlik **özel etiket** de verilebilir (kural yerine geçer).
+  Rozet tema renginde, kontrastı açık/koyu temada denetlenir; %100, %125, %150 DPI'da piksel hizası test edilir
+  (ikonlar sistem 16×16 simgesi değil, görev çubuğu boyunda kendi çizdiğimiz pencereler). Mac ikonu değişmez.
 - **RDP yenilenme hatası (4):** gizli pencere yeniden gösterilirken boyut/konum değişmiyorsa `SetWindowPos` yapılmaz,
   `SW_SHOWNA` ile gösterilir; denetimin masaüstü boyutu yalnız gerçekten değişince güncellenir (aynı boyutta çağrı yok,
   300 ms debounce). Bağlantı kopuksa yeniden bağlanma aynen kalır.
@@ -41,7 +50,10 @@ pencere, tam ekran, geçiş tuşu ve kayıt araçları bir kez yazılır, her t�
   gelince yumuşakça beliren iki yuvarlak düğme: **–** (alta al = gizle, ikon görev çubuğunda kalır) ve **×** (kapat =
   bağlantıyı kes ve gizle). Tam ekranda da çalışır; 1,5 sn hareketsizlikte kaybolur. Uzak tarafa giden fare olayları
   bu alanda yutulur (uzak ekranın kendi kapat düğmesine yanlışlıkla basılmasın diye köşeden 2 px içeride, kısa gecikmeli).
-  Mac, RDP ve Windows pencerelerinin üçünde aynı kod.
+  Mac, RDP ve Windows pencerelerinin üçünde aynı kod. **Uygulama biçimi:** düğmeler pencereye çizilmez; ekran
+  penceresine ait (owned) ayrı katman penceresidir (`WS_POPUP | WS_EX_LAYERED | WS_EX_NOACTIVATE`; owned olduğu için
+  sahibinin üstünde durur, `WS_EX_TOPMOST` gerekmez ve başka uygulamaların üstüne çıkmaz). Belirme 50 ms imleç
+  yoklamasıyla (düşük düzey fare kancası gerekmez). Faz 0 prototipi geçmeden RDP'ye uygulanmaz.
 - Windows izleyicisinin (pcview) üst şeridi bu düğmelere taşınır; RDP'nin üst şeridi de.
 
 ### Faz 2 — Ortak sağ tık paneli (3) → bir sürüm
@@ -49,9 +61,17 @@ pencere, tam ekran, geçiş tuşu ve kayıt araçları bir kez yazılır, her t�
   `frame.rs`'e taşınır ve **cihazdan bağımsız** olur: panel bir "kanal" arabirimine bakar
   (`connected()`, `toggle_connection()`, `speaker()`, `set_size()`, `look(Full|Mini|Window)`, `extra_items()`).
 - Mac: davranış bit bit aynı kalır (gerileme testi).
-- RDP: ses = RDP ses yönlendirmesi aç/kapa; ek madde **Hesap ekle** (giriş ekranını açar).
+- RDP: ek madde **Hesap ekle** (giriş ekranını açar). **Ses düğmesi** RDP ayarını değiştirmez (`AudioRedirectionMode`
+  yalnız bağlanmadan önce ayarlanabilir): bağlıyken yerel ses oturumunu susturur (Core Audio `ISimpleAudioVolume`).
+  RDP sesi denetim Ayna sürecinde çaldığı için Mac sesi ayrı bir ses oturumuna alınır (audio.rs akışı kendi oturum
+  GUID'iyle açılır); böylece RDP susturulunca Mac sesi etkilenmez. "Sesi uzakta çal / burada çal" seçimi ayrı bir
+  ayardır ve **bir sonraki bağlantıda** uygulanır (panelde bunu söyleyen not).
 - Windows: ses = Faz 4'teki ses akışı gelene dek gri ve "yakında" ipucu.
 - **Mini pencere** RDP ve Windows için yeni: köşede, her zaman üstte, küçük ve etkileşimli (Mac'teki gibi).
+  RDP mini ve pencere kipinde `KeyboardHookMode = 0` (Alt+Tab, Win, Ctrl+Alt yerelde kalır); yalnız tam ekranda
+  uzak tarafa verilir — mini pencereye yanlışlıkla tıklayan kullanıcı yerel kısayollarını ve geçiş tuşunu kaybetmez.
+  Kanca modu bağlantı sırasında değiştirilemiyorsa kip değişiminde değil bağlanırken pencere kipine göre ayarlanır
+  ve tam ekranda Ayna kendi kancasıyla Alt+Tab/Win'i uzak tarafa iletir (Faz 0 ölçümüne göre seçilir).
 - Panelin "boyut" kaydırıcısı her hesap için ayrı saklanır (`EkranBoyutu{tür}{anahtar}`).
 
 ### Faz 3 — RDP çözünürlüğü (4) → bir sürüm
@@ -60,6 +80,10 @@ pencere, tam ekran, geçiş tuşu ve kayıt araçları bir kez yazılır, her t�
   `UpdateSessionDisplaySettings`) — ya da sabit: 1280×720, 1600×900, 1920×1080, 2560×1440, 3840×2160; ayrıca
   **Ölçek** (%100/%125/%150/%200, uzak taraftaki DPI) ve **Renk derinliği** (32/24/16 bit, yavaş ağ için).
 - Sabit çözünürlükte pencere orana uyar, akıllı ölçekleme (SmartSizing) açılır.
+- **Geri düşüş:** `UpdateSessionDisplaySettings` eski sunucularda (Windows 7 / 2008 R2), grup ilkesiyle kapalıyken ya
+  da oturum kilit ekranındayken hata verir → sessizce SmartSizing'e (istemci tarafı ölçekleme) geçilir ve o hesap için
+  "dinamik desteklenmiyor" hatırlanır (her boyutlamada yeniden denenmez). **Ölçek** ve **renk derinliği** canlı
+  uygulanmaz: değişince "yeniden bağlanınca geçerli" denir (bazı sunucularda ölçek değişimi oturumu sıfırlar).
 - Mac'teki "Görüntü kalitesi" satırının RDP karşılığı: **Bağlantı türü** (LAN / geniş bant / otomatik) — duvar kâğıdı,
   yazı yumuşatma, pencere sürükleme görselleri buna göre.
 
@@ -75,7 +99,21 @@ Onay kapısını değiştirir ⇒ uygulamadan önce **karar konseyi** (decision-
   Bağlantı açılınca bir kez Windows bildirimi ("<cihaz> bağlandı — saat yanındaki simgeden kesebilirsiniz").
 - Güvenlik dengesi: şerit, karşı tarafın görmediği görünür bir uyarıydı ve "şerit yoksa oturum yok" kuralı vardı.
   Yeni kural: **simge eklenemezse oturum açılmaz** (Shell_NotifyIcon başarısızsa OFF) + açılış bildirimi zorunlu.
-  Konseyde tartışılacak seçenek: ekran kenarında 2 px ince, yakalamaya girmeyen renkli çerçeve (isteğe bağlı ayar).
+  **Dış inceleme düzeltmesi:** Windows 10/11 yeni bildirim alanı simgelerini varsayılan olarak `^` taşma menüsüne
+  gizler; Rahatsız Etmeyin / odak / tam ekran uygulama açılış bildirimini bastırır. `Shell_NotifyIcon` yine başarılı
+  döner → "simge eklendi" görünür bir uyarı garantisi DEĞİLDİR. Bu yüzden tek başına yetmez; şeridin yerine
+  **küçük, düğmesiz, kalıcı bir gösterge** gerekir (konseyin birinci maddesi). Önerilen biçim: ekranın üst ortasında
+  ince bir hap ("● <cihaz> görüyor"), yakalamaya girmez (`WDA_EXCLUDEFROMCAPTURE`), tıklamayı geçirir, üzerine
+  gelince saydamlaşır; tıklayınca bildirim alanı kartını açar. Alternatif: ekran kenarında 2 px renkli çerçeve.
+  "Gösterge yoksa oturum yok" kuralı korunur. (Simgeyi taşma menüsünden zorla çıkarmak için kayıt defterine yazmak
+  — `NotifyIconSettings\IsPromoted` — kullanıcının sistem ayarını değiştirir; yapılmaz.)
+- **Explorer ve oturum geçişleri:** `TaskbarCreated` iletisi dinlenir; explorer.exe yeniden başlayınca simge yeniden
+  eklenir (bu arada gösterge hap zaten görünür olduğundan oturum düşürülmez). `WTSRegisterSessionNotification` ile
+  kilit (Win+L), kilit açma, oturum değişimi ve güvenli masaüstü (UAC) ayırt edilir: kilitliyken yakalama zaten
+  durur (DXGI erişimi kaybolur) → izleyene "Ekran kilitli" gösterilir, bağlantı **düşürülmez**, kilit açılınca sürer.
+  Gerçek hata (simge + gösterge ikisi de kurulamıyor, kilit yokken) → oturum kapanır.
+- UAC ve yönetici pencereleri: Ayna yönetici olarak çalışmadığı için uzaktan gelen girdi yönetici pencerelerine
+  ulaşmaz (UIPI); izleyene bir kez "Bu pencere yönetici izniyle çalışıyor, buradan kontrol edilemez" ipucu.
 
 ### Faz 5 — Özellik eşitliği (5) → iki sürüm (5a RDP, 5b Windows)
 Mac'teki özellikler (features.rs) ve RDP/Windows'a gelişi. **Gelmeyenler:** uyku, uyandırma, kilitleme, yeniden başlatma,
@@ -85,14 +123,14 @@ kapatma, birlikte uyu/kilitle, gece uyut, açıkken uyumasın, kapanınca uyusun
 |---|---|---|
 | Ekrana tuşla geçiş (geçiş tuşu) + "dönerken 5 sn say" | var — her ekran için ayrı tuş | var — her ekran için ayrı tuş |
 | Ctrl+Alt kısayolları (pencere, tam ekran, mini, görüntü, kayıt…) | odaktaki/son kullanılan ekrana uygulanır | aynı |
-| Ekran görüntüsü, kayıt, son 30 saniye | pencere yakalama (WGC) ile | gelen görüntü akışından (Mac yolu gibi) |
-| Ses bu bilgisayarda / uzak hoparlörü sustur | RDP ses yönlendirme modları | yeni: pchost'ta WASAPI loopback → AAC/Opus akışı |
+| Ekran görüntüsü, kayıt, son 30 saniye | görüntü: `PrintWindow(PW_RENDERFULLCONTENT)`; kayıt ve son 30 sn: WGC, sarı kenarlık `IsBorderRequired=false` ile (destekleyen Windows'ta; eskide kenarlık görünür, belirtilir). Pencere gizliyken/alttayken tampon **duraklar** (RDP gizliyken çizim yapmaz); mini pencerede küçük boyutta yakalar, kayıt boyutu sabit tutulup ölçeklenir | gelen görüntü akışından (Mac yolu gibi) |
+| Ses bu bilgisayarda / uzak hoparlörü sustur | yerel susturma canlı (Core Audio); "uzakta çal / burada çal" bir sonraki bağlantıda | yeni: pchost'ta WASAPI loopback → AAC/Opus akışı |
 | Pano paylaşımı (metin, resim) | RDP pano yönlendirmesi | yeni: Mac'in pano iletileri (MSG_CLIP_*) pchost'a |
 | Dosya kopyala/yapıştır | RDP sürücü/pano yönlendirmesi | yeni: Mac'in dosya iletileri (MSG_PUT_*) |
 | Tam ekranda FPS göstergesi | yok (denetim vermiyor) | var |
 | 120 FPS | yok | var (pccapture zaten destekliyor) |
 | Mikrofonu aktar | RDP mikrofon yönlendirmesi | sonra (ayrı iş) |
-| Dosya sürükle-bırak (8) — içeri | dosyayı pencereye bırak → RDP pano/sürücü yönlendirmesiyle uzak tarafa kopyalanır (bırakılan yerdeki Gezgin klasörüne; yoksa uzak Masaüstü) | dosyayı pencereye bırak → Mac'in dosya iletileri (MSG_PUT_*) ile pchost'a; bırakılan noktadaki Gezgin klasörüne ya da masaüstüne yazılır, ilerleme çubuğu Mac'teki gibi |
+| Dosya sürükle-bırak (8) — içeri | uzak ekrandaki klasör bilinemez (denetim uzak pencere ağacını vermez) → dosyalar RDP pano yönlendirmesiyle **uzak panoya** konur, bildirim: "Uzak tarafta istediğiniz klasörde Ctrl+V". Ctrl+V otomatik gönderilmez (yanlış uygulamaya yapışabilir) | dosyayı pencereye bırak → Mac'in dosya iletileri (MSG_PUT_*) ile pchost'a; pchost bırakılan noktada `WindowFromPoint` → kök pencere bir Gezgin penceresi **ve** en üstteyse (`IShellWindows` ile yolu bulunur) oraya, masaüstü görünürse Masaüstü'ne, aksi hâlde İndirilenler'e yazar; ilerleme çubuğu Mac'teki gibi |
 | Dosya sürükle-bırak (8) — dışarı | denetim izin vermiyor: yerine uzaktaki dosyayı Ctrl+C, burada Ctrl+V | uzakta sürüklenen dosya pencereden çıkınca buraya bırakılır (Mac'in MSG_DRAG_LIST yolu, dragout.rs yeniden kullanılır) |
 | Pano geçmişi, ekrandan yazı al, başlatıcı | zaten genel — tüm ekranlarda çalışır | aynı |
 
@@ -108,6 +146,18 @@ kapatma, birlikte uyu/kilitle, gece uyut, açıkken uyumasın, kapanınca uyusun
 - Faz 4 onay kapısı ve kullanıcı görünürlüğü değişir: konsey + güvenlik incelemesi şart.
 - Faz 5b protokol ekler (ses, pano, dosya Windows sunucusunda): eski sürümle uyum — yeni iletiler özellik bitiyle anlaşılır.
 - Mini pencere ve köşe düğmeleri tam ekranda oyun/uygulama ile çakışabilir; Mac'teki "oyun kipi" kuralları uygulanır.
+- RDP ActiveX kısıtları (alt pencereler, bağlanınca değişmeyen ayarlar, eski sunucular) her RDP maddesinde Faz 0
+  ölçümüne bağlı; ölçüm planı bozarsa madde daraltılır, kullanıcıya söylenir.
+
+## Dış inceleme (2026-12-16) — değerlendirme
+Kabul edildi ve yukarıya işlendi: RDP sürükle-bırakta hedef klasör bilinemez; köşe düğmeleri ayrı katman penceresi
+olmalı; bildirim alanı simgesi gizlenebilir ve bildirim bastırılabilir → kalıcı gösterge şart; RDP ses yönlendirmesi
+bağlıyken değişmez; `UpdateSessionDisplaySettings` geri düşüşü; `TaskbarCreated` + kilit ekranı ayrımı; RDP klavye
+kancası ve mini pencere; üçüncü hesapta harf çakışması; WGC'nin gizli pencerede durması ve sarı kenarlık.
+Düzeltilerek kabul edildi: (a) `WS_EX_TOPMOST` gereksiz — owned popup sahibinin üstünde kalır, topmost başka
+uygulamaların da üstüne çıkardı; (b) imleç takibi için `WH_MOUSE_LL` gerekmez, 50 ms yoklama yeter ve daha ucuz;
+(c) "16×16 simgede 2 harf okunmaz" kaygısı bu ikonlar için geçerli değil (görev çubuğu boyunda kendi pencerelerimiz),
+yine de DPI testleri eklendi.
 
 ## Açık Sorular (yanıtlandı 2026-12-16)
 - [x] İkon harfi: hesabın adının ilk harfi.
@@ -115,9 +165,12 @@ kapatma, birlikte uyu/kilitle, gece uyut, açıkken uyumasın, kapanınca uyusun
 - [x] Köşedeki ×: bağlantıyı kesip gizler.
 - [x] Şerit kalkınca bağlantı açılışında bir kez Windows bildirimi: evet.
 - [x] Güven kutusu varsayılan işaretsiz.
+- [ ] Şerit kalkınca yerine **küçük, düğmesiz kalıcı gösterge** (üst ortada ince hap) kabul mü? Simge `^` içine
+      gizlenebildiği ve bildirim bastırılabildiği için gösterge olmadan "sessiz izleme" riski var.
 
 ## Karar Geçmişi
 - 2026-12-16: Kullanıcı yedi maddeyi verdi; "yaratıcı şekilde planla ama hemen yapma".
+- 2026-12-16: Dış teknik inceleme değerlendirildi, plana işlendi (bkz. "Dış inceleme").
 - 2026-12-16: Açık soruların beşi de önerildiği gibi yanıtlandı (harf = ad ilk harfi). 8. madde eklendi: dosya sürükle-bırak RDP/Windows'a (Faz 5).
 
 ## Sonraki Adım
