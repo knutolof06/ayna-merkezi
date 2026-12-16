@@ -63,18 +63,16 @@
   fare/sürükleme gönderilmez.
 
 ## Sonraki Adım
-v47 yayında (0d2f2bc). 2026-12-16 ikinci istek (kullanıcı ikon kararını DEĞİŞTİRDİ: türe göre üç ikon → HESAP BAŞINA ikon):
-- RDP ikonu: hiç hesap yokken tıklanınca alt ortada Mac kod ekranı gibi bir GİRİŞ EKRANI (adres, kullanıcı, parola, Bağlan).
-- Yeni hesaplar AYARLAR'dan eklenir. HER HESABIN AYRI İKONU (tıklayınca doğrudan o hesaba bağlanır). Her ikon
-  Ayarlar'dan ayrı açılıp kapanır.
-- Windows-to-Windows'un da ayrı ikonu; o da açılıp kapanır.
-Plan: (1) taskbar dinamik cihazlar: `Device::{Mac, Rdp(hesap), RdpSetup, Pc(eş)}` + Ayarlar'da hesap yönetimi ve ikon
-anahtarları + RDP giriş ekranı — RDP ajanında (rdp.rs/rdpview.rs bağlamı onda). (2) Paralel: `src/pchost.rs` Windows
-sunucusu (AYNA2 sunucu tarafı, keşif yanıtı, onay penceresi, pccapture ile görüntü, SendInput, bağlıyken şerit; ayar
-"Bu bilgisayara bağlanılabilsin" VARSAYILAN KAPALI). (3) Sonra: `src/pcview.rs` izleyici (Mac penceresi gibi; `mac.rs`
-`Mac` istemcisinin ayrı örneği), Windows eş hesapları ve ikonları. (4) Güvenlik incelemesi (kritik alan) + push onayı.
+Yerelde hazır, push bekliyor: 595f78e (RDP hesap başına ikon) + 37a2066 (Windows'tan Windows'a: pchost sunucu,
+pcview izleyici, bilgisayar başına ikon, Ayarlar kaydırma, COMMIT2 el sıkışma düzeltmesi). Kullanıcı "push et" derse
+push + CI (macOS koşucu kapasite hatasında `gh run rerun --failed`). Sonra: README'ye Windows↔Windows, Mac→Windows
+istemcisi (Mac yardımcısı Windows'u izlesin) henüz yok, GitHub açıklaması (dış yazma, onay), 17 Mac ara metni çevrilmedi.
+Not: yeni Mac yardımcısı yalnız COMMIT2 kabul eder; güncellenmemiş Windows Ayna yeni Mac'e bağlanamaz (kısa geçiş).
 
 ## Bitenler
+- v47 0d2f2bc: Mac/RDP alt orta, RDP Ayna penceresinde, hesap başına parola
+- 595f78e RDP hesap başına ikon, giriş ekranı
+- 37a2066 Windows'tan Windows'a + COMMIT2 (tam inceleme + güvenlik: bulgu yok; uçtan uca 127.0.0.1 testi geçti)
 - 25496bc telefon kaldırma, Ayna adı, logo, Mac penceresi ortada, 6 dil altyapısı
 - 62d5710 dört dil çevirisi (270 metin)
 - 0c78d8d pccapture (yakalama/kodlama/girdi)
