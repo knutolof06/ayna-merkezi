@@ -168,6 +168,8 @@ pub fn write_text_setting(name: PCWSTR, value: &str) -> bool {
     write_text(APP_KEY, name, value)
 }
 
+// Testte eşleşme ayarları bellekte tutulur (mac.rs `store`); sürümde kullanılır.
+#[cfg_attr(test, allow(dead_code))]
 pub fn delete_setting(name: PCWSTR) {
     unsafe {
         let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, APP_KEY, name);

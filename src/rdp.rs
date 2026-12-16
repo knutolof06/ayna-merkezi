@@ -2355,7 +2355,7 @@ mod tests {
         let pcs = [pc("", "Ofis-PC", "Burak", ""), pc("", "ev-pc", "", "")];
         let hidden = parse_hidden(&serialize_hidden(&[pcs[0].key()]));
         let accounts: Vec<String> = pcs.iter().map(|p| p.key()).collect();
-        assert_eq!(taskbar::device_list(&[], true, &accounts, &hidden, true), vec![taskbar::Device::Rdp("@ev-pc".into()), taskbar::Device::Mac]);
+        assert_eq!(taskbar::device_list(false, &[], &[], true, &accounts, &hidden, true), vec![taskbar::Device::Rdp("@ev-pc".into()), taskbar::Device::Mac]);
     }
 
     #[test]

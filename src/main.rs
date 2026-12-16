@@ -25,6 +25,8 @@ mod macview;
 mod ocr;
 mod overlay;
 mod pccapture;
+mod pchost;
+mod pcview;
 mod rdp;
 mod rdpview;
 mod record;
@@ -94,6 +96,10 @@ fn main() {
         macview::create();
         // Uzak Masaüstü paneli (görev çubuğundaki ikonu).
         rdp::create();
+        // Windows bilgisayar ikonları (izlenenler).
+        pcview::init();
+        // Bu bilgisayarın ekranını paylaşma (ayar kapalıysa yalnız uyarı şeridi penceresi kurulur, dinlenmez).
+        pchost::start();
         // Çoklu ekran kipi: Mac'e bildirilecek düzen hazırlanır (bağlanınca gider).
         macscreens::apply();
         update::start(hub);
@@ -120,6 +126,7 @@ fn main() {
         tray::remove();
         // Ayna penceresindeki Uzak Masaüstü oturumları düzgünce kesilir.
         rdpview::shutdown();
+        pcview::shutdown();
         macview::shutdown();
     }
 }

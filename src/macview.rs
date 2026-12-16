@@ -2154,7 +2154,7 @@ fn from_normalized(r: &RECT, (x, y): (u16, u16)) -> (i32, i32) {
 }
 
 /// `c` içine `aspect` oranıyla sığan, ortalanmış alan. Birkaç piksellik fark için şerit bırakılmaz.
-fn fit(c: &RECT, aspect: f32) -> RECT {
+pub(crate) fn fit(c: &RECT, aspect: f32) -> RECT {
     let (w, h) = (width(c), height(c));
     let fw = ((h as f32 * aspect).round() as i32).min(w);
     let fh = ((w as f32 / aspect).round() as i32).min(h);
@@ -2224,7 +2224,7 @@ pub fn drop_files(x: i32, y: i32, paths: Vec<std::path::PathBuf>) -> bool {
 }
 
 /// Mac imleci resmini (önceden çarpılmış BGRA) `k` oranında ölçekleyip Windows imleci yapar.
-fn make_cursor(img: &mac::CursorImage, k: f32) -> HCURSOR {
+pub(crate) fn make_cursor(img: &mac::CursorImage, k: f32) -> HCURSOR {
     let (sw, sh) = (img.width, img.height);
     let w = ((sw as f32 * k).round() as usize).clamp(1, 256);
     let h = ((sh as f32 * k).round() as usize).clamp(1, 256);

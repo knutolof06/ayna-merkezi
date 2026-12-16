@@ -50,7 +50,7 @@ pub use more::{Found as FoundFile, Purpose, LARGE_COPY, SMALL_COPY, TARGET_APP, 
 pub const WM_APP_MAC: u32 = WM_APP + 23;
 /// Ayna'nın UDP (bulma) ve TCP (oturum) bağlantı noktası.
 pub const AGENT_PORT: u16 = 21130;
-const DEVICE_SETTING: PCWSTR = w!("CihazKimligi");
+const DEVICE_SETTING: &str = "CihazKimligi";
 /// Son bağlanılan Mac'in kodu.
 pub const CODE_SETTING: PCWSTR = w!("MacKodu");
 /// Mac'teki onay sorusuna yanıt için bekleme süresi.
@@ -185,6 +185,24 @@ const CHUNK: usize = 60_000;
 const QUEUE_LIMIT: usize = 4 << 20;
 const MAX_ITEMS: usize = 2000;
 
+/// Karşı taraf: Mac (ajan, TCP/UDP 21130) ya da Ayna'nın çalıştığı başka bir Windows (`pchost`, 21131). Protokol
+/// ve kripto aynı; eşleşme anahtarı ve son adres ayarları ayrı, Mac'e özgü iletiler (pano, dosya, ek ekran, ses,
+/// kalite, uygulama penceresi, güç) Windows'a gönderilmez.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Mac,
+    Pc,
+}
+
+impl Kind {
+    pub fn port(self) -> u16 {
+        match self {
+            Kind::Mac => AGENT_PORT,
+            Kind::Pc => crate::pchost::PORT,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum State {
     Idle,
@@ -284,6 +302,8 @@ struct Shared {
     extra: Arc<Extra>,
     in_use: AtomicBool,
     more: more::More,
+    /// Karşı taraf (oturum boyunca değişmez).
+    kind: Kind,
 }
 
 /// Mac'e gönderilen toplu iş: beklenen, Mac'in bitirdiği ve yarıda okunamayan dosya sayısı.
@@ -386,6 +406,15 @@ impl Mac {
     pub fn new(notify: HWND) -> Mac {
         // Önceki çalıştırmalarda Mac'ten sürüklenenlerin geçici kopyaları.
         std::thread::spawn(|| clean_old_drags(&drag_root(), Path::new("")));
+        Mac::with_kind(notify, Kind::Mac)
+    }
+
+    /// Başka bir Windows'a (Ayna'nın "Bu bilgisayarı paylaş" sunucusu) bağlantı.
+    pub fn new_pc(notify: HWND) -> Mac {
+        Mac::with_kind(notify, Kind::Pc)
+    }
+
+    fn with_kind(notify: HWND, kind: Kind) -> Mac {
         Mac {
             notify,
             shared: Arc::new(Shared {
@@ -424,6 +453,7 @@ impl Mac {
                 extra: Arc::new(Extra::new()),
                 in_use: AtomicBool::new(false),
                 more: Default::default(),
+                kind,
             }),
         }
     }
@@ -890,7 +920,10 @@ impl Mac {
             inner.decision = None;
             inner.attempt
         };
-        let _ = util::write_text_setting(CODE_SETTING, code);
+        // Mac kodu açılışta kendiliğinden bağlanmak için saklanır; Windows bilgisayarların kodu kendi listesinde.
+        if self.shared.kind == Kind::Mac {
+            let _ = util::write_text_setting(CODE_SETTING, code);
+        }
         let (shared, notify, code) = (self.shared.clone(), self.notify.0 as isize, code.to_string());
         std::thread::spawn(move || {
             util::log(&format!("Mac aranıyor, yerel adresler: {:?}", local_ipv4()));
@@ -909,25 +942,31 @@ impl Mac {
                     // Mac'te bağlantı kesildi: kendiliğinden yeniden bağlanılmaz.
                     Ok(true) => {
                         inner.dropped = false;
-                        inner.state = State::Failed(i18n::t("Mac'te bağlantı kesildi.", "Disconnected on the Mac.").into());
+                        inner.state = State::Failed(match shared.kind {
+                            Kind::Mac => i18n::t("Mac'te bağlantı kesildi.", "Disconnected on the Mac.").into(),
+                            Kind::Pc => i18n::t("Öbür bilgisayarda bağlantı kesildi.", "Disconnected on the other computer.").into(),
+                        });
                     }
                     Ok(false) => {
                         // Bağlantı koptu (ağ, uyku).
                         util::log("Mac bağlantısı koptu.");
                         inner.dropped = true;
-                        inner.state = State::Failed(i18n::t("Mac bağlantısı koptu; yeniden bağlanılıyor…", "Connection to the Mac was lost; reconnecting…").into());
+                        inner.state = State::Failed(match shared.kind {
+                            Kind::Mac => i18n::t("Mac bağlantısı koptu; yeniden bağlanılıyor…", "Connection to the Mac was lost; reconnecting…").into(),
+                            Kind::Pc => i18n::t("Bağlantı koptu; yeniden bağlanılıyor…", "Connection lost; reconnecting…").into(),
+                        });
                     }
                     Err(fail) => {
                         util::log(&format!("Mac bağlantısı başarısız: {}", fail.why));
                         // Mac uykuda/ağ geçici olarak yoksa eşleşilmiş Mac'e yeniden denenir.
-                        inner.dropped = fail.retry && Mac::paired(&code);
+                        inner.dropped = fail.retry && Mac::paired_as(shared.kind, &code);
                         inner.state = State::Failed(fail.why.clone());
                     }
                 }
             });
             if opened {
                 session_ended(&shared, notify);
-            } else {
+            } else if shared.kind == Kind::Mac {
                 // Tam açılırken vazgeçilmiş olabilir: oturum yokken mikrofon ve ses açık kalmasın.
                 apply_features(&shared);
             }
@@ -978,13 +1017,17 @@ impl Mac {
 
     /// Bu kodla daha önce eşleşildi mi (açılışta kendiliğinden bağlanmak için).
     pub fn paired(code: &str) -> bool {
-        mac_key(code).is_some()
+        Mac::paired_as(Kind::Mac, code)
     }
 
-    /// Eşleşmeyi bu bilgisayardan siler (Mac'te de güven kaldırılmalı).
-    pub fn forget(code: &str) {
-        util::delete_setting(PCWSTR(util::wide(&key_setting(code)).as_ptr()));
-        util::delete_setting(PCWSTR(util::wide(&address_setting(code)).as_ptr()));
+    pub fn paired_as(kind: Kind, code: &str) -> bool {
+        mac_key(kind, code).is_some()
+    }
+
+    /// Eşleşmeyi bu bilgisayardan siler (karşı tarafta da güven kaldırılmalı).
+    pub fn forget_as(kind: Kind, code: &str) {
+        store::delete(&key_setting(kind, code));
+        store::delete(&address_setting(kind, code));
     }
 }
 
@@ -1009,8 +1052,9 @@ enum Found {
 
 /// Yerel ağa (her ağ bağdaştırıcısından ayrı) kodu yayınlar. Bu Mac'le daha önce eşleşildiyse yanıt
 /// anahtarla imzalı olmalıdır (bağlantı noktası ve ad dahil).
-fn discover(code: &str) -> Result<Found, String> {
-    let key = mac_key(code);
+fn discover(kind: Kind, code: &str) -> Result<Found, String> {
+    let port = kind.port();
+    let key = mac_key(kind, code);
     let nonce = hex(&crypto::random::<16>().ok_or(i18n::t("Rastgele sayı üretilemedi.", "Could not generate a random number."))?);
     let query = format!("AYNA1 FIND {code} {} {nonce}", device_id()?);
     let mut sockets = Vec::new();
@@ -1027,10 +1071,10 @@ fn discover(code: &str) -> Result<Found, String> {
         let _ = s.set_nonblocking(true);
         sockets.push(s);
     }
-    let last = key.as_ref().and_then(|_| last_address(code));
-    let mut targets = vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), AGENT_PORT)];
+    let last = key.as_ref().and_then(|_| last_address(kind, code));
+    let mut targets = vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), port)];
     if let Some(p) = &last {
-        targets.push(SocketAddr::new(IpAddr::V4(p.ip), AGENT_PORT));
+        targets.push(SocketAddr::new(IpAddr::V4(p.ip), port));
     }
     let mut buf = [0u8; 512];
     let mut unsigned: Option<Peer> = None;
@@ -1121,8 +1165,24 @@ pub(crate) fn local_ipv4() -> Vec<Ipv4Addr> {
     out
 }
 
-fn ask_repair(peer: &Peer) -> bool {
-    let text = tf(
+fn ask_repair(peer: &Peer, pc: bool) -> bool {
+    let text = if pc {
+        tf(
+            "“{}” ({}) yanıt verdi ama bu bilgisayarla yapılmış eşleşmeyi kanıtlayamadı.\n\nO bilgisayarda bu bilgisayarın güvenini kaldırdıysanız ya da orada Ayna'yı yeniden kurduysanız \"Evet\" deyin; orada yeniden onay istenir.\n\nBöyle bir şey yapmadıysanız \"Hayır\" deyin: ağdaki başka bir cihaz kendini o bilgisayar gibi gösteriyor olabilir.\n\nYeniden eşleşilsin mi?",
+            "\"{}\" ({}) replied but could not prove the pairing made with this computer.\n\nChoose \"Yes\" if you removed this computer's trust on that computer or reinstalled Ayna there; it will ask for approval again.\n\nIf you did not, choose \"No\": another device on the network may be posing as that computer.\n\nPair again?",
+            &[&peer.name, &peer.ip],
+        )
+    } else {
+        ask_repair_mac(peer)
+    };
+    let text = util::wide(&text);
+    // Sahipsiz: soru bu iş parçacığında, pencereler arayüzünkinde (girdi kuyrukları birbirine bağlanmasın).
+    let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
+    unsafe { MessageBoxW(HWND::default(), PCWSTR(text.as_ptr()), w!("Ayna"), style) == IDYES }
+}
+
+fn ask_repair_mac(peer: &Peer) -> String {
+    tf(
         "“{}” ({}) yanıt verdi ama bu bilgisayarla yapılmış eşleşmeyi kanıtlayamadı.\n\n\
          Mac'te bu bilgisayarın güvenini kaldırdıysanız ya da Ayna'yı yeniden kurduysanız \
          \"Evet\" deyin; Mac'te yeniden onay istenir.\n\n\
@@ -1134,11 +1194,7 @@ fn ask_repair(peer: &Peer) -> bool {
          If you did not, choose \"No\": another device on the network may be posing as this Mac.\n\n\
          Pair again?",
         &[&peer.name, &peer.ip],
-    );
-    let text = util::wide(&text);
-    // Sahipsiz: soru bu iş parçacığında, pencereler arayüzünkinde (girdi kuyrukları birbirine bağlanmasın).
-    let style = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
-    unsafe { MessageBoxW(HWND::default(), PCWSTR(text.as_ptr()), w!("Ayna"), style) == IDYES }
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1147,8 +1203,22 @@ fn ask_repair(peer: &Peer) -> bool {
 /// Bulur, el sıkışır ve oturum bitene dek görüntüyü alır. `Ok(true)`: Mac oturumu kapattı;
 /// `Ok(false)`: bağlantı koptu ya da vazgeçildi.
 fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Result<bool, Fail> {
+    let kind = shared.kind;
+    let pc = kind == Kind::Pc;
     let mut open = None;
-    let peer = match discover(code)? {
+    #[cfg(test)]
+    let found = match tests::direct_target() {
+        // Testte bulma atlanır: doğrudan 127.0.0.1'deki sunucuya.
+        Some(port) => {
+            let a = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+            let s = TcpStream::connect_timeout(&a, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+            Found::Direct(Peer { ip: Ipv4Addr::LOCALHOST, port, name: "test".into() }, s)
+        }
+        None => discover(kind, code)?,
+    };
+    #[cfg(not(test))]
+    let found = discover(kind, code)?;
+    let peer = match found {
         Found::Signed(peer) | Found::FirstTime(peer) => {
             util::log(&format!("Mac bulundu: {} ({}:{})", peer.name, peer.ip, peer.port));
             peer
@@ -1160,20 +1230,31 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
         }
         Found::UnsignedOnly(peer) => {
             // Soru açıkken vazgeçilmiş olabilir: eşleşme ancak deneme hâlâ geçerliyse silinir.
-            if !shared.alive(attempt) || !ask_repair(&peer) || !shared.alive(attempt) {
-                return Err(refused(i18n::t("Mac'in kimliği doğrulanamadı; eşleşme yenilenmedi.", "Could not verify the Mac's identity; pairing was not renewed.")));
+            if !shared.alive(attempt) || !ask_repair(&peer, pc) || !shared.alive(attempt) {
+                return Err(refused(if pc {
+                    i18n::t("Öbür bilgisayarın kimliği doğrulanamadı; eşleşme yenilenmedi.", "Could not verify the other computer's identity; pairing was not renewed.")
+                } else {
+                    i18n::t("Mac'in kimliği doğrulanamadı; eşleşme yenilenmedi.", "Could not verify the Mac's identity; pairing was not renewed.")
+                }));
             }
-            Mac::forget(code);
+            Mac::forget_as(kind, code);
             util::log(&format!("Mac kodu {code} için eşleşme kullanıcı onayıyla sıfırlandı."));
             peer
         }
         // Bulma yanıtı gelmedi: eşleşilmiş Mac'in son bilinen adresi doğrudan denenir. macOS'un
         // "Yerel Ağ" izni güncelleme sonrası sıfırlanınca Mac UDP ile yanıt veremez ama gelen TCP
         // bağlantısını kabul eder. Kimlik yine el sıkışmada kayıtlı anahtarla doğrulanır (OK SAME).
-        Found::Nothing => match last_address(code).filter(|_| mac_key(code).is_some()) {
+        Found::Nothing => match last_address(kind, code).filter(|_| mac_key(kind, code).is_some()) {
             Some(peer) => {
                 util::log(&format!("Bulma yanıtı yok; son bilinen adres deneniyor: {}:{}", peer.ip, peer.port));
                 peer
+            }
+            None if pc => {
+                return Err(i18n::t(
+                    "Bilgisayar bulunamadı. Orada Ayna'da \"Bu bilgisayarı paylaş\" açık mı, kod doğru mu, iki bilgisayar aynı ağda mı?",
+                    "Computer not found. Is \"Share this computer\" on in Ayna there, is the code right, and are both computers on the same network?",
+                )
+                .into())
             }
             None => return Err(i18n::t("Mac bulunamadı. Mac'te Ayna açık mı, iki cihaz aynı ağda mı?", "Mac not found. Is Ayna running on the Mac, and are both devices on the same network?").into()),
         },
@@ -1184,58 +1265,103 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     post(notify);
 
     let addr = SocketAddr::new(IpAddr::V4(peer.ip), peer.port);
-    let stream = match open {
-        Some(s) => s,
-        None => TcpStream::connect_timeout(&addr, Duration::from_secs(4))
-            .map_err(|e| tf("Mac'teki Ayna'ya bağlanılamadı ({}).", "Could not connect to Ayna on the Mac ({}).", &[&e]))?,
+    let open_conn = |pre: Option<TcpStream>| -> Result<(TcpStream, BufReader<TcpStream>), Fail> {
+        let stream = match pre {
+            Some(s) => s,
+            None => TcpStream::connect_timeout(&addr, Duration::from_secs(4))
+                .map_err(|e| {
+                    if pc {
+                        tf("Öbür bilgisayardaki Ayna'ya bağlanılamadı ({}).", "Could not connect to Ayna on the other computer ({}).", &[&e])
+                    } else {
+                        tf("Mac'teki Ayna'ya bağlanılamadı ({}).", "Could not connect to Ayna on the Mac ({}).", &[&e])
+                    }
+                })?,
+        };
+        // Mac donup okumayı bırakırsa yazıcı (ve onu bekleyen dosya/pano gönderimi) sonsuza dek asılmasın.
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+        let _ = stream.set_nodelay(true);
+        // Kısa okuma süresi: vazgeçme ve süre aşımı her saniye denetlenir.
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+        let socket = stream.try_clone().map_err(|e| e.to_string())?;
+        if !shared.publish(attempt, |i| i.socket = Some(socket)) {
+            return Err("".into());
+        }
+        let writer = stream.try_clone().map_err(|e| e.to_string())?;
+        Ok((writer, BufReader::new(stream)))
     };
-    // Mac donup okumayı bırakırsa yazıcı (ve onu bekleyen dosya/pano gönderimi) sonsuza dek asılmasın.
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-    let _ = stream.set_nodelay(true);
-    // Kısa okuma süresi: vazgeçme ve süre aşımı her saniye denetlenir.
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-    let socket = stream.try_clone().map_err(|e| e.to_string())?;
-    if !shared.publish(attempt, |i| i.socket = Some(socket)) {
-        return Err("".into());
-    }
-    let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(stream);
+    let (mut writer, mut reader) = open_conn(open)?;
     let alive = || shared.alive(attempt);
 
     // --- El sıkışma
     let id = device_id()?;
     let ecdh = EcdhKey::generate().ok_or(i18n::t("Anahtar üretilemedi.", "Could not generate a key."))?;
     let win_pub = hex(&ecdh.public_x963().ok_or(i18n::t("Anahtar üretilemedi.", "Could not generate a key."))?);
-    // Açık anahtar, Mac'inki görülmeden önce özetiyle bağlanır (doğrulama kodu denenerek eşitlenemesin).
-    let commit = hex(&crypto::sha256(format!("{win_pub}|{id}").as_bytes()).ok_or(i18n::t("Özet hesaplanamadı.", "Could not compute the digest."))?);
-    writer
-        .write_all(format!("AYNA2 COMMIT {id} {commit}\n").as_bytes())
-        .map_err(|e| tf("Mac'e ulaşılamadı ({}).", "Could not reach the Mac ({}).", &[&e]))?;
-    let started = Instant::now();
+    let computer = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
+    // COMMIT2: açık anahtar ve HELLO'da gidecek ad, karşının anahtarı görülmeden önce özetle bağlanır (doğrulama
+    // kodu ne anahtar ne ad değiştirilerek eşitlenebilir).
+    let name_v2 = hello_name(&computer.replace(' ', "_"));
+    let mut legacy = false;
+    let mut started;
     let mut pending = String::new();
-    let first = read_line_limited(&mut reader, &mut pending, started, &alive)?;
+    let first = loop {
+        let line = commit_line(&id, &win_pub, (!legacy).then_some(name_v2.as_str())).ok_or(i18n::t("Özet hesaplanamadı.", "Could not compute the digest."))?;
+        writer.write_all(line.as_bytes()).map_err(|e| unreachable_peer(pc, &e))?;
+        started = Instant::now();
+        pending.clear();
+        let first = read_line_limited(&mut reader, &mut pending, started, &alive, pc)?;
+        if falls_back_to_commit1(kind, legacy, &first) {
+            // Eski Mac ajanı COMMIT2'yi tanımaz: aynı denemede bir kez eski biçimle, yeni bağlantıyla.
+            if !LEGACY_LOGGED.swap(true, Ordering::SeqCst) {
+                util::log("Mac'teki Ayna eski el sıkışmayı kullanıyor (COMMIT); güncellenmesi önerilir.");
+            }
+            legacy = true;
+            let (w, r) = open_conn(None)?;
+            writer = w;
+            reader = r;
+            continue;
+        }
+        break first;
+    };
     let mut parts = first.split(' ');
     let (Some("AYNA2"), Some("HI"), Some(nonce), Some(mac_pub), None) =
         (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
     else {
-        return Err(tf("Mac'ten beklenmeyen yanıt: {}", "Unexpected reply from the Mac: {}", &[&clean_name(&first)]).into());
+        return Err(unexpected(pc, &first).into());
     };
     if nonce.len() != 32 || !nonce.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(i18n::t("Mac'ten geçersiz el sıkışma.", "Invalid handshake from the Mac.").into());
+        return Err(if pc {
+            i18n::t("Öbür bilgisayardan geçersiz el sıkışma.", "Invalid handshake from the other computer.")
+        } else {
+            i18n::t("Mac'ten geçersiz el sıkışma.", "Invalid handshake from the Mac.")
+        }
+        .into());
     }
-    let mac_pub_bytes = unhex(mac_pub).filter(|b| b.len() == 65).ok_or(i18n::t("Mac'ten geçersiz anahtar.", "Invalid key from the Mac."))?;
-    let shared_secret = ecdh.agree(&mac_pub_bytes).ok_or(i18n::t("Mac'in anahtarı geçersiz.", "The Mac's key is invalid."))?;
-    let name = clean_name(&std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into())).replace(' ', "_");
-    let name = if name.is_empty() { "Windows".to_string() } else { name };
+    let mac_pub_bytes = unhex(mac_pub).filter(|b| b.len() == 65).ok_or(if pc {
+        i18n::t("Öbür bilgisayardan geçersiz anahtar.", "Invalid key from the other computer.")
+    } else {
+        i18n::t("Mac'ten geçersiz anahtar.", "Invalid key from the Mac.")
+    })?;
+    let shared_secret = ecdh.agree(&mac_pub_bytes).ok_or(if pc {
+        i18n::t("Öbür bilgisayarın anahtarı geçersiz.", "The other computer's key is invalid.")
+    } else {
+        i18n::t("Mac'in anahtarı geçersiz.", "The Mac's key is invalid.")
+    })?;
+    let name = if legacy {
+        // Eski ajana eskisi gibi.
+        let name = clean_name(&computer).replace(' ', "_");
+        if name.is_empty() { "Windows".to_string() } else { name }
+    } else {
+        name_v2
+    };
     let t = format!("AYNA2|{nonce}|{mac_pub}|{win_pub}|{id}|{name}");
-    let key = mac_key(code);
+    let key = mac_key(kind, code);
     let proof = match &key {
         Some(k) => hex(&crypto::hmac(k, format!("hello|{t}").as_bytes()).ok_or(i18n::t("İmza hesaplanamadı.", "Could not compute the signature."))?),
         None => "-".to_string(),
     };
     writer
         .write_all(format!("AYNA2 HELLO {id} {proof} {win_pub} {name}\n").as_bytes())
-        .map_err(|e| tf("Mac'e ulaşılamadı ({}).", "Could not reach the Mac ({}).", &[&e]))?;
+        .map_err(|e| unreachable_peer(pc, &e))?;
 
     let derive = |info: &str, n: usize| crypto::hkdf(&shared_secret, &[], format!("{info}|{t}").as_bytes(), n);
     let keys = derive("keys", 64).ok_or(i18n::t("Anahtar türetilemedi.", "Could not derive the key."))?;
@@ -1244,7 +1370,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     let sas = format!("{:03} {:03}", sas_n / 1000, sas_n % 1000);
 
     loop {
-        let line = read_line_limited(&mut reader, &mut pending, started, &alive)?;
+        let line = read_line_limited(&mut reader, &mut pending, started, &alive, pc)?;
         let parts: Vec<&str> = line.split(' ').collect();
         match parts.as_slice() {
             ["AYNA2", "WAIT"] => {
@@ -1262,28 +1388,31 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                     (None, "NEW") => {
                         let token = derive("token", 32).ok_or(i18n::t("Anahtar türetilemedi.", "Could not derive the key."))?;
                         if !proof_matches(&token, &ok_msg, proof) {
-                            return Err(refused(i18n::t("Mac'in onayı doğrulanamadı.", "Could not verify the Mac's approval.")));
+                            return Err(refused(approval_unverified(pc)));
                         }
                         // Sahte bir Mac de "OK" diyebilir: eşleşme, Windows kullanıcısı Mac'in
                         // ekranında aynı kodu gördüğünü onaylamadan kurulmaz.
                         wait_for_decision(shared, attempt, notify, &peer.name, &sas, &alive)?;
-                        if !util::write_text_setting(PCWSTR(util::wide(&key_setting(code)).as_ptr()), &hex(&token)) {
+                        if !store::set_text(&key_setting(shared.kind, code), &hex(&token)) {
                             util::log("Mac anahtarı kaydedilemedi; sonraki bağlantıda yeniden onay istenecek.");
                         }
                     }
-                    _ => return Err(refused(i18n::t("Mac'in onayı doğrulanamadı.", "Could not verify the Mac's approval."))),
+                    _ => return Err(refused(approval_unverified(pc))),
                 }
                 break;
             }
+            ["AYNA2", "DENY"] if pc => return Err(refused(i18n::t("Öbür bilgisayar bu bağlantıyı reddetti.", "The other computer refused this connection."))),
+            ["AYNA2", "OFF"] if pc => return Err(refused(i18n::t("Öbür bilgisayarda paylaşım kapalı.", "Sharing is off on the other computer."))),
+            ["AYNA2", "BUSY"] if pc => return Err(i18n::t("Öbür bilgisayara şu an başka bir cihaz bağlı.", "Another device is connected to the other computer right now.").into()),
             ["AYNA2", "DENY"] => return Err(refused(i18n::t("Mac bu bilgisayarın bağlanmasını reddetti.", "The Mac refused this computer's connection."))),
             ["AYNA2", "OFF"] => return Err(refused(i18n::t("Mac'te Ayna bağlantılara kapalı.", "Ayna on the Mac is not accepting connections."))),
             ["AYNA2", "BUSY"] => return Err(i18n::t("Mac'e şu an başka bir bilgisayar bağlı.", "Another computer is connected to the Mac right now.").into()),
-            _ => return Err(tf("Mac'ten beklenmeyen yanıt: {}", "Unexpected reply from the Mac: {}", &[&clean_name(&line)]).into()),
+            _ => return Err(unexpected(pc, &line).into()),
         }
     }
 
     // --- Şifreli oturum
-    let mut rx_aead = Aead::new(&keys[32..64]).ok_or(i18n::t("Şifreleme başlatılamadı.", "Could not start encryption."))?;
+    let rx_aead = Aead::new(&keys[32..64]).ok_or(i18n::t("Şifreleme başlatılamadı.", "Could not start encryption."))?;
     let tx_aead = Aead::new(&keys[0..32]).ok_or(i18n::t("Şifreleme başlatılamadı.", "Could not start encryption."))?;
     let (tx, out) = mpsc::channel::<Vec<u8>>();
     let pname = peer.name.clone();
@@ -1302,12 +1431,16 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     shared.codec_changed.store(true, Ordering::SeqCst);
     post_lock(notify);
     let saved = format!("{}:{} {}", peer.ip, peer.port, peer.name);
-    let _ = util::write_text_setting(PCWSTR(util::wide(&address_setting(code)).as_ptr()), &saved);
+    let _ = store::set_text(&address_setting(kind, code), &saved);
     post(notify);
     if shared.player.lock().unwrap().is_some() {
         let _ = tx.send(vec![MSG_KEYFRAME]);
     }
     let _ = tx.send(vec![MSG_LOCAL_CURSOR]);
+    if pc {
+        // Windows'a yalnız görüntü, imleç ve girdi: pano, kalite, ek ekran, özellik ve uygulama iletileri gitmez.
+        return run_session(shared, attempt, notify, &peer, tx, out, writer, reader, rx_aead, tx_aead, kind, &alive);
+    }
     let _ = tx.send(vec![MSG_CLIP_ENABLE, u8::from(crate::clipboard::enabled())]);
     // Normalde gönderilmez (eski davranış); seçildiyse yeni oturumda da uygulanır.
     if more::effective_quality() != 0 {
@@ -1331,6 +1464,26 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     if (m, k) != (TARGET_MAC, TARGET_MAC) {
         let _ = tx.send(vec![MSG_TARGET, m, k]);
     }
+    run_session(shared, attempt, notify, &peer, tx, out, writer, reader, rx_aead, tx_aead, kind, &alive)
+}
+
+/// Açılmış şifreli oturumun okuma döngüsü (yazıcı kendi iş parçacığında).
+#[allow(clippy::too_many_arguments)]
+fn run_session(
+    shared: &Arc<Shared>,
+    attempt: u32,
+    notify: isize,
+    peer: &Peer,
+    tx: Sender<Vec<u8>>,
+    out: Receiver<Vec<u8>>,
+    writer: TcpStream,
+    mut reader: BufReader<TcpStream>,
+    mut rx_aead: Aead,
+    tx_aead: Aead,
+    kind: Kind,
+    alive: &dyn Fn() -> bool,
+) -> Result<bool, Fail> {
+    let mac = kind == Kind::Mac;
     drop(tx);
     // Ortak zaman başlangıcı: yoklama (ping) zaman damgası yanıtla (pong) geri gelir, gidiş-dönüş
     // süresi ölçülür (Mac'te biriken gönderim kuyruğu da bunda görünür).
@@ -1351,30 +1504,46 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     let mut last_data = Instant::now();
     loop {
         let mut len = [0u8; 4];
-        if !read_exact_patient(&mut reader, &mut len, &alive, &mut last_data) {
+        if !read_exact_patient(&mut reader, &mut len, alive, &mut last_data) {
             return Ok(false);
         }
         let n = u32::from_be_bytes(len) as usize;
         if !(crypto::TAG_LEN + 1..=MAX_FRAME).contains(&n) {
-            return Err(i18n::t("Mac'ten geçersiz veri geldi.", "Invalid data from the Mac.").into());
+            return Err(if mac {
+                i18n::t("Mac'ten geçersiz veri geldi.", "Invalid data from the Mac.")
+            } else {
+                i18n::t("Öbür bilgisayardan geçersiz veri geldi.", "Invalid data from the other computer.")
+            }
+            .into());
         }
         let mut frame = vec![0u8; n];
-        if !read_exact_patient(&mut reader, &mut frame, &alive, &mut last_data) {
+        if !read_exact_patient(&mut reader, &mut frame, alive, &mut last_data) {
             return Ok(false);
         }
-        let plain = rx_aead.open(&frame).ok_or(i18n::t("Mac'ten gelen veri doğrulanamadı.", "Could not verify data from the Mac."))?;
+        let plain = rx_aead.open(&frame).ok_or(if mac {
+            i18n::t("Mac'ten gelen veri doğrulanamadı.", "Could not verify data from the Mac.")
+        } else {
+            i18n::t("Öbür bilgisayardan gelen veri doğrulanamadı.", "Could not verify data from the other computer.")
+        })?;
         stats.report(&peer.name, &shared.extra);
         match plain[0] {
             MSG_VIDEO if plain.len() > 2 => {
                 // Bayraklar: 1 anahtar kare, 2 HEVC.
                 let (key, hevc) = (plain[1] & 1 == 1, plain[1] & 2 != 0);
                 stats.frame(plain.len(), key);
+                #[cfg(test)]
+                tests::saw_video(key, &plain[2..]);
                 if shared.hevc.swap(hevc, Ordering::SeqCst) != hevc {
                     util::log(if hevc { "Mac görüntüsü HEVC ile geliyor." } else { "Mac görüntüsü H.264 ile geliyor." });
                     shared.codec_changed.store(true, Ordering::SeqCst);
-                    shared.extra.codec_changed(notify);
+                    if mac {
+                        shared.extra.codec_changed(notify);
+                    }
                 }
-                shared.extra.video(key, hevc, &plain[2..]);
+                // Kayıt ve "son anlar" yalnız Mac görüntüsünde.
+                if mac {
+                    shared.extra.video(key, hevc, &plain[2..]);
+                }
                 if let Some(p) = shared.player.lock().unwrap().as_ref() {
                     p.push(&plain[2..], hevc);
                 }
@@ -1432,7 +1601,9 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                         util::log(&format!("Mac ekranı: {}×{}", size.0, size.1));
                     }
                     shared.publish(attempt, |i| i.screen = Some(size));
-                    shared.extra.video_size(size, notify);
+                    if mac {
+                        shared.extra.video_size(size, notify);
+                    }
                     post(notify);
                 }
             }
@@ -1485,7 +1656,9 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
                     post_files(notify, FILES_NOTE);
                 }
             }
-            MSG_DRAG_LIST..=MSG_PUT_DONE => receive_file_message(shared, &plain, notify),
+            MSG_DRAG_LIST..=MSG_PUT_DONE if mac => receive_file_message(shared, &plain, notify),
+            // Windows'tan beklenmeyen ileti yok sayılır (Mac'e özgü ek özellikler yok).
+            _ if !mac => {}
             _ => {
                 if !more::receive(shared, &plain, notify) {
                     shared.extra.receive(&plain, notify);
@@ -1514,6 +1687,9 @@ fn apply_features(shared: &Arc<Shared>) {
 
 /// Açık oturum bitti: ses, kayıt ve yarım kalan dosyalar toplanır.
 fn session_ended(shared: &Arc<Shared>, notify: isize) {
+    if shared.kind == Kind::Pc {
+        return;
+    }
     shared.extra.session_ended(notify);
     more::session_ended(shared);
     shared.batches.lock().unwrap().clear();
@@ -2079,6 +2255,7 @@ fn read_line_limited(
     pending: &mut String,
     started: Instant,
     alive: &dyn Fn() -> bool,
+    pc: bool,
 ) -> Result<String, Fail> {
     use std::io::ErrorKind::{TimedOut, WouldBlock};
     loop {
@@ -2086,36 +2263,158 @@ fn read_line_limited(
             return Err("".into());
         }
         if started.elapsed() > APPROVAL_TIMEOUT {
-            return Err(refused(i18n::t("Mac'te onay verilmedi (süre doldu).", "Approval was not given on the Mac (timed out).")));
+            return Err(refused(if pc {
+                i18n::t("Öbür bilgisayarda onay verilmedi (süre doldu).", "Approval was not given on the other computer (timed out).")
+            } else {
+                i18n::t("Mac'te onay verilmedi (süre doldu).", "Approval was not given on the Mac (timed out).")
+            }));
         }
         let room = 512u64.saturating_sub(pending.len() as u64);
         if room == 0 {
-            return Err(i18n::t("Mac'ten çok uzun yanıt geldi.", "The Mac sent an overly long reply.").into());
+            return Err(if pc {
+                i18n::t("Öbür bilgisayardan çok uzun yanıt geldi.", "The other computer sent an overly long reply.")
+            } else {
+                i18n::t("Mac'ten çok uzun yanıt geldi.", "The Mac sent an overly long reply.")
+            }
+            .into());
         }
         match reader.by_ref().take(room).read_line(pending) {
+            Ok(0) if pc => return Err(i18n::t("Öbür bilgisayar bağlantıyı kapattı.", "The other computer closed the connection.").into()),
             Ok(0) => return Err(i18n::t("Mac bağlantıyı kapattı.", "The Mac closed the connection.").into()),
             Ok(_) if pending.ends_with('\n') => return Ok(std::mem::take(pending).trim().to_string()),
             Ok(_) => continue,
             Err(e) if matches!(e.kind(), WouldBlock | TimedOut) => continue,
+            Err(_) if pc => return Err(i18n::t("Öbür bilgisayardan geçersiz yanıt geldi.", "Invalid reply from the other computer.").into()),
             Err(_) => return Err(i18n::t("Mac'ten geçersiz yanıt geldi.", "Invalid reply from the Mac.").into()),
         }
+    }
+}
+
+/// Karşı tarafa yazılamadı (Mac metni değişmedi).
+fn unreachable_peer(pc: bool, e: &dyn std::fmt::Display) -> String {
+    if pc {
+        tf("Öbür bilgisayara ulaşılamadı ({}).", "Could not reach the other computer ({}).", &[e])
+    } else {
+        tf("Mac'e ulaşılamadı ({}).", "Could not reach the Mac ({}).", &[e])
+    }
+}
+
+fn unexpected(pc: bool, line: &str) -> String {
+    if pc {
+        tf("Öbür bilgisayardan beklenmeyen yanıt: {}", "Unexpected reply from the other computer: {}", &[&clean_name(line)])
+    } else {
+        tf("Mac'ten beklenmeyen yanıt: {}", "Unexpected reply from the Mac: {}", &[&clean_name(line)])
+    }
+}
+
+fn approval_unverified(pc: bool) -> &'static str {
+    if pc {
+        i18n::t("Öbür bilgisayarın onayı doğrulanamadı.", "Could not verify the other computer's approval.")
+    } else {
+        i18n::t("Mac'in onayı doğrulanamadı.", "Could not verify the Mac's approval.")
     }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Anahtarlar
 
-fn key_setting(code: &str) -> String {
-    format!("MacAnahtari{code}")
+/// Eşleşme, son adres ve cihaz kimliği ayarları. Sürümde kayıt defteri (`util`); testte bellek: uçtan uca test
+/// kullanıcının gerçek eşleşmelerine dokunmasın.
+#[cfg(not(test))]
+mod store {
+    use crate::util;
+    use windows::core::PCWSTR;
+
+    pub fn text(name: &str) -> Option<String> {
+        util::read_text_setting(PCWSTR(util::wide(name).as_ptr()))
+    }
+
+    pub fn set_text(name: &str, value: &str) -> bool {
+        util::write_text_setting(PCWSTR(util::wide(name).as_ptr()), value)
+    }
+
+    pub fn delete(name: &str) {
+        util::delete_setting(PCWSTR(util::wide(name).as_ptr()))
+    }
 }
 
-fn address_setting(code: &str) -> String {
-    format!("MacAdresi{code}")
+#[cfg(test)]
+mod store {
+    use std::sync::Mutex;
+
+    static MEMORY: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+    pub fn text(name: &str) -> Option<String> {
+        MEMORY.lock().unwrap().iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    }
+
+    pub fn set_text(name: &str, value: &str) -> bool {
+        let mut m = MEMORY.lock().unwrap();
+        m.retain(|(k, _)| k != name);
+        m.push((name.to_string(), value.to_string()));
+        true
+    }
+
+    pub fn delete(name: &str) {
+        MEMORY.lock().unwrap().retain(|(k, _)| k != name);
+    }
+}
+
+/// Eski Mac'e eski el sıkışmayla bağlanıldığı günlüğe bir kez yazılır.
+static LEGACY_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// HELLO'da gönderilen ve COMMIT2 özetine giren ad (Mac ajanı ve `pchost` birebir aynı kuralı denetler):
+/// C0/C1 denetim, sıfır genişlikli ve yön değiştiren karakterler atılır, baş/son boşluk kırpılır, en çok 64
+/// karakter; boşsa "Windows".
+pub(crate) fn hello_name(raw: &str) -> String {
+    let kept: String = raw
+        .chars()
+        .filter(|&c| {
+            !matches!(c as u32, 0x0000..=0x001F | 0x007F..=0x009F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF)
+        })
+        .collect();
+    let name: String = kept.trim().chars().take(64).collect();
+    if name.is_empty() {
+        "Windows".into()
+    } else {
+        name
+    }
+}
+
+/// El sıkışmanın ilk satırı. `name` varsa COMMIT2 (SHA256(win_pub|id|ad)), yoksa eski COMMIT (SHA256(win_pub|id)).
+fn commit_line(id: &str, win_pub: &str, name: Option<&str>) -> Option<String> {
+    let (verb, input) = match name {
+        Some(n) => ("COMMIT2", format!("{win_pub}|{id}|{n}")),
+        None => ("COMMIT", format!("{win_pub}|{id}")),
+    };
+    Some(format!("AYNA2 {verb} {id} {}\n", hex(&crypto::sha256(input.as_bytes())?)))
+}
+
+/// COMMIT2'ye ilk yanıt DENY ise eski COMMIT'e bir kez düşülür: yalnız Mac'te (eski ajan COMMIT2'yi tanımaz).
+/// Windows sunucusu hep yenidir; ezme yönü sunucuya istemci gibi gelen saldırgandır ve yeni sunucular eski
+/// COMMIT'i reddeder, bu yüzden bu düşüş güvenlidir.
+fn falls_back_to_commit1(kind: Kind, legacy: bool, first: &str) -> bool {
+    kind == Kind::Mac && !legacy && first.trim() == "AYNA2 DENY"
+}
+
+/// Eşleşme anahtarının ayarı: Mac'inki ile Windows bilgisayarınki ayrı (aynı kod iki türde karışmasın).
+fn key_setting(kind: Kind, code: &str) -> String {
+    match kind {
+        Kind::Mac => format!("MacAnahtari{code}"),
+        Kind::Pc => format!("PcAnahtari{code}"),
+    }
+}
+
+fn address_setting(kind: Kind, code: &str) -> String {
+    match kind {
+        Kind::Mac => format!("MacAdresi{code}"),
+        Kind::Pc => format!("PcAdres{code}"),
+    }
 }
 
 /// Bu Mac'le son kurulan oturumun adresi ve adı ("ip:port ad").
-fn last_address(code: &str) -> Option<Peer> {
-    let text = util::read_text_setting(PCWSTR(util::wide(&address_setting(code)).as_ptr()))?;
+fn last_address(kind: Kind, code: &str) -> Option<Peer> {
+    let text = store::text(&address_setting(kind, code))?;
     let (addr, name) = text.split_once(' ').unwrap_or((text.as_str(), "Mac"));
     let (ip, port) = addr.split_once(':')?;
     let ip: Ipv4Addr = ip.parse().ok()?;
@@ -2129,13 +2428,12 @@ fn last_address(code: &str) -> Option<Peer> {
 
 /// Mac'in son bilinen adresi (uyandırma paketi için).
 pub fn last_ip(code: &str) -> Option<Ipv4Addr> {
-    last_address(code).map(|p| p.ip)
+    last_address(Kind::Mac, code).map(|p| p.ip)
 }
 
 /// Bu Mac'le eşleşmenin anahtarı (yoksa daha önce eşleşilmemiştir).
-fn mac_key(code: &str) -> Option<Vec<u8>> {
-    let name = util::wide(&key_setting(code));
-    let text = util::read_text_setting(PCWSTR(name.as_ptr()))?;
+fn mac_key(kind: Kind, code: &str) -> Option<Vec<u8>> {
+    let text = store::text(&key_setting(kind, code))?;
     unhex(&text).filter(|k| k.len() == 32)
 }
 
@@ -2149,11 +2447,11 @@ fn proof_matches(key: &[u8], msg: &str, proof: &str) -> bool {
 
 /// Bu bilgisayarın Mac'teki güvenilenler listesinde tanındığı kalıcı rastgele kimlik.
 fn device_id() -> Result<String, String> {
-    if let Some(id) = util::read_text_setting(DEVICE_SETTING).filter(|s| s.len() == 32 && s.chars().all(|c| c.is_ascii_hexdigit())) {
+    if let Some(id) = store::text(DEVICE_SETTING).filter(|s| s.len() == 32 && s.chars().all(|c| c.is_ascii_hexdigit())) {
         return Ok(id);
     }
     let id = hex(&crypto::random::<16>().ok_or(i18n::t("Rastgele sayı üretilemedi.", "Could not generate a random number."))?);
-    let _ = util::write_text_setting(DEVICE_SETTING, &id);
+    let _ = store::set_text(DEVICE_SETTING, &id);
     Ok(id)
 }
 
@@ -2305,6 +2603,164 @@ pub fn mac_keycode(scan: u16) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Uçtan uca testte bulma atlanır: istemci doğrudan 127.0.0.1'deki bu bağlantı noktasına bağlanır.
+    static DIRECT: Mutex<Option<u16>> = Mutex::new(None);
+    /// Gelen ilk anahtar kare: (bayt, SPS var mı).
+    static FIRST_KEY: Mutex<Option<(usize, bool)>> = Mutex::new(None);
+
+    pub(super) fn direct_target() -> Option<u16> {
+        *DIRECT.lock().unwrap()
+    }
+
+    pub(super) fn saw_video(key: bool, data: &[u8]) {
+        let mut first = FIRST_KEY.lock().unwrap();
+        if key && first.is_none() {
+            *first = Some((data.len(), has_sps(data)));
+        }
+    }
+
+    /// Annex-B akışında H.264 SPS (NAL türü 7) var mı.
+    fn has_sps(d: &[u8]) -> bool {
+        d.windows(4).any(|w| w[0] == 0 && w[1] == 0 && w[2] == 1 && w[3] & 0x1F == 7)
+    }
+
+    /// Bağlanana dek bekler; doğrulama kodu sorulursa (yeni cihaz) test onaylar. Görülen durumlar döner.
+    fn wait_connected(m: &Mac, limit: Duration) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        let started = Instant::now();
+        while started.elapsed() < limit {
+            let state = m.state();
+            let name = match &state {
+                State::Waiting { sas, .. } => format!("Waiting({sas})"),
+                State::Confirm { sas, .. } => {
+                    m.confirm(true);
+                    format!("Confirm({sas}) → onaylandı")
+                }
+                other => format!("{other:?}"),
+            };
+            if seen.last() != Some(&name) {
+                println!("  durum: {name}");
+                seen.push(name);
+            }
+            if matches!(state, State::Connected(_)) || matches!(state, State::Failed(_)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        seen
+    }
+
+    /// Elle: `cargo test --release --locked pc_client_reaches_the_windows_server -- --ignored --nocapture`.
+    /// Gerçek `Mac::new_pc` istemcisi 127.0.0.1'deki `pchost` sunucusuna bağlanır (bulma atlanır): yeni cihaz
+    /// akışında doğrulama kodunu test onaylar, OK NEW, ekran boyutu ve ilk anahtar kare (SPS); ikinci bağlantı
+    /// kayıtlı anahtarla soru olmadan (OK SAME). Penceresiz; fare/klavye GÖNDERMEZ. Sunucu ekranı yakalar.
+    /// Ayarlar (eşleşme anahtarı, cihaz kimliği) iki tarafta da bellekte: kayıt defterine yazılmaz.
+    #[test]
+    #[ignore]
+    fn pc_client_reaches_the_windows_server() {
+        unsafe {
+            let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        let port = crate::pchost::loopback_for_tests();
+        *DIRECT.lock().unwrap() = Some(port);
+        let code = crate::pchost::code();
+        println!("sunucu 127.0.0.1:{port}, kod {code}");
+        assert!(!Mac::paired_as(Kind::Pc, &code));
+        // Bildirimler sahipsiz (HWND 0): pencere gerekmez, iletiler yok sayılır.
+        let mut m = Mac::new_pc(HWND::default());
+
+        println!("1. bağlantı (yeni cihaz):");
+        m.connect(&code);
+        let seen = wait_connected(&m, Duration::from_secs(30));
+        assert!(m.connected(), "bağlanılamadı: {:?}", m.state());
+        assert!(seen.iter().any(|s| s.starts_with("Confirm")), "doğrulama kodu sorulmadı (OK NEW beklenirdi)");
+        assert!(Mac::paired_as(Kind::Pc, &code), "OK NEW sonrası anahtar kaydedilmedi");
+        assert!(!Mac::paired_as(Kind::Mac, &code), "Mac ayarına yazılmamalı");
+        // Görüntü: oynatıcı yok, anahtar kare açıkça istenir.
+        m.send(vec![MSG_KEYFRAME]);
+        let started = Instant::now();
+        while (m.screen().is_none() || FIRST_KEY.lock().unwrap().is_none()) && started.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let first = *FIRST_KEY.lock().unwrap();
+        println!("  ekran {:?}, ilk anahtar kare (bayt, SPS) {:?}, {} ms", m.screen(), first, started.elapsed().as_millis());
+        assert!(m.screen().is_some(), "MSG_SCREEN gelmedi");
+        assert!(first.is_some_and(|f| f.1), "SPS'li anahtar kare gelmedi");
+        m.disconnect();
+        let wait = Instant::now();
+        while crate::pchost::active_name().is_some() && wait.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        println!("2. bağlantı (eşleşilmiş cihaz):");
+        *FIRST_KEY.lock().unwrap() = None;
+        m.connect(&code);
+        let seen = wait_connected(&m, Duration::from_secs(20));
+        assert!(m.connected(), "ikinci bağlantı açılmadı: {:?}", m.state());
+        assert!(!seen.iter().any(|s| s.starts_with("Waiting") || s.starts_with("Confirm")), "eşleşilmiş cihaza soru soruldu (OK SAME beklenirdi): {seen:?}");
+        println!("  OK SAME: soru sorulmadan bağlandı");
+        m.disconnect();
+        *DIRECT.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn mac_and_windows_keep_separate_pairings() {
+        // Mac yolu değişmedi: ayar adları ve bağlantı noktası eskisi gibi.
+        assert_eq!(key_setting(Kind::Mac, "123456"), "MacAnahtari123456");
+        assert_eq!(address_setting(Kind::Mac, "123456"), "MacAdresi123456");
+        assert_eq!(Kind::Mac.port(), 21130);
+        // Windows bilgisayar: ayrı ayarlar ve 21131 (aynı kod iki türde karışmaz).
+        assert_eq!(key_setting(Kind::Pc, "123456789"), "PcAnahtari123456789");
+        assert_eq!(address_setting(Kind::Pc, "123456789"), "PcAdres123456789");
+        assert_eq!(Kind::Pc.port(), crate::pchost::PORT);
+        assert_ne!(key_setting(Kind::Mac, "1"), key_setting(Kind::Pc, "1"));
+    }
+
+    #[test]
+    fn hello_names_follow_the_shared_rule() {
+        assert_eq!(hello_name("MASAUSTU-1"), "MASAUSTU-1");
+        assert_eq!(hello_name("  Ofis PC  "), "Ofis PC");
+        assert_eq!(hello_name("a\u{0}b\u{1F}c\u{7F}d\u{9F}e"), "abcde");
+        assert_eq!(hello_name("x\u{200B}\u{200F}\u{202A}\u{202E}\u{2060}\u{2064}\u{2066}\u{206F}\u{FEFF}y"), "xy");
+        // Kurala girmeyenler kalır (U+2065, U+2028).
+        assert_eq!(hello_name("a\u{2065}\u{2028}b"), "a\u{2065}\u{2028}b");
+        assert_eq!(hello_name(&"ğ".repeat(70)).chars().count(), 64);
+        assert_eq!(hello_name(" \u{200B} "), "Windows");
+        assert_eq!(hello_name(""), "Windows");
+        // Kırpma temizlikten sonra: görünmez karakterle sarılmış boşluk da gider.
+        assert_eq!(hello_name("\u{FEFF} ad \u{FEFF}"), "ad");
+    }
+
+    #[test]
+    fn commit_lines_bind_the_name() {
+        let (id, win_pub) = ("00112233445566778899aabbccddeeff", "04ab");
+        // SHA256("04ab|00112233445566778899aabbccddeeff|MASAUSTU-1") ve SHA256("04ab|00112233445566778899aabbccddeeff").
+        assert_eq!(
+            commit_line(id, win_pub, Some("MASAUSTU-1")).unwrap(),
+            "AYNA2 COMMIT2 00112233445566778899aabbccddeeff 20f1c1683fcc3775e59ce4c2286acf5189da98260176975721c0edbb4748207d\n"
+        );
+        assert_eq!(
+            commit_line(id, win_pub, None).unwrap(),
+            "AYNA2 COMMIT 00112233445566778899aabbccddeeff cf405f772e5cfdc0d11173e355a012dc0203e80c9a84a173dfa9cc03c0848fc5\n"
+        );
+        // Ad değişirse özet de değişir (aradaki biri adı değiştirip doğrulama kodunu eşitleyemez).
+        assert_ne!(commit_line(id, win_pub, Some("A")), commit_line(id, win_pub, Some("B")));
+    }
+
+    #[test]
+    fn only_an_old_mac_gets_the_old_commit() {
+        assert!(falls_back_to_commit1(Kind::Mac, false, "AYNA2 DENY"));
+        assert!(falls_back_to_commit1(Kind::Mac, false, "AYNA2 DENY\r"));
+        // Bir kez: eski biçim de reddedilirse yeniden denenmez.
+        assert!(!falls_back_to_commit1(Kind::Mac, true, "AYNA2 DENY"));
+        // Windows sunucusu hep yeni: geri düşüş yok.
+        assert!(!falls_back_to_commit1(Kind::Pc, false, "AYNA2 DENY"));
+        // Yalnız ilk yanıt DENY ise; HI, OFF, BUSY geri düşürmez.
+        for other in ["AYNA2 HI 00 04", "AYNA2 OFF", "AYNA2 BUSY", ""] {
+            assert!(!falls_back_to_commit1(Kind::Mac, false, other), "{other}");
+        }
+    }
 
     #[test]
     fn marks_only_programs() {

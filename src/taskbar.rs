@@ -66,8 +66,10 @@ pub enum Device {
     Rdp(String),
     /// Hiç Uzak Masaüstü hesabı yokken: hesap ekleme ikonu (giriş ekranını açar).
     RdpSetup,
-    /// Windows eşi (ileride; şimdilik listede yok).
+    /// Windows bilgisayar (izlenen; anahtar: 9 haneli kodu).
     Pc(String),
+    /// Hiç Windows bilgisayar yokken: ekleme ikonu (giriş ekranını açar).
+    PcSetup,
 }
 
 impl Device {
@@ -76,11 +78,19 @@ impl Device {
     }
 }
 
-/// Görev çubuğundaki sıra, soldan sağa (sonuncusu Başlat'a bitişik): Windows eşleri, Uzak Masaüstü hesapları
-/// (hiç hesap yoksa ekleme ikonu), Mac. Gizlenen hesaplar listede yok; RDP ana anahtarı kapalıysa hiçbir RDP
-/// ikonu yok.
-pub fn device_list(pcs: &[String], rdp_on: bool, accounts: &[String], hidden: &[String], mac_on: bool) -> Vec<Device> {
-    let mut v: Vec<Device> = pcs.iter().map(|k| Device::Pc(k.clone())).collect();
+/// Görev çubuğundaki sıra, soldan sağa (sonuncusu Başlat'a bitişik): Windows bilgisayarlar (hiç yoksa ekleme
+/// ikonu), Uzak Masaüstü hesapları (hiç hesap yoksa ekleme ikonu), Mac. Gizlenenler listede yok; bir grubun ana
+/// anahtarı kapalıysa o grubun hiçbir ikonu (ekleme ikonu da) yok.
+#[allow(clippy::too_many_arguments)]
+pub fn device_list(pc_on: bool, pcs: &[String], pc_hidden: &[String], rdp_on: bool, accounts: &[String], hidden: &[String], mac_on: bool) -> Vec<Device> {
+    let mut v: Vec<Device> = Vec::new();
+    if pc_on {
+        if pcs.is_empty() {
+            v.push(Device::PcSetup);
+        } else {
+            v.extend(pcs.iter().filter(|k| !pc_hidden.contains(k)).map(|k| Device::Pc(k.clone())));
+        }
+    }
     if rdp_on {
         if accounts.is_empty() {
             v.push(Device::RdpSetup);
@@ -118,7 +128,7 @@ struct Icon {
     drawn_key: Option<(i32, i32, bool, bool, bool, u8)>,
 }
 
-/// Uzak Masaüstü ikonlarının kaynağı (`rdp` yazar): ana anahtar, hesaplar (anahtar, ad) ve gizlenenler.
+/// Bir ikon grubunun kaynağı (`rdp` ya da `pcview` yazar): ana anahtar, (anahtar, ad) listesi ve gizlenenler.
 #[derive(Default)]
 struct RdpIcons {
     on: bool,
@@ -134,8 +144,8 @@ thread_local! {
     static MAC_VIEW: Cell<isize> = const { Cell::new(0) };
     static MAC_ON: Cell<bool> = const { Cell::new(false) };
     static RDP: RefCell<RdpIcons> = RefCell::new(RdpIcons::default());
-    /// Windows eşleri (anahtar, ad); ileride doldurulacak.
-    static PCS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    /// Windows bilgisayarlar (`pcview` yazar): ana anahtar, (kod, ad), gizlenenler.
+    static PCS: RefCell<RdpIcons> = RefCell::new(RdpIcons::default());
     /// En son tıklanan ikonun görev çubuğu; pencere o monitörde açılır. Mac'inki ayrı (davranışı aynen kalsın);
     /// öbür cihazlarda ikon başına (B hesabına başka monitörden tıklamak A'nınkini değiştirmez) ve hangisi olursa
     /// olsun en sonuncusu (ikonu olmayan pencereler, ör. panel, için).
@@ -160,13 +170,14 @@ static WATCHER: std::sync::Once = std::sync::Once::new();
 
 /// Şu anki cihaz listesi (soldan sağa).
 fn devices() -> Vec<Device> {
-    let pcs: Vec<String> = PCS.with(|p| p.try_borrow().map(|v| v.iter().map(|x| x.0.clone()).collect()).unwrap_or_default());
-    let (on, accounts, hidden) = RDP.with(|r| {
+    let read = |r: &RefCell<RdpIcons>| {
         r.try_borrow()
             .map(|r| (r.on, r.accounts.iter().map(|a| a.0.clone()).collect::<Vec<_>>(), r.hidden.clone()))
             .unwrap_or_default()
-    });
-    device_list(&pcs, on, &accounts, &hidden, MAC_ON.with(|m| m.get()))
+    };
+    let (pc_on, pcs, pc_hidden) = PCS.with(read);
+    let (on, accounts, hidden) = RDP.with(read);
+    device_list(pc_on, &pcs, &pc_hidden, on, &accounts, &hidden, MAC_ON.with(|m| m.get()))
 }
 
 /// İpucunda görünen ad (Mac'te ipucu yok).
@@ -175,7 +186,8 @@ fn label(device: &Device) -> Option<String> {
         Device::Mac => None,
         Device::RdpSetup => Some(t("Uzak Masaüstü hesabı ekle", "Add a Remote Desktop account").into()),
         Device::Rdp(k) => RDP.with(|r| r.try_borrow().ok()?.accounts.iter().find(|a| &a.0 == k).map(|a| a.1.clone())),
-        Device::Pc(k) => PCS.with(|p| p.try_borrow().ok()?.iter().find(|a| &a.0 == k).map(|a| a.1.clone())),
+        Device::Pc(k) => PCS.with(|p| p.try_borrow().ok()?.accounts.iter().find(|a| &a.0 == k).map(|a| a.1.clone())),
+        Device::PcSetup => Some(t("Windows bilgisayar ekle", "Add a Windows computer").into()),
     }
 }
 
@@ -280,6 +292,16 @@ pub fn set_enabled(device: Device, on: bool) {
     }
 }
 
+/// Windows bilgisayar ikonları: ana anahtar, (kod, ad) ve gizlenen bilgisayarlar.
+pub fn set_pcs(on: bool, accounts: Vec<(String, String)>, hidden: Vec<String>) {
+    PCS.with(|r| {
+        if let Ok(mut r) = r.try_borrow_mut() {
+            *r = RdpIcons { on, accounts, hidden };
+        }
+    });
+    request_sync();
+}
+
 /// Uzak Masaüstü ikonları: ana anahtar, hesaplar (anahtar, ad; listedeki sırayla) ve gizlenen hesaplar.
 pub fn set_rdp(on: bool, accounts: Vec<(String, String)>, hidden: Vec<String>) {
     RDP.with(|r| {
@@ -307,7 +329,8 @@ fn view(device: &Device) -> HWND {
         }
         Device::Rdp(k) => crate::rdpview::frame(k).unwrap_or_default(),
         Device::RdpSetup => crate::rdp::setup_window(),
-        Device::Pc(_) => HWND::default(),
+        Device::Pc(k) => crate::pcview::frame(k).unwrap_or_default(),
+        Device::PcSetup => crate::pcview::setup_window(),
     }
 }
 
@@ -346,6 +369,7 @@ fn anchor_key(device: &Device) -> String {
         Device::Rdp(k) => format!("rdp:{k}"),
         Device::RdpSetup => "rdp+".into(),
         Device::Pc(k) => format!("pc:{k}"),
+        Device::PcSetup => "pc+".into(),
     }
 }
 
@@ -362,6 +386,12 @@ fn anchor_of(device: &Device) -> isize {
 pub fn rdp_icon_rect(key: Option<&str>) -> Option<RECT> {
     key.and_then(|k| icon_rect_for(Device::Rdp(k.to_string())))
         .or_else(|| icon_rect_where(|d| matches!(d, Device::Rdp(_) | Device::RdpSetup), ANCHOR_LAST.with(|a| a.get())))
+}
+
+/// Bilgisayarın ikonunun (yoksa herhangi bir Windows bilgisayar ikonunun) yeri.
+pub fn pc_icon_rect(code: Option<&str>) -> Option<RECT> {
+    code.and_then(|k| icon_rect_for(Device::Pc(k.to_string())))
+        .or_else(|| icon_rect_where(|d| matches!(d, Device::Pc(_) | Device::PcSetup), ANCHOR_LAST.with(|a| a.get())))
 }
 
 fn icon_rect_where(f: impl Fn(&Device) -> bool, anchor: isize) -> Option<RECT> {
@@ -464,7 +494,7 @@ unsafe fn create(tray: HWND, device: Device) {
     let title = match device {
         Device::Mac => w!("Mac"),
         Device::Rdp(_) | Device::RdpSetup => w!("RDP"),
-        Device::Pc(_) => w!("PC"),
+        Device::Pc(_) | Device::PcSetup => w!("PC"),
     };
     let Ok(hwnd) = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
@@ -570,7 +600,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     Device::Rdp(key) => crate::rdp::icon_click(key, moved),
                     Device::RdpSetup => crate::rdp::open_setup(None),
-                    Device::Pc(_) => {}
+                    Device::Pc(code) => crate::pcview::icon_click(code, moved),
+                    Device::PcSetup => crate::pcview::open_setup(),
                 }
             }
             LRESULT(0)
@@ -590,7 +621,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         crate::rdp::account_menu(hwnd, &key, crate::rdp::MenuFrom::Taskbar);
                     }
                 }
-                Some((Device::Pc(_), _)) => {}
+                Some((device @ Device::Pc(_), tray)) => {
+                    set_anchor(&device, tray);
+                    if let Device::Pc(code) = device {
+                        crate::pcview::account_menu(hwnd, &code, crate::rdp::MenuFrom::Taskbar);
+                    }
+                }
                 _ => show_menu(hwnd),
             }
             LRESULT(0)
@@ -645,7 +681,8 @@ pub fn quit() {
 unsafe fn show_menu(hwnd: HWND) {
     let Some((device, tray)) = with(hwnd, |i| (i.device.clone(), i.tray)) else { return };
     let Ok(menu) = CreatePopupMenu() else { return };
-    let items = [util::wide(t("Hesap ekle", "Add account")), util::wide(t("Ayarlar", "Settings")), util::wide(t("Çık", "Quit"))];
+    let add = if device == Device::PcSetup { t("Bilgisayar ekle", "Add a computer") } else { t("Hesap ekle", "Add account") };
+    let items = [util::wide(add), util::wide(t("Ayarlar", "Settings")), util::wide(t("Çık", "Quit"))];
     let item = |i: usize| PCWSTR(items[i].as_ptr());
     let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, item(0));
     let _ = AppendMenuW(menu, MF_STRING, MENU_HUB, item(1));
@@ -670,7 +707,11 @@ unsafe fn show_menu(hwnd: HWND) {
     match cmd.0 as usize {
         MENU_OPEN => {
             set_anchor(&device, tray);
-            crate::rdp::open_setup(None);
+            if device == Device::PcSetup {
+                crate::pcview::open_setup();
+            } else {
+                crate::rdp::open_setup(None);
+            }
         }
         MENU_HUB => open_hub(),
         MENU_EXIT => quit(),
@@ -1263,6 +1304,15 @@ fn render_taskbar_icon(
                 fill(((x - mx).powi(2) + (y - my).powi(2)).sqrt() - 3.6 * glyph_s)
             });
         }
+        Device::PcSetup => {
+            draw_pc(&mut c, cx, gy, glyph_s, fg);
+            c.punch(mx, my, 5.2 * glyph_s);
+            let (arm, w) = (3.6 * glyph_s, 1.4 * glyph_s);
+            c.draw_in([mx - 5.0 * s, my - 5.0 * s, mx + 5.0 * s, my + 5.0 * s], fg, 1.0, |x, y| {
+                let d = segment_sdf(x, y, (mx - arm, my), (mx + arm, my)).min(segment_sdf(x, y, (mx, my - arm), (mx, my + arm)));
+                fill(d - w / 2.0)
+            });
+        }
     }
 
     if indicator > 0 {
@@ -1334,10 +1384,10 @@ mod tests {
     #[test]
     fn device_order_left_to_right() {
         // Hesap yokken ekleme ikonu; sıra: Windows eşleri, RDP, Mac (Başlat'a bitişik).
-        assert_eq!(device_list(&[], true, &[], &[], true), vec![Device::RdpSetup, Device::Mac]);
+        assert_eq!(device_list(false, &[], &[], true, &[], &[], true), vec![Device::RdpSetup, Device::Mac]);
         let acc = keys(&["burak@ofis", "özge@ofis", "@ev"]);
         assert_eq!(
-            device_list(&keys(&["pc1"]), true, &acc, &[], true),
+            device_list(true, &keys(&["pc1"]), &[], true, &acc, &[], true),
             vec![
                 Device::Pc("pc1".into()),
                 Device::Rdp("burak@ofis".into()),
@@ -1347,11 +1397,19 @@ mod tests {
             ]
         );
         // Gizlenen hesap listede yok; hepsi gizliyse ekleme ikonu da çıkmaz (hesap var).
-        assert_eq!(device_list(&[], true, &acc, &keys(&["özge@ofis"]), false), vec![Device::Rdp("burak@ofis".into()), Device::Rdp("@ev".into())]);
-        assert_eq!(device_list(&[], true, &acc, &acc, true), vec![Device::Mac]);
+        assert_eq!(device_list(false, &[], &[], true, &acc, &keys(&["özge@ofis"]), false), vec![Device::Rdp("burak@ofis".into()), Device::Rdp("@ev".into())]);
+        assert_eq!(device_list(false, &[], &[], true, &acc, &acc, true), vec![Device::Mac]);
         // Ana anahtar kapalı: hiçbir RDP ikonu yok.
-        assert_eq!(device_list(&[], false, &acc, &[], true), vec![Device::Mac]);
-        assert_eq!(device_list(&[], false, &[], &[], false), vec![]);
+        assert_eq!(device_list(false, &[], &[], false, &acc, &[], true), vec![Device::Mac]);
+        assert_eq!(device_list(false, &[], &[], false, &[], &[], false), vec![]);
+        // Windows bilgisayarlar en solda; hiç yokken ekleme ikonu, gizlenen listede yok.
+        assert_eq!(device_list(true, &[], &[], false, &[], &[], true), vec![Device::PcSetup, Device::Mac]);
+        let pcs = keys(&["111111111", "222222222"]);
+        assert_eq!(
+            device_list(true, &pcs, &keys(&["111111111"]), true, &[], &[], true),
+            vec![Device::Pc("222222222".into()), Device::RdpSetup, Device::Mac]
+        );
+        assert_eq!(device_list(true, &pcs, &pcs, false, &[], &[], false), vec![]);
     }
 
     #[test]

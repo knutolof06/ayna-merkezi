@@ -8,12 +8,14 @@
 //   Eşleşilmiş bilgisayara giden yanıt, onun anahtarıyla imzalanır:
 //     HMAC(anahtar, "here|kod|nonce|port|ad").
 // - El sıkışma, TCP 21130 (satırlar):
-//     Windows → "AYNA2 COMMIT <cihaz> <SHA256(win-açık|cihaz)>"   (anahtara önceden bağlanma)
+//     Windows → "AYNA2 COMMIT2 <cihaz> <SHA256(win-açık|cihaz|ad)>"   (anahtara ve ada önceden bağlanma)
 //     Mac → "AYNA2 HI <nonce> <mac-açık>"
 //     Windows → "AYNA2 HELLO <cihaz> <imza|-> <win-açık> <ad>"   (Mac özeti doğrular)
 //   Geçici ECDH P-256 ile ortak sır elde edilir; T = "AYNA2|nonce|mac-açık|win-açık|cihaz|ad".
-//   Windows anahtarını Mac'inkini görmeden bağladığı için aradaki biri doğrulama kodunu
-//   denenerek eşitleyemez; Mac de el sıkışmaları sınırlar.
+//   Windows anahtarını ve adını Mac'inkini görmeden bağladığı için aradaki biri doğrulama kodunu
+//   denenerek eşitleyemez; Mac de el sıkışmaları sınırlar. Eski "COMMIT" (adı bağlamıyordu: ad
+//   HI'den sonra değiştirilerek kod eşitlenebiliyordu) kabul edilmez. Ad en çok 64 karakter, denetim ve
+//   yön karakteri içermez.
 //   HKDF-SHA256 (tuz yok) şunları türetir:
 //     "keys|T"  → 64 bayt: [0..32] Windows→Mac, [32..64] Mac→Windows (AES-256-GCM)
 //     "sas|T"   → 4 bayt: 6 haneli doğrulama kodu
@@ -2477,12 +2479,12 @@ final class Session {
 
     // --- El sıkışma
 
-    /// `AYNA2 COMMIT <cihaz> <özet>`: Windows açık anahtarına bağlanır; ancak bundan sonra Mac'in
-    /// anahtarı gönderilir.
+    /// `AYNA2 COMMIT2 <cihaz> <özet>`: Windows açık anahtarına ve adına bağlanır; ancak bundan sonra
+    /// Mac'in anahtarı gönderilir. Eski `COMMIT` reddedilir (yeni Windows ona yalnız eski Mac için düşer).
     private func commit(_ line: String) {
         guard let app else { close(); return }
         let parts = line.split(separator: " ").map(String.init)
-        guard parts.count == 4, parts[0] == "AYNA2", parts[1] == "COMMIT", isHex(parts[2], length: 32),
+        guard parts.count == 4, parts[0] == "AYNA2", parts[1] == "COMMIT2", isHex(parts[2], length: 32),
               isHex(parts[3], length: 64) else {
             sendLine("AYNA2 DENY")
             close()
@@ -2499,6 +2501,19 @@ final class Session {
         sendLine("AYNA2 HI \(nonce) \(macPub)")
     }
 
+    /// HELLO'daki ad: en çok 64 karakter; denetim ve görünmez yön/biçim karakteri yok (Windows aynı
+    /// kuralla temizleyip gönderir).
+    private func acceptableName(_ name: String) -> Bool {
+        guard name.count <= 64 else { return false }
+        return name.unicodeScalars.allSatisfy { u in
+            let v = u.value
+            if v < 0x20 || (0x7F...0x9F).contains(v) { return false }
+            if (0x200B...0x200F).contains(v) || (0x202A...0x202E).contains(v) || (0x2060...0x2064).contains(v)
+                || (0x2066...0x206F).contains(v) || v == 0xFEFF { return false }
+            return true
+        }
+    }
+
     private func hello(_ line: String) {
         guard let app else { close(); return }
         let parts = line.split(separator: " ", maxSplits: 5).map(String.init)
@@ -2513,8 +2528,9 @@ final class Session {
         }
         let id = parts[2], proof = parts[3], winPub = parts[4]
         let rawName = parts.count > 5 ? parts[5] : ""
-        // Açılan anahtar, el sıkışmanın başında bağlanılanla aynı olmalı.
-        guard id == commitID, sameProof(hex(SHA256.hash(data: Data("\(winPub)|\(id)".utf8))), commitHash) else {
+        // Açılan anahtar ve ad, el sıkışmanın başında bağlanılanla aynı olmalı.
+        guard id == commitID, acceptableName(rawName),
+              sameProof(hex(SHA256.hash(data: Data("\(winPub)|\(id)|\(rawName)".utf8))), commitHash) else {
             sendLine("AYNA2 DENY")
             close()
             return
