@@ -2324,6 +2324,17 @@ pub(crate) fn make_cursor(img: &mac::CursorImage, k: f32) -> HCURSOR {
 // ---------------------------------------------------------------------------------------------
 // Mac'ten Windows'a sürüklenen dosyalar
 
+/// İnen öğeleri Masaüstü'ne taşır; sonuç notu.
+pub(crate) fn save_to_desktop(items: &[std::path::PathBuf]) -> String {
+    let desktop = util::desktop_dir();
+    let saved = items.iter().filter(|item| item.file_name().is_some_and(|name| util::move_path(item, &util::unique_in(&desktop, name)))).count();
+    if saved == items.len() {
+        tf("Masaüstüne kaydedildi: {} öğe", "Saved to Desktop: {} items", &[&saved])
+    } else {
+        tf("Masaüstüne kaydedildi: {}/{} öğe", "Saved to Desktop: {}/{} items", &[&saved, &items.len()])
+    }
+}
+
 unsafe fn files_event(hwnd: HWND, what: usize) {
     let purpose = with(|v| v.mac.incoming_purpose()).flatten().unwrap_or(mac::Purpose::Drag);
     match what {
@@ -2410,23 +2421,8 @@ unsafe fn files_event(hwnd: HWND, what: usize) {
             if held {
                 dragout::drag(hwnd, &items);
             } else {
-                // Fare dosyalar gelmeden bırakıldı: Masaüstü'ne kaydedilir.
-                let desktop = util::desktop_dir();
-                let mut saved = 0;
-                for item in &items {
-                    if let Some(name) = item.file_name() {
-                        let target = util::unique_in(&desktop, name);
-                        if util::move_path(item, &target) {
-                            saved += 1;
-                        }
-                    }
-                }
-                let note = if saved == items.len() {
-                    tf("Masaüstüne kaydedildi: {} öğe", "Saved to Desktop: {} items", &[&saved])
-                } else {
-                    tf("Masaüstüne kaydedildi: {}/{} öğe", "Saved to Desktop: {}/{} items", &[&saved, &items.len()])
-                };
-                toast::show(hwnd, &note);
+                // Fare dosyalar gelmeden bırakıldı.
+                toast::show(hwnd, &save_to_desktop(&items));
             }
         }
         mac::FILES_NOTE => {

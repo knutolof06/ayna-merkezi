@@ -8,8 +8,11 @@
 //! - Sunucu → istemci: 0x37 ses, 0x27 pano parçası (Mac'in tek parça 0x36'sı yerine: büyük resim görüntüyü
 //!   bekletmez), 0x35 dosya yazıldı, 0x3F/0x40/0x41 ve 0x31–0x34 dosya panosu.
 //!
-//! Güvenlik: gelen dosyalar yalnız `pcfiles` ile yazılır. Dışarı yalnız bu bilgisayarda panoya kopyalanmış dosyalar
-//! verilir; istemci yol söyleyemez, sıra numarasıyla ister. Ayarlar'daki izin kapanınca, ekran kilitlenince ya da
+//! - Sürükleyip çıkarma (Mac'teki gibi): istemci fare basılıyken penceresinden çıkınca 0x23 sorar; o anda dosya
+//!   sürükleniyorsa 0x30 ile listesi gider, istemci dosyaları aynı 0x24 ile ister.
+//!
+//! Güvenlik: gelen dosyalar yalnız `pcfiles` ile yazılır. Dışarı yalnız bu bilgisayarda panoya kopyalanmış ya da o
+//! anda sürüklenen dosyalar verilir; istemci yol söyleyemez, sıra numarasıyla ister. Ayarlar'daki izin kapanınca, ekran kilitlenince ya da
 //! güvenli masaüstü açılınca pano ve dosyalar durur.
 
 use std::collections::{HashSet, VecDeque};
@@ -25,6 +28,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::clipboard::{self, Clip};
+use crate::dragout;
 use crate::mac::MSG_PC_STATE;
 use crate::pcaudio::Loopback;
 use crate::pcfiles::{self, Folder, Incoming};
@@ -50,6 +54,7 @@ pub const MSG_CLIP: u8 = 0x27;
 const MSG_PUT_BEGIN: u8 = 0x20;
 const MSG_PUT_DATA: u8 = 0x21;
 const MSG_PUT_END: u8 = 0x22;
+const MSG_DRAG_QUERY: u8 = 0x23;
 const MSG_GET: u8 = 0x24;
 const MSG_OFFER: u8 = 0x41;
 const MSG_PASTE_BATCH: u8 = 0x42;
@@ -59,6 +64,7 @@ const MSG_LIST_COPIED: u8 = 0x44;
 pub const MSG_PC_STOP: u8 = 0x51;
 // Sunucu → istemci.
 pub const MSG_AUDIO: u8 = 0x37;
+const MSG_DRAG_LIST: u8 = 0x30;
 const MSG_GET_BEGIN: u8 = 0x31;
 const MSG_GET_DATA: u8 = 0x32;
 const MSG_GET_END: u8 = 0x33;
@@ -95,6 +101,8 @@ const AUDIO_QUEUE: usize = 48_000 * 4 / 5;
 const PASTE_WAIT: Duration = Duration::from_secs(20);
 /// Büyük kopyada tuş bu süre boyunca bekler.
 const PASTE_GIVE_UP: Duration = Duration::from_secs(60);
+/// Sürüklenen dosya bu sürede anlaşılır.
+const CATCH: Duration = Duration::from_millis(700);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -178,6 +186,8 @@ pub struct Link {
     cancelled: AtomicUsize,
     /// Yazım takıldığı için gelen dosya verisi atlandı.
     skipped: AtomicBool,
+    /// Sürüklenen dosyaya bakılıyor: aynı anda bir kez.
+    catching: AtomicBool,
 }
 
 /// İstemcinin kopyaladığı, henüz burada olmayan dosyalar.
@@ -205,6 +215,7 @@ impl Link {
             paste: Paste::default(),
             cancelled: AtomicUsize::new(0),
             skipped: AtomicBool::new(false),
+            catching: AtomicBool::new(false),
         }
     }
 
@@ -440,6 +451,18 @@ impl Share {
                 }
             }
             MSG_PUT_BEGIN | MSG_PUT_DATA | MSG_PUT_END | MSG_PASTE_BATCH | MSG_PASTE_END => self.file(m),
+            MSG_DRAG_QUERY => {
+                if self.link.files_open() && !self.link.blocked() && !self.link.catching.swap(true, Ordering::SeqCst) {
+                    let (serve, link) = (self.serve(), self.link.clone());
+                    self.threads.retain(|t| !t.is_finished());
+                    self.threads.push(std::thread::spawn(move || {
+                        dragout::catch(CATCH, |paths| {
+                            let _ = serve.send(Serve::Dragged(paths));
+                        });
+                        link.catching.store(false, Ordering::SeqCst);
+                    }));
+                }
+            }
             MSG_LIST_COPIED => {
                 let _ = self.serve().send(Serve::List);
             }
@@ -673,6 +696,8 @@ fn board_loop(link: &Link, orders: &Receiver<Board>, serve: &Sender<Serve>) {
 enum Serve {
     /// Panodaki dosyalar (boşsa artık yok).
     Copied(Vec<PathBuf>),
+    /// O anda sürüklenen öğeler (boşsa yok).
+    Dragged(Vec<PathBuf>),
     List,
     Get(u32),
     Stop,
@@ -745,6 +770,20 @@ fn serve_loop(link: &Link, orders: &Receiver<Serve>) {
                 queue.clear();
                 given.clear();
                 let _ = link.tx.send(list_message(&listed));
+            }
+            Some(Serve::Dragged(paths)) => {
+                let open = link.files_open() && !link.blocked();
+                let files = if open { listing(&paths) } else { Vec::new() };
+                if files.is_empty() {
+                    let _ = link.tx.send(vec![MSG_DRAG_LIST, 0, 0]);
+                    continue;
+                }
+                listed = files;
+                queue.clear();
+                given.clear();
+                let mut m = vec![MSG_DRAG_LIST];
+                m.extend_from_slice(&list_message(&listed)[2..]);
+                let _ = link.tx.send(m);
             }
             Some(Serve::Get(i)) => {
                 if i as usize >= listed.len() {
@@ -1352,6 +1391,20 @@ pub(crate) mod tests {
         assert_eq!(next()[..3], [MSG_COPIED, 0, 0]);
         tx.send(Serve::Get(0)).unwrap();
         assert_eq!(next(), tagged(MSG_GET_ERROR, 0), "eski liste sürdü");
+        // Sürüklenen dosya: aynı yolla, yalnız listelenen. İzin kapalıyken ya da kilitliyken liste boş.
+        tx.send(Serve::Dragged(vec![a.clone()])).unwrap();
+        assert_eq!(next(), [&[MSG_DRAG_LIST, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 5][..], b"a.txt"].concat());
+        tx.send(Serve::Get(1)).unwrap();
+        assert_eq!(next(), tagged(MSG_GET_ERROR, 1));
+        tx.send(Serve::Get(0)).unwrap();
+        assert_eq!([next()[0], next()[0], next()[0]], [MSG_GET_BEGIN, MSG_GET_DATA, MSG_GET_END]);
+        link.screen.store(Screen::Locked as u8, Ordering::SeqCst);
+        tx.send(Serve::Dragged(vec![a.clone()])).unwrap();
+        assert_eq!(next(), [MSG_DRAG_LIST, 0, 0]);
+        link.screen.store(Screen::Open as u8, Ordering::SeqCst);
+        link.want.store(0, Ordering::SeqCst);
+        tx.send(Serve::Dragged(vec![a])).unwrap();
+        assert_eq!(next(), [MSG_DRAG_LIST, 0, 0]);
         link.stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
     }

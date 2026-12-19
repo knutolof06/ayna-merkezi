@@ -517,7 +517,7 @@ impl Capture {
 }
 
 /// DXGI imleç şeklini düz BGRA'ya çevirir; (gerçek yükseklik, pikseller). Ekranla XOR'lanan (ters çeviren)
-/// pikseller istemcide yapılamaz: siyah çizilir (metin imleci açık zeminde böyle görünür).
+/// pikseller istemcide yapılamaz: beyaz kenarlı siyah çizilir (metin imleci açık zeminde de koyuda da görünsün).
 fn shape_to_bgra(kind: u32, width: u32, height: u32, pitch: u32, data: &[u8]) -> Option<(u32, Vec<u8>)> {
     let (w, pitch) = (width as usize, pitch as usize);
     if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32 {
@@ -528,8 +528,12 @@ fn shape_to_bgra(kind: u32, width: u32, height: u32, pitch: u32, data: &[u8]) ->
         }
         let bit = |row: usize, x: usize| data[row * pitch + x / 8] & (0x80 >> (x % 8)) != 0;
         let mut out = Vec::with_capacity(w * h * 4);
+        let mut inverted = Vec::new();
         for y in 0..h {
             for x in 0..w {
+                if bit(y, x) && bit(y + h, x) {
+                    inverted.push((x, y));
+                }
                 out.extend_from_slice(match (bit(y, x), bit(y + h, x)) {
                     (true, false) => &[0, 0, 0, 0],
                     (false, false) => &[0, 0, 0, 255],
@@ -538,6 +542,7 @@ fn shape_to_bgra(kind: u32, width: u32, height: u32, pitch: u32, data: &[u8]) ->
                 });
             }
         }
+        outline(&mut out, w, h, &inverted);
         return Some((h as u32, out));
     }
     let h = height as usize;
@@ -549,8 +554,9 @@ fn shape_to_bgra(kind: u32, width: u32, height: u32, pitch: u32, data: &[u8]) ->
         return None;
     }
     let mut out = Vec::with_capacity(w * h * 4);
+    let mut inverted = Vec::new();
     for y in 0..h {
-        for px in data[y * pitch..y * pitch + w * 4].chunks_exact(4) {
+        for (x, px) in data[y * pitch..y * pitch + w * 4].chunks_exact(4).enumerate() {
             if !masked {
                 out.extend_from_slice(px);
             } else if px[3] == 0 {
@@ -560,11 +566,27 @@ fn shape_to_bgra(kind: u32, width: u32, height: u32, pitch: u32, data: &[u8]) ->
                 // Siyahla XOR: ekran değişmez.
                 out.extend_from_slice(&[0, 0, 0, 0]);
             } else {
+                inverted.push((x, y));
                 out.extend_from_slice(&[0, 0, 0, 255]);
             }
         }
     }
+    outline(&mut out, w, h, &inverted);
     Some((height, out))
+}
+
+/// Ters çeviren piksellerin saydam komşularını beyaz yapar.
+fn outline(bgra: &mut [u8], w: usize, h: usize, inverted: &[(usize, usize)]) {
+    for &(x, y) in inverted {
+        for ny in y.saturating_sub(1)..(y + 2).min(h) {
+            for nx in x.saturating_sub(1)..(x + 2).min(w) {
+                let px = &mut bgra[(ny * w + nx) * 4..][..4];
+                if px[3] == 0 {
+                    px.fill(255);
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1261,17 +1283,19 @@ mod tests {
         assert_eq!(px(0), [0, 0, 0, 255]); // AND 0, XOR 0: siyah
         assert_eq!(px(1), [255, 255, 255, 255]); // AND 0, XOR 1: beyaz
         assert_eq!(px(2), [0, 0, 0, 0]); // AND 1, XOR 0: saydam
+        assert_eq!(px(5), [0, 0, 0, 0]);
+        assert_eq!(px(6), [255, 255, 255, 255]); // ters çevirenin komşusu: beyaz kenar
         assert_eq!(px(7), [0, 0, 0, 255]); // AND 1, XOR 1: ters çevirme, siyah
     }
 
     #[test]
     fn converts_masked_color_pointer() {
-        // 3×1, satır aralığı 16: maske 0 renk, maske FF ve siyah saydam, maske FF ve renkli siyah.
+        // 3×1, satır aralığı 16: maske 0 renk, maske FF ve siyah saydam (burada beyaz kenar), maske FF ve renkli siyah.
         let mut data = vec![0u8; 16];
         data[..12].copy_from_slice(&[10, 20, 30, 0, 0, 0, 0, 255, 255, 255, 255, 255]);
         let (h, bgra) = shape_to_bgra(DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0 as u32, 3, 1, 16, &data).unwrap();
         assert_eq!(h, 1);
-        assert_eq!(bgra, [10, 20, 30, 255, 0, 0, 0, 0, 0, 0, 0, 255]);
+        assert_eq!(bgra, [10, 20, 30, 255, 255, 255, 255, 255, 0, 0, 0, 255]);
         let (_, color) = shape_to_bgra(DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 as u32, 3, 1, 16, &data).unwrap();
         assert_eq!(color, data[..12]);
         assert!(shape_to_bgra(DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 as u32, 5, 1, 16, &data).is_none());

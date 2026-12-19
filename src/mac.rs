@@ -625,6 +625,11 @@ impl Mac {
         self.send(vec![MSG_DRAG_QUERY]);
     }
 
+    /// Sürükleme dışarı çıkmadan bitti: gecikmiş yanıt artık dosya getirmesin.
+    pub fn forget_drag(&self) {
+        self.shared.drag_asked.store(false, Ordering::SeqCst);
+    }
+
     /// Windows'tan sürüklenen dosya Mac penceresinin üstünde: Mac'te simgesi ve adı gösterilir.
     pub fn drag_hover(&self, x: u16, y: u16, count: usize, folder: bool, name: &str) {
         let name = &name.as_bytes()[..name.len().min(1024)];
@@ -1698,7 +1703,7 @@ fn run_session(
                     post_files(notify, FILES_NOTE);
                 }
             }
-            MSG_DRAG_LIST..=MSG_PUT_DONE if mac || plain[0] != MSG_DRAG_LIST => receive_file_message(shared, &plain, notify),
+            MSG_DRAG_LIST..=MSG_PUT_DONE => receive_file_message(shared, &plain, notify),
             MSG_PC_STATE if !mac => {
                 match plain[1..] {
                     [crate::pchost::PC_SCREEN, v, ..] => shared.pc_screen.store(v, Ordering::SeqCst),
@@ -2073,7 +2078,8 @@ fn receive_list(shared: &Shared, m: &[u8], purpose: Purpose, notify: isize) {
         return;
     }
     // Sürükleme, panodaki dosyaların alınmasının önüne geçer (pano sonra yeniden istenir).
-    if purpose != Purpose::Drag && shared.incoming.lock().unwrap().is_some() {
+    // Windows bilgisayarda ise süren aktarım biter: sürükleme zaten yalnız o yokken sorulur.
+    if (from_pc || purpose != Purpose::Drag) && shared.incoming.lock().unwrap().is_some() {
         return;
     }
     // Her sürükleme kendi geçici klasörüne. Kabuk bırakmadan sonra da arka planda

@@ -101,9 +101,9 @@
 - **Ağı tarayın:** Ayna yerel ağınızda Uzak Masaüstü bağlantı noktasından yanıt veren makineleri arar ve eklemeyi önerir.
 - **Canlı durum:** makine yanıt veriyorsa yeşil, vermiyorsa gri nokta.
 - **Uyandırın:** Ayna bir makineyi bir kez açık gördüğünde ağ adresini hatırlar ve onu Wake-on-LAN ile uyandırabilir.
-- **Bağlanın:** oturum Ayna'nın kendi penceresinde, Mac penceresi gibi ekranın alt ortasında açılır ve aynı boyut ayarını izler. İmleci sağ üst köşeye götürünce üç yuvarlak düğme belirir: gizle, tam ekran ve kapat. Hesabın simgesine sağ tıklayınca Mac'inkiyle aynı panel açılır: boyut, ses, tam ekran, mini pencere. Windows'un kendi Uzak Masaüstü penceresi yedek olarak durur.
+- **Bağlanın:** oturum Ayna'nın kendi penceresinde, Mac penceresi gibi ekranın alt ortasında açılır ve aynı boyut ayarını izler. Üç yuvarlak düğme (gizle, tam ekran, kapat) pencerenin sağ üst köşesinin hemen dışında görünmeden durur: imleç yaklaşınca üzerlerine ışık tutulmuş gibi belirirler. Tam ekranda içeride belirirler. Hesabın simgesine sağ tıklayınca Mac'inkiyle aynı panel açılır: boyut, ses, tam ekran, mini pencere. Windows'un kendi Uzak Masaüstü penceresi yedek olarak durur.
 - **Görüntü sizin istediğiniz gibi:** aynı panelde *Görüntü ve özellikler* var: pencereye uy ya da 4K'ya kadar sabit çözünürlük, ölçek, renk derinliği, bağlantı hızı, sesin çalacağı yer, mikrofon ve pano. Birden çok monitörde aynı ekranı her birinde çoğaltın ya da uzak masaüstünü hepsine yayın.
-- **Dosyalar:** pencereye bıraktığınız dosyalar uzak panoya konur; istediğiniz klasörde Ctrl+V'ye basın.
+- **Dosyalar:** pencereye bıraktığınız dosyaları Ayna, oraya tıklayıp Ctrl+V'ye basarak bıraktığınız yere yapıştırır. Dosya getirmek için orada Ctrl+C, burada Ctrl+V'ye basın.
 - **Ekran görüntüsü, kayıt ve son 30 saniye**, tam ekran ve mini pencere: Mac'teki Ctrl+Alt kısayollarıyla, öndeki ekrana uygulanır.
 - **Geçiş tuşu:** her Uzak Masaüstü ya da Windows ekranına kendi tuşunu verin. Basana kadar fare bu bilgisayarda kalır, aynı tuş geri getirir.
 
@@ -118,7 +118,7 @@ Aynı ağdaki başka bir Windows bilgisayarı Mac'i açtığınız gibi açın. 
 - **Karar sizde:** yeni cihazda iki ekranda aynı 6 haneli kod görünür. Sonrasında paylaşılan bilgisayar her seferinde sorar; *Bu cihaza güven*'i işaretlerseniz sormaz.
 - **Her zaman görünür:** biri izlerken üstte kim olduğunu yazan küçük bir gösterge, saatin yanında da bağlantıyı bitiren bir simge durur. Gösterge yoksa bağlantı da yok.
 - **İstediğiniz an kilitleyin:** paylaşılan bilgisayar kilitlenince ya da yönetici izni penceresi açılınca görüntü ve girdi durur; izleyene nedeni yazılır.
-- **Ses, pano ve dosyalar:** o bilgisayarın sesi burada çalar, metin ve resim iki yönde kopyalanır; bıraktığınız dosyalar imlecin altındaki Gezgin klasörüne (yoksa masaüstüne ya da İndirilenler'e) gider. Dosya getirmek için orada Ctrl+C, burada Ctrl+V'ye basın. Gelen dosya açılmaz, var olanın üstüne yazılmaz; paylaşan bilgisayar bunu kapatabilir.
+- **Ses, pano ve dosyalar:** o bilgisayarın sesi burada çalar, metin ve resim iki yönde kopyalanır; bıraktığınız dosyalar imlecin altındaki Gezgin klasörüne (yoksa masaüstüne ya da İndirilenler'e) gider. Dosya getirmek için pencereden dışarı sürükleyin ya da orada Ctrl+C, burada Ctrl+V'ye basın. Gelen dosya açılmaz, var olanın üstüne yazılmaz; paylaşan bilgisayar bunu kapatabilir.
 
 Mac'ten bir Windows bilgisayarı açmak planda.
 

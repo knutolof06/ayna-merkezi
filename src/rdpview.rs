@@ -24,7 +24,7 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, Lo
 use windows::Win32::System::Ole::{RevokeDragDrop, DISPID_PROPERTYPUT};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::VT_DISPATCH;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::account::{self, Setting};
@@ -37,7 +37,7 @@ use crate::rdpopts::{self, Link, Options, Screens, Sound};
 use crate::rdp::{self, Pc, Secret};
 use crate::taskbar::{self, Canvas};
 use crate::toast;
-use crate::{clipboard, dragout, keyswitch, mirror, screens, wincap};
+use crate::{clipboard, dragout, keyswitch, mirror, pccapture, screens, wincap};
 use crate::util::{self, height, width};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakOturum");
@@ -47,6 +47,7 @@ const LCID: u32 = 0x0400;
 
 const TIMER_STATUS: usize = 1;
 const TIMER_RESIZE: usize = 3;
+const TIMER_PASTE: usize = 4;
 const STATUS_MS: u32 = 500;
 /// Boyut değişikliği uzak oturuma bu kadar durulunca bildirilir (kaydırıcı sürüklenirken her adımda değil).
 const RESIZE_MS: u32 = 700;
@@ -56,6 +57,9 @@ const RETRY_MS: u32 = 2000;
 const GRACE: Duration = Duration::from_millis(1500);
 /// "Bağlantıyı kes"ten sonra denetimin oturumu kapatması en çok bu kadar beklenir.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// Bırakılan dosyaların listesi uzak panoya bu sürede ulaşır; tıklamayla Ctrl+V arası.
+const PASTE_MS: u32 = 900;
+const CLICK_MS: u32 = 350;
 
 // ---------------------------------------------------------------------------------------------
 // Saf hesaplar.
@@ -429,6 +433,14 @@ enum Btn {
     Close,
 }
 
+/// Bırakılan dosyalar uzak panoda: bırakılan yere (ekran koordinatı) tıklanıp Ctrl+V gönderilecek.
+#[derive(Clone, Copy)]
+struct Paste {
+    x: i32,
+    y: i32,
+    clicked: bool,
+}
+
 struct Session {
     /// Hesap anahtarı (`rdp::account_key`).
     key: String,
@@ -459,6 +471,11 @@ struct Session {
     gave: bool,
     /// Bütün monitörlere yayılmış olarak bağlandı: uzak masaüstünün boyutunu denetim yönetir.
     multi: bool,
+    /// Ekran düzeni değişti: oturum kapanınca yeni ayarla kendiliğinden yeniden bağlanılır.
+    again: Option<Instant>,
+    /// Denetimin dosya bırakma hedefi yapılmış tam ekran penceresi.
+    full_target: isize,
+    paste: Option<Paste>,
     /// Aynasına tıklanarak getirildiği monitör; ikonuna tıklanınca unutulur.
     on: Option<HMONITOR>,
     /// Bağlanınca tam ekrana geçilecek (panelden, bağlantı yokken istendi).
@@ -540,22 +557,85 @@ fn can_drop(hwnd: HWND) -> bool {
     with(hwnd, |s| s.conn == Conn::Connected && rdpopts::load(&s.key).clipboard).unwrap_or(false)
 }
 
-fn drop_files(hwnd: HWND, _x: i32, _y: i32, files: Vec<std::path::PathBuf>) -> bool {
-    // Denetim yerel panoyu uzak oturumla paylaşır; Ctrl+V kendiliğinden gönderilmez (yanlış uygulamaya yapışabilir).
+/// Denetim yerel panoyu uzak oturumla paylaşır: dosyalar panoya konur, sonra bırakılan yere yapıştırılır.
+fn drop_files(hwnd: HWND, x: i32, y: i32, files: Vec<std::path::PathBuf>) -> bool {
     let ok = can_drop(hwnd) && clipboard::write_files(hwnd, &files).is_some();
-    let note = if ok {
-        t("Dosyalar uzak panoda: istediğiniz klasörde Ctrl+V'ye basın.", "The files are on the remote clipboard: press Ctrl+V in the folder you want.")
-    } else {
-        t("Dosyalar panoya konamadı.", "Could not put the files on the clipboard.")
-    };
-    toast::show(hwnd, note);
-    ok
+    if !ok {
+        toast::show(hwnd, t("Dosyalar panoya konamadı.", "Could not put the files on the clipboard."));
+        return false;
+    }
+    with(hwnd, |s| s.paste = Some(Paste { x, y, clicked: false }));
+    unsafe {
+        SetTimer(hwnd, TIMER_PASTE, PASTE_MS, None);
+    }
+    true
 }
 
-/// Görüntü seçenekleri değişti. Çözünürlük ve ölçek hemen uygulanır; öbürleri bağlanırken verilir.
-pub fn options_changed(key: &str, reconnect: bool) {
+/// Önce bırakılan yere tıklanır (uzaktaki klasör penceresi öne gelsin), sonra Ctrl+V. Arada kullanıcı başka bir şey
+/// yapmaya başladıysa hiçbiri gönderilmez: dosyalar uzak panoda kalır.
+unsafe fn paste_step(hwnd: HWND) {
+    let _ = KillTimer(hwnd, TIMER_PASTE);
+    let Some(p) = with(hwnd, |s| s.paste.take().filter(|_| s.conn == Conn::Connected)).flatten() else { return };
+    let top = surface(hwnd);
+    // Fare düğmeleri, Shift, Ctrl, Alt ve Windows tuşları.
+    let busy = [0x01, 0x02, 0x04, 0x10, 0x11, 0x12, 0x5B, 0x5C].iter().any(|k| GetAsyncKeyState(*k) < 0);
+    let free = !busy && !keyswitch::blocked(hwnd) && GetAncestor(WindowFromPoint(POINT { x: p.x, y: p.y }), GA_ROOT) == top;
+    // Tıklamadan sonra imleç başka yere gittiyse kullanıcı başka bir şey yapıyor.
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let near = (pt.x - p.x).abs().max((pt.y - p.y).abs()) < 40;
+    if free && !p.clicked {
+        let _ = SetCursorPos(p.x, p.y);
+        pccapture::mouse_button(0, true);
+        pccapture::mouse_button(0, false);
+        with(hwnd, |s| s.paste = Some(Paste { clicked: true, ..p }));
+        SetTimer(hwnd, TIMER_PASTE, CLICK_MS, None);
+    } else if free && near && GetForegroundWindow() == top {
+        const CTRL: u16 = 0x1D;
+        const V: u16 = 0x2F;
+        for (scan, down) in [(CTRL, true), (V, true), (V, false), (CTRL, false)] {
+            pccapture::key(scan, false, down);
+        }
+        toast::show(hwnd, t("Dosyalar bıraktığınız yere yapıştırılıyor…", "Pasting the files where you dropped them…"));
+    } else {
+        toast::show(
+            hwnd,
+            t("Dosyalar uzak panoda: istediğiniz klasörde Ctrl+V'ye basın.", "The files are on the remote clipboard: press Ctrl+V in the folder you want."),
+        );
+    }
+}
+
+const SINK: dragout::Sink = dragout::Sink { hover: |h, _, _, _, _, _, _| can_drop(h), leave: |_| {}, drop: drop_files };
+
+/// Denetimin tam ekranı ayrı bir pencere: öbür monitörden sürüklenen dosya oraya da bırakılabilsin.
+unsafe fn accept_drops(hwnd: HWND) {
+    let full = surface(hwnd);
+    let target = if full == hwnd { 0 } else { full.0 as isize };
+    let Some(old) = with(hwnd, |s| std::mem::replace(&mut s.full_target, target)).filter(|old| *old != target) else { return };
+    if old != 0 {
+        let _ = RevokeDragDrop(HWND(old as _));
+    }
+    if target != 0 {
+        dragout::register_on(full, hwnd, SINK);
+    }
+}
+
+/// Bu hesap bütün monitörlere yayılmalı mı.
+fn extends(key: &str) -> bool {
+    rdpopts::load(key).screens == Screens::All && mirror::count() > 1
+}
+
+/// Görüntü seçenekleri değişti. Çözünürlük ve ölçek hemen uygulanır; monitörlere yayılma için kendiliğinden yeniden
+/// bağlanılır (uzaktaki oturum açık kalır); öbürleri bir sonraki bağlantıda verilir.
+pub fn options_changed(key: &str, later: bool) {
     let Some(h) = find(key) else { return };
-    if reconnect {
+    let all = extends(key);
+    if later && with(h, |s| s.conn != Conn::Down && s.multi != all) == Some(true) {
+        toast::show(h, t("Ekran düzeni değişiyor: yeniden bağlanılıyor…", "Changing the screen layout: reconnecting…"));
+        unsafe { reconnect(h) };
+        return;
+    }
+    if later {
         toast::show(h, t("Yeniden bağlanınca geçerli olur.", "Takes effect when you reconnect."));
         return;
     }
@@ -568,8 +648,31 @@ pub fn options_changed(key: &str, reconnect: bool) {
     }
 }
 
-/// Pencerenin oranı: sabit çözünürlükte onunki.
+/// Oturumu kapatıp yeni ayarlarla yeniden bağlanır.
+unsafe fn reconnect(hwnd: HWND) {
+    leave_full(hwnd);
+    mirror::clear(hwnd);
+    let Some(disp) = with(hwnd, |s| {
+        s.again = Some(Instant::now());
+        s.conn = Conn::Connecting;
+        s.want_full = false;
+        s.disp.clone()
+    }) else {
+        return;
+    };
+    let d = Disp(disp);
+    if d.get_i32("Connected") == Some(0) || !d.call("Disconnect", &mut []) {
+        connect(hwnd);
+    }
+}
+
+/// Pencerenin oranı: bütün monitörlere yayılmış oturumda onların tümününki (görüntü pencereye ezilerek sığmasın),
+/// sabit çözünürlükte onunki.
 fn shape(s: &Session) -> f32 {
+    if s.multi {
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
+        return w.max(1) as f32 / h.max(1) as f32;
+    }
     rdpopts::load(&s.key).size.map_or(s.aspect, |(w, h)| w as f32 / h as f32)
 }
 
@@ -666,6 +769,9 @@ pub fn open(pc: &Pc) -> bool {
             show(hwnd);
             if down {
                 connect(hwnd);
+            } else if with(hwnd, |s| s.multi) == Some(true) {
+                // Bütün monitörlere yayılmış oturumun yeri tam ekran; pencerede ince bir şerit olurdu.
+                full_screen(hwnd);
             }
             return true;
         }
@@ -801,6 +907,9 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
             why: String::new(),
             gave: false,
             multi: false,
+            again: None,
+            full_target: 0,
+            paste: None,
             on: None,
             want_full: false,
             scale,
@@ -814,7 +923,7 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
         util::log(&format!("Uzak Masaüstü: denetimin olayları dinlenemedi ({:#010x}).", e.code().0));
     }
     frame::attach(hwnd, frame::Hooks { allowed: corner_allowed, other: is_full_window, full: corner_full, act: corner_act });
-    dragout::register_target(hwnd, dragout::Sink { hover: |h, _, _, _, _, _, _| can_drop(h), leave: |_| {}, drop: drop_files });
+    dragout::register_target(hwnd, SINK);
     show(hwnd);
     connect(hwnd);
     rdp::sessions_changed();
@@ -915,6 +1024,8 @@ unsafe fn session_area(hwnd: HWND) -> (i32, i32) {
 /// Bağlantı ayarlarını yazar ve bağlanır. Her denemede yeniden: parola her seferinde Kimlik Bilgisi
 /// Yöneticisi'nden okunur, denetime verildikten sonra Ayna'nın kopyaları sıfırlanır.
 unsafe fn connect(hwnd: HWND) {
+    // Her çıkışta temiz: yoksa `poll` yeniden ve yeniden bağlanmayı denerdi.
+    with(hwnd, |s| s.again = None);
     let Some((key, saved)) = with(hwnd, |s| (s.key.clone(), s.pc.clone())).map(|(k, pc)| (k, if pc.user.is_empty() { None } else { rdp::read_password(&pc.addr, &pc.user) })) else {
         return;
     };
@@ -940,12 +1051,18 @@ unsafe fn connect(hwnd: HWND) {
     }) else {
         return;
     };
+    let d = Disp(disp);
+    let multi = extends(&key);
+    let multi = put_flag(&d.0, PUT_USE_MULTIMON, multi) && multi;
+    if with(hwnd, |s| std::mem::replace(&mut s.multi, multi) != multi) == Some(true) && IsWindowVisible(hwnd).as_bool() {
+        // Pencerenin oranı değişti.
+        place(hwnd);
+    }
     let (w, h) = session_area(hwnd);
     let (dw, dh) = desktop_size(w, h);
     let _ = ShowWindow(ax, SW_SHOW);
     hub::invalidate(hwnd);
 
-    let d = Disp(disp);
     let (host, port) = rdp::split_addr(&pc.addr).unwrap_or((pc.addr.clone(), 3389));
     d.set("Server", host.as_str());
     if !pc.user.is_empty() {
@@ -983,13 +1100,9 @@ unsafe fn connect(hwnd: HWND) {
         util::log("Uzak Masaüstü: AdvancedSettings2 alınamadı.");
     }
     drop(saved);
-    let multi = options.screens == Screens::All && mirror::count() > 1;
-    let multi = put_flag(&d.0, PUT_USE_MULTIMON, multi) && multi;
-    with(hwnd, |s| s.multi = multi);
-    if multi {
-        // Denetim bütün monitörlere yalnız tam ekranda yayılır; bağlanmadan önce istenir.
-        d.set("FullScreen", true);
-    }
+    // Denetim bütün monitörlere yalnız tam ekranda yayılır; bağlanmadan önce istenir. Öbür durumda önceki bağlantıdan
+    // kalan istek geri alınır.
+    d.set("FullScreen", multi);
     if !d.call("Connect", &mut []) {
         util::log("Uzak Masaüstü: Connect çağrısı başarısız.");
         went_down(hwnd);
@@ -1048,7 +1161,7 @@ unsafe fn went_down(hwnd: HWND) {
 /// Denetim bağlantının kapandığını söyledi (OnDisconnected). Yanlış parolada Ayna doğrusunu sorar.
 unsafe fn signed_out(hwnd: HWND, reason: i32) {
     let Some((disp, key, pc, closing)) = with(hwnd, |s| (s.disp.clone(), s.key.clone(), s.pc.clone(), s.closing.is_some())) else { return };
-    if closing {
+    if closing || with(hwnd, |s| s.again.is_some()) == Some(true) {
         return;
     }
     let d = Disp(disp);
@@ -1109,8 +1222,17 @@ unsafe fn poll(hwnd: HWND) {
         }
         return;
     }
+    if let Some(at) = with(hwnd, |s| s.again).flatten() {
+        if state == Some(0) || at.elapsed() > CLOSE_WAIT {
+            connect(hwnd);
+        }
+        return;
+    }
     let Some(state) = state else { return };
     copies(hwnd, state == 1);
+    if state == 1 {
+        accept_drops(hwnd);
+    }
     match state {
         1 if conn != Conn::Connected => {
             with(hwnd, |s| {
@@ -1241,7 +1363,7 @@ unsafe fn destroy(hwnd: HWND) {
     mirror::clear(hwnd);
     mirror::reopen(hwnd);
     let _ = RevokeDragDrop(hwnd);
-    for id in [TIMER_STATUS, TIMER_RESIZE] {
+    for id in [TIMER_STATUS, TIMER_RESIZE, TIMER_PASTE] {
         let _ = KillTimer(hwnd, id);
     }
     s.fonts.delete();
@@ -1388,6 +1510,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let _ = KillTimer(hwnd, TIMER_RESIZE);
                     resize_session(hwnd);
                 }
+                TIMER_PASTE => paste_step(hwnd),
                 _ => {}
             }
             LRESULT(0)
@@ -1505,11 +1628,9 @@ unsafe fn is_full_window(hwnd: HWND, root: HWND) -> bool {
     if pid != std::process::id() {
         return false;
     }
-    // Tam ekran, oturum penceresinin monitöründe açılır: öbür monitördeki başka bir oturumun tam ekranı karışmaz.
-    let monitor = MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST);
-    if monitor != MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) {
-        return false;
-    }
+    // Tam ekran, oturum penceresinin monitörünü kaplar (yayılmışsa öbürlerini de): öbür monitördeki başka bir oturumun
+    // tam ekranı karışmaz.
+    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     let mut r = RECT::default();
     let _ = GetWindowRect(root, &mut r);
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };

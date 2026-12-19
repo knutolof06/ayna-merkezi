@@ -209,8 +209,20 @@ yine de DPI testleri eklendi.
 - Kullanıcı: "RDP için ekran çoğaltma". İki kip: Çoğalt (`mirror.rs`, DWM küçük resmi) ve Genişlet (UseMultimon, vtable 53).
   Kullanıcının 3 monitörü var.
 
+## v50 sonrası (2026-12-19)
+- Kullanıcı: "Köşe düğmeleri ekranın dışında olsun, gizli, yakınına gelince görünsün, üzerine ışık tutulur gibi"
+  (`frame.rs`: yer `place`, ışık `glow`/`render`). Dışarıda yer yoksa ya da imleç pencerede tutuluyorsa içeride.
+- "Genişlet çalışmıyor" + "bağlantıyı kesip yeniden bağlanınca görüntü bozuluyor": seçim ancak sonraki bağlantıda
+  geçerliydi ve 11520×2160'lık masaüstü 16:9 pencereye eziliyordu. Artık seçilince yeniden bağlanır, pencerenin oranı
+  bütün monitörlerinki, ikon tam ekranı açar.
+- "Windows'tan Windows'a imleç yok oluyor": karşı taraf imlecini gizli bildiriyordu (günlükte 2×2). Son şekil kalır.
+- "RDP sürükle-bırak çalışmıyor": bırakılan dosya artık bırakılan yere tıklanıp Ctrl+V ile yapıştırılır (önceki "kendiliğinden
+  gönderilmez" kararı değişti). RDP'den buraya sürükleme denetimle olanaksız: uzaktaki sürükleme bilinemez, kestirmek
+  (Esc + kopyala) pencere taşımayı bozar. Olası yol: uzak oturumda da çalışan Ayna + sanal kanal (yapılmadı, öneri).
+- "Bağlandığım bilgisayardan bu bilgisayara sürükleyemiyorum": Windows'tan Windows'a eklendi (0x23/0x30, `dragout::catch`).
+
 ## Sonraki Adım
-v49 yayında. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
+v50 yayında; "v50 sonrası" maddeleri yerelde, push onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
 RDP tam ekranında köşe düğmeleri ve perde, RDP mini pencere, sabit çözünürlükte ölçekleme, RDP'ye dosya bırakma, geçiş
 tuşları, gösterge/simge/kart, gerçek kilit ve UAC, iki gerçek bilgisayar arasında ses/pano/dosya.
 Bilinen küçükler: RDP/Windows kayıtları sessiz; 25 MB üstü dosya yalnız Ctrl+V ile; kapalı ekran mini açılırken bir an büyük.

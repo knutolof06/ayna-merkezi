@@ -101,9 +101,9 @@ L'icône **Bureau à distance** ouvre la liste de vos machines RDP.
 - **Analyser le réseau :** Ayna cherche dans votre réseau local les machines qui répondent sur le port Bureau à distance et vous propose de les ajouter.
 - **État en direct :** un point vert quand une machine répond, gris quand elle ne répond pas.
 - **La réveiller :** dès qu'Ayna a vu une machine en ligne, il retient son adresse réseau et peut la réveiller par Wake-on-LAN.
-- **Connectez-vous :** la session s'ouvre dans la fenêtre d'Ayna, en bas au milieu de l'écran comme la fenêtre du Mac, et suit le même réglage de taille. Amenez le pointeur dans le coin supérieur droit : trois boutons ronds apparaissent (masquer, plein écran, fermer). Un clic droit sur l'icône du compte ouvre le même panneau que celui du Mac : taille, son, plein écran, mini-fenêtre. La fenêtre Bureau à distance de Windows reste là en secours.
+- **Connectez-vous :** la session s'ouvre dans la fenêtre d'Ayna, en bas au milieu de l'écran comme la fenêtre du Mac, et suit le même réglage de taille. Trois boutons ronds (masquer, plein écran, fermer) attendent, invisibles, juste à l'extérieur de son coin supérieur droit : approchez le pointeur et il les éclaire comme une lampe de poche. En plein écran, ils s'éclairent à l'intérieur. Un clic droit sur l'icône du compte ouvre le même panneau que celui du Mac : taille, son, plein écran, mini-fenêtre. La fenêtre Bureau à distance de Windows reste là en secours.
 - **L'image comme vous voulez :** le même panneau propose *Affichage et fonctions* : adapter à la fenêtre ou une résolution fixe jusqu'à la 4K, échelle, profondeur de couleur, vitesse de connexion, sortie du son, micro et presse-papiers. Avec plusieurs moniteurs, dupliquez le même écran sur chacun ou étendez le bureau distant sur tous.
-- **Fichiers :** déposez des fichiers sur la fenêtre, ils arrivent dans le presse-papiers distant ; appuyez sur Ctrl+V dans le dossier voulu.
+- **Fichiers :** déposez des fichiers sur la fenêtre et Ayna les colle là où vous les avez déposés, en y cliquant puis en appuyant sur Ctrl+V. Pour rapporter des fichiers, appuyez sur Ctrl+C là-bas et sur Ctrl+V ici.
 - **Capture, enregistrement et 30 dernières secondes**, plein écran et mini-fenêtre avec les mêmes raccourcis Ctrl+Alt que le Mac : ils agissent sur l'écran au premier plan.
 - **Touche de bascule :** donnez une touche à chaque écran Bureau à distance ou Windows. La souris reste sur ce PC tant que vous n'appuyez pas, et la même touche vous ramène.
 
@@ -118,7 +118,7 @@ Ouvrez un autre PC Windows du même réseau comme vous ouvrez le Mac. Windows Fa
 - **Vous gardez la main :** un nouvel appareil affiche le même code à 6 chiffres sur les deux écrans. Ensuite, le PC partagé demande à chaque fois, sauf si vous cochez que vous faites confiance à l'appareil.
 - **Toujours visible :** quand quelqu'un regarde, une petite pastille en haut indique qui, et une icône près de l'horloge met fin à la session. Pas de pastille, pas de session.
 - **Verrouillez quand vous voulez :** verrouiller le PC partagé ou une demande UAC suspend l'image et toute saisie ; la raison est indiquée à l'observateur.
-- **Son, presse-papiers et fichiers :** le son de ce PC est lu ici, le texte et les images se copient dans les deux sens, et les fichiers déposés vont dans le dossier de l'Explorateur sous le pointeur (sinon sur le bureau ou dans Téléchargements). Pour rapporter des fichiers, Ctrl+C là-bas puis Ctrl+V ici. Les fichiers reçus ne sont jamais ouverts et n'écrasent rien ; le PC partagé peut désactiver cette fonction.
+- **Son, presse-papiers et fichiers :** le son de ce PC est lu ici, le texte et les images se copient dans les deux sens, et les fichiers déposés vont dans le dossier de l'Explorateur sous le pointeur (sinon sur le bureau ou dans Téléchargements). Pour rapporter des fichiers, faites-les glisser hors de la fenêtre, ou Ctrl+C là-bas puis Ctrl+V ici. Les fichiers reçus ne sont jamais ouverts et n'écrasent rien ; le PC partagé peut désactiver cette fonction.
 
 Ouvrir un PC Windows depuis le Mac est prévu.
 

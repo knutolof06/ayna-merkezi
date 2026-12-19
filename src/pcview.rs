@@ -23,7 +23,7 @@ use windows::Win32::System::DataExchange::{AddClipboardFormatListener, GetClipbo
 use windows::Win32::System::Ole::RevokeDragDrop;
 use windows::Win32::UI::Controls::EM_LIMITTEXT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_SHIFT,
+    GetAsyncKeyState, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -33,6 +33,7 @@ use crate::clipboard;
 use crate::dragout;
 use crate::features::Feature;
 use crate::frame;
+use crate::ghost;
 use crate::gst::{self, Player};
 use crate::history;
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, text, to_rect, Fonts, WM_MOUSELEAVE};
@@ -64,6 +65,8 @@ const TIMER_CLIP: usize = 2;
 /// Aktarım ilerlemesi bu arayla gösterilir.
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
+/// "Dosya sürükleniyor mu" sorusunun yanıtı bu süreden sonra gelirse yok sayılır.
+const DRAG_ANSWER: Duration = Duration::from_secs(3);
 
 // ---------------------------------------------------------------------------------------------
 // Liste: saf işlevler.
@@ -359,6 +362,10 @@ struct View {
     progress_at: Option<Instant>,
     /// Pencere arkadayken inen dosyalar: öne gelince panoya girer, gelmezse silinir.
     waiting: Option<(Vec<std::path::PathBuf>, Instant)>,
+    /// Öbür bilgisayarda sürüklenen dosyanın pencereden çıkarılması: ne zaman soruldu (basış başına bir kez) ve oradaki
+    /// sürükleme bırakılıp dosyalar inerken simgesi imleci izliyor mu.
+    drag_asked: Option<Instant>,
+    carrying: bool,
 }
 
 fn with<R>(hwnd: HWND, f: impl FnOnce(&mut View) -> R) -> Option<R> {
@@ -615,6 +622,8 @@ unsafe fn create(code: Option<String>) -> Option<HWND> {
             clip_retries: 0,
             progress_at: None,
             waiting: None,
+            drag_asked: None,
+            carrying: false,
         })
     });
     let _ = AddClipboardFormatListener(hwnd);
@@ -1007,9 +1016,27 @@ impl View {
         ((nx * 65535.0) as u16, (ny * 65535.0) as u16)
     }
 
+    /// Nokta pencerenin içinde mi.
+    fn inside(&self, (x, y): (i32, i32)) -> bool {
+        let mut c = RECT::default();
+        let _ = unsafe { GetClientRect(self.hwnd, &mut c) };
+        util::contains(&c, x, y)
+    }
+
+    fn forget_drag(&mut self) {
+        self.drag_asked = None;
+        self.mac.forget_drag();
+    }
+
     /// Odak gidince karşıda basılı kalan tuş ve düğme bırakılır.
     fn release_input(&mut self) {
         self.fake_ctrl = false;
+        self.forget_drag();
+        if std::mem::take(&mut self.carrying) {
+            // Sürükleme yarıda kesildi (odak gitti): dosyalar sessizce Masaüstü'ne düşmesin.
+            ghost::hide();
+            self.mac.pc_cancel();
+        }
         if !self.connected() {
             self.keys.clear();
             self.buttons = 0;
@@ -1053,9 +1080,14 @@ impl View {
         true
     }
 
-    /// Karşının imleç resmi bu pencerenin ölçeğinde (resim nokta başına 2 piksel gelir).
+    /// Karşının imleç resmi bu pencerenin ölçeğinde (resim nokta başına 2 piksel gelir). Karşı imlecini gizlediyse
+    /// (yazı yazılırken, fare takılı değilken) son şekil kalır: öbür ekranı buradaki imleç yönetiyor, kaybolmasın.
     fn rebuild_cursor(&mut self) {
-        let new = match self.mac.cursor() {
+        let image = self.mac.cursor();
+        if image.as_ref().is_some_and(blank) {
+            return;
+        }
+        let new = match image {
             Some(img) => macview::make_cursor(&img, util::scale(self.hwnd) / 2.0),
             None => HCURSOR::default(),
         };
@@ -1467,6 +1499,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let _ = TrackMouseEvent(&mut t);
                 }
                 if v.connected() {
+                    if v.carrying {
+                        ghost::follow();
+                        return false;
+                    }
+                    // Basılı fareyle pencereden çıkıldı: öbür bilgisayarda dosya sürükleniyorsa buraya alınır. Süren
+                    // bir aktarım bölünmez.
+                    if v.buttons == 1 && v.drag_asked.is_none() && !v.inside(pt) && v.mac.pc_shares() && v.mac.incoming_purpose().is_none() {
+                        v.drag_asked = Some(Instant::now());
+                        v.mac.query_drag();
+                    }
                     let pos = v.normalized(pt);
                     v.last_pos = pos;
                     v.mac.send(mac::mouse_move(pos.0, pos.1));
@@ -1497,7 +1539,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             };
             let pt = point(lp);
             if connected {
+                let mut dropped = false;
                 let release = with(hwnd, |v| {
+                    if button == 0 && !down && std::mem::take(&mut v.carrying) {
+                        // Karşıya bırakma zaten bildirildi. Pencereye geri getirildiyse vazgeçildi.
+                        ghost::hide();
+                        v.forget_drag();
+                        if v.inside(pt) {
+                            v.mac.pc_cancel();
+                            dropped = true;
+                        }
+                        return v.buttons == 0;
+                    }
+                    if button == 0 {
+                        v.forget_drag();
+                    }
                     let pos = v.normalized(pt);
                     v.last_pos = pos;
                     if down {
@@ -1511,6 +1567,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                     v.buttons == 0
                 });
+                if dropped {
+                    toast::show(hwnd, t("Sürükleme iptal edildi.", "Drag cancelled."));
+                }
                 if down {
                     SetCapture(hwnd);
                 } else if release == Some(true) {
@@ -1546,7 +1605,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_CAPTURECHANGED => {
             with(hwnd, |v| {
-                if v.buttons != 0 {
+                if v.buttons != 0 || v.carrying {
                     v.release_input();
                 }
                 v.pressed = None;
@@ -1895,8 +1954,66 @@ fn files_waiting(hwnd: HWND) {
     }
 }
 
+/// Öbür bilgisayarda dosya sürükleniyormuş: oradaki sürükleme iptal edilir (Esc, sonra bırakma; bir yere düşmesin),
+/// dosyalar alınır. Yalnız fare hâlâ basılı ve pencerenin dışındaysa: sıradan bir seçimden yararlanan karşı taraf
+/// buraya dosya bırakamasın.
+fn drag_listed(hwnd: HWND) {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let _ = ScreenToClient(hwnd, &mut pt);
+    }
+    let shown = with(hwnd, |v| {
+        let fresh = v.drag_asked.take().is_some_and(|t| t.elapsed() < DRAG_ANSWER);
+        if !fresh || v.buttons & 1 == 0 || v.inside((pt.x, pt.y)) {
+            v.mac.pc_cancel();
+            return None;
+        }
+        v.carrying = true;
+        v.mac.send(mac::key(0x35, true));
+        v.mac.send(mac::key(0x35, false));
+        let (x, y) = v.last_pos;
+        v.mac.send(mac::mouse_button(0, false, x, y));
+        v.buttons &= !1;
+        let preview = v.mac.dragged_preview();
+        v.mac.request_dragged();
+        preview
+    })
+    .flatten();
+    if let Some((name, folder, items)) = shown {
+        ghost::show(&name, folder, items);
+    }
+}
+
+/// Sürüklenen dosyalar indi: fare hâlâ basılıysa sürükleme burada sürer, değilse Masaüstü'ne kaydedilir.
+fn drag_ready(hwnd: HWND) {
+    let Some((items, carrying)) = with(hwnd, |v| {
+        v.mac.pc_received();
+        v.forget_drag();
+        (v.mac.take_dragged(), std::mem::take(&mut v.carrying))
+    }) else {
+        return;
+    };
+    ghost::hide();
+    if carrying {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+    }
+    if items.is_empty() {
+        say(hwnd, t("Öbür bilgisayardan dosyalar alınamadı.", "Could not receive files from the other computer."));
+    } else if carrying && unsafe { GetAsyncKeyState(0x01) } < 0 {
+        dragout::drag(hwnd, &items);
+    } else {
+        say(hwnd, &macview::save_to_desktop(&items));
+    }
+}
+
 fn files_event(hwnd: HWND, what: usize) {
+    let dragged = with(hwnd, |v| v.mac.incoming_purpose()).flatten() == Some(mac::Purpose::Drag);
     match what {
+        mac::FILES_LISTED if dragged => drag_listed(hwnd),
+        mac::FILES_READY if dragged => drag_ready(hwnd),
         mac::FILES_COPIED => {
             // Yalnız en son kopya bekletilir.
             with(hwnd, |v| v.discard_waiting());
@@ -2099,9 +2216,21 @@ unsafe fn delete(owner: HWND, code: &str) {
     save_list(list().into_iter().filter(|e| e.code != code).collect());
 }
 
+/// İmleç resminde görünen hiçbir piksel yok.
+fn blank(img: &mac::CursorImage) -> bool {
+    img.bgra.chunks_exact(4).all(|p| p[3] == 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_remote_pointer_is_told_apart() {
+        let image = |bgra: Vec<u8>| mac::CursorImage { hot: (0, 0), width: 2, height: 1, bgra };
+        assert!(blank(&image(vec![0; 8])));
+        assert!(!blank(&image(vec![0, 0, 0, 0, 0, 0, 0, 255])));
+    }
 
     #[test]
     fn options_round_trip() {

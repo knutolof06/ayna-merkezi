@@ -5,16 +5,21 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use windows::core::{implement, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx, IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::{
-    IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, CF_HDROP, DROPEFFECT,
+    IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl, OleInitialize, OleUninitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop, CF_HDROP, DROPEFFECT,
     DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::Win32::UI::Shell::{DragQueryFileW, ILFindLastID, SHCreateDataObject, SHDoDragDrop, SHParseDisplayName, HDROP};
 
 use crate::util;
@@ -192,8 +197,145 @@ fn dropped_files(data: &IDataObject) -> Vec<PathBuf> {
 
 /// Pencereyi OLE bırakma hedefi yapar.
 pub fn register_target(hwnd: HWND, sink: Sink) {
-    let target: IDropTarget = Target { hwnd, sink, paths: RefCell::new(Vec::new()), first: RefCell::new((String::new(), false)) }.into();
-    if let Err(e) = unsafe { RegisterDragDrop(hwnd, &target) } {
+    register_on(hwnd, hwnd, sink);
+}
+
+/// `window`'u bırakma hedefi yapar; `sink` işlevleri `owner` ile çağrılır.
+pub fn register_on(window: HWND, owner: HWND, sink: Sink) {
+    let target: IDropTarget = Target { hwnd: owner, sink, paths: RefCell::new(Vec::new()), first: RefCell::new((String::new(), false)) }.into();
+    if let Err(e) = unsafe { RegisterDragDrop(window, &target) } {
         util::log(&format!("Pencere bırakma hedefi olamadı: {e}"));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bu bilgisayarda başka bir uygulamadan sürüklenen dosyalar (`pcshare`: öbür bilgisayarın ekranında fare basılıyken
+// pencereden çıkıldı). İmlecin altına bir an görünmez bir bırakma hedefi konur: dosya sürükleniyorsa Windows verisini
+// ona kendisi gösterir. Sürüklenen bir şey yoksa hiçbir şey olmaz; kanca yok, hiçbir şey bırakılmaz ve değişmez.
+
+const CATCH_CLASS: PCWSTR = windows::core::w!("iPhoneAyna.Yakala");
+const CATCH_SIDE: i32 = 24;
+/// Liste alındıktan sonra hedef bu kadar daha durur: o anda bırakılan fare dosyayı uzakta bir yere düşürmesin.
+const CATCH_LINGER: Duration = Duration::from_millis(600);
+
+#[implement(IDropTarget)]
+struct Catcher {
+    found: Rc<RefCell<Option<Vec<PathBuf>>>>,
+    over: Rc<Cell<bool>>,
+}
+
+impl IDropTarget_Impl for Catcher_Impl {
+    fn DragEnter(&self, data: Option<&IDataObject>, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        *self.found.borrow_mut() = Some(data.map(dropped_files).unwrap_or_default());
+        set_effect(effect, false);
+        Ok(())
+    }
+
+    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        set_effect(effect, false);
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> windows::core::Result<()> {
+        self.over.set(true);
+        Ok(())
+    }
+
+    fn Drop(&self, _data: Option<&IDataObject>, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        self.over.set(true);
+        set_effect(effect, false);
+        Ok(())
+    }
+}
+
+unsafe extern "system" fn catch_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+/// İmlecin altında sürüklenen dosyaların yolları `found`'a verilir (en geç `wait` sonra ya da sol düğme bırakılınca;
+/// yoksa boş). Çağıran iş
+/// parçacığı bu işe ayrılmış olmalı.
+pub fn catch(wait: Duration, found: impl FnOnce(Vec<PathBuf>)) {
+    unsafe {
+        if OleInitialize(None).is_err() {
+            return found(Vec::new());
+        }
+        let paths = Rc::new(RefCell::new(None));
+        let over = Rc::new(Cell::new(false));
+        let instance: HINSTANCE = GetModuleHandleW(None).map(|m| m.into()).unwrap_or_default();
+        let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(catch_proc), hInstance: instance, lpszClassName: CATCH_CLASS, ..Default::default() };
+        RegisterClassExW(&wc);
+        let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let window = CreateWindowExW(style, CATCH_CLASS, PCWSTR::null(), WS_POPUP, 0, 0, CATCH_SIDE, CATCH_SIDE, HWND::default(), HMENU::default(), instance, None);
+        if let Ok(hwnd) = window {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA);
+            let target: IDropTarget = Catcher { found: paths.clone(), over: over.clone() }.into();
+            if RegisterDragDrop(hwnd, &target).is_ok() {
+                let began = Instant::now();
+                while paths.borrow().is_none() && began.elapsed() < wait && GetAsyncKeyState(0x01) < 0 {
+                    // İmleç yürüdükçe altında kalır.
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, pt.x - CATCH_SIDE / 2, pt.y - CATCH_SIDE / 2, 0, 0, flags);
+                    pump(Duration::from_millis(10));
+                }
+            }
+            let list = paths.borrow_mut().take().unwrap_or_default();
+            let caught = !list.is_empty();
+            found(list);
+            let began = Instant::now();
+            while caught && !over.get() && began.elapsed() < CATCH_LINGER {
+                pump(Duration::from_millis(10));
+            }
+            let _ = RevokeDragDrop(hwnd);
+            let _ = DestroyWindow(hwnd);
+        } else {
+            found(Vec::new());
+        }
+        OleUninitialize();
+    }
+}
+
+unsafe fn pump(wait: Duration) {
+    MsgWaitForMultipleObjects(None, false, wait.as_millis() as u32, QS_ALLINPUT);
+    let mut msg = MSG::default();
+    while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gerçek sürükleme yapılmaz: Kabuk'un veri nesnesi hedefe doğrudan verilir.
+    #[test]
+    fn the_catcher_reads_files_and_accepts_nothing() {
+        unsafe {
+            let _ = OleInitialize(None);
+        }
+        let dir = std::env::temp_dir().join(format!("ayna-yakala-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ödev (1).txt");
+        std::fs::write(&file, "x").unwrap();
+        let (folder, item) = (pidl(&dir).unwrap(), pidl(&file).unwrap());
+        let found = Rc::new(RefCell::new(None));
+        let over = Rc::new(Cell::new(false));
+        let target: IDropTarget = Catcher { found: found.clone(), over: over.clone() }.into();
+        unsafe {
+            let children = [ILFindLastID(item.0) as *const ITEMIDLIST];
+            let data: IDataObject = SHCreateDataObject(Some(folder.0), Some(&children), None::<&IDataObject>).unwrap();
+            let mut effect = DROPEFFECT_COPY;
+            target.DragEnter(&data, MK_LBUTTON, POINTL::default(), &mut effect).unwrap();
+            assert_eq!(effect, DROPEFFECT_NONE);
+            assert_eq!(found.borrow_mut().take(), Some(vec![file]));
+            effect = DROPEFFECT_COPY;
+            target.Drop(&data, MK_LBUTTON, POINTL::default(), &mut effect).unwrap();
+            assert_eq!(effect, DROPEFFECT_NONE);
+        }
+        assert!(over.get());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

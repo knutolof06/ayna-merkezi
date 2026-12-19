@@ -101,9 +101,9 @@ The **Remote Desktop** icon opens a list of your RDP machines.
 - **Scan the network:** Ayna looks for machines answering on the Remote Desktop port in your local network and offers to add them.
 - **Live status:** a green dot when a machine answers, grey when it doesn't.
 - **Wake it up:** once Ayna has seen a machine online it remembers its network address and can wake it with Wake-on-LAN.
-- **Connect:** the session opens in Ayna's own window at the bottom middle of the screen, like the Mac window, and follows the same size setting. Move the pointer to the top-right corner and three round buttons appear: hide, full screen and close. Right-click the account's icon for the same panel as the Mac's: size, sound, full screen, mini window. Windows' own Remote Desktop window is still there as a fallback.
+- **Connect:** the session opens in Ayna's own window at the bottom middle of the screen, like the Mac window, and follows the same size setting. Three round buttons (hide, full screen, close) wait unseen just outside its top-right corner: bring the pointer near and it lights them up like a torch. In full screen they light up inside. Right-click the account's icon for the same panel as the Mac's: size, sound, full screen, mini window. Windows' own Remote Desktop window is still there as a fallback.
 - **Picture your way:** the same panel has *Display and features*: fit the window or a fixed resolution up to 4K, scale, colour depth, connection speed, where the sound plays, microphone and clipboard. With several monitors, duplicate the same screen on each of them or spread the remote desktop over all of them.
-- **Files:** drop files on the window and they land on the remote clipboard; press Ctrl+V in the folder you want.
+- **Files:** drop files on the window and Ayna pastes them where you dropped them, by clicking there and pressing Ctrl+V. To bring files back, press Ctrl+C there and Ctrl+V here.
 - **Screenshot, recording and the last 30 seconds**, full screen and mini window with the same Ctrl+Alt shortcuts as the Mac: they act on the screen in front.
 - **Switch key:** give any Remote Desktop or Windows screen its own key. The mouse stays on this PC until you press it, and the same key brings you back.
 
@@ -118,7 +118,7 @@ Open another Windows PC on the same network the way you open the Mac. Windows Ho
 - **You stay in charge:** a new device shows the same 6-digit code on both screens. After that the shared PC asks every time, unless you tick *Trust this device*.
 - **Always visible:** while someone is watching, a small pill at the top says who, and a tray icon by the clock ends the session. No pill, no session.
 - **Lock it any time:** locking the shared PC or a UAC prompt pauses the picture and all input; the viewer is told why.
-- **Sound, clipboard and files:** the PC's sound plays here, text and images copy both ways, and files you drop land in the Explorer folder under the pointer (or the desktop, or Downloads). To bring files back, press Ctrl+C there and Ctrl+V here. Received files are never opened or overwritten, and the shared PC can switch this off.
+- **Sound, clipboard and files:** the PC's sound plays here, text and images copy both ways, and files you drop land in the Explorer folder under the pointer (or the desktop, or Downloads). To bring files back, drag them out of the window, or press Ctrl+C there and Ctrl+V here. Received files are never opened or overwritten, and the shared PC can switch this off.
 
 Opening a Windows PC from the Mac is planned.
 
