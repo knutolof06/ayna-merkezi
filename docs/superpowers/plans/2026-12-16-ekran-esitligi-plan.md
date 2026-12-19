@@ -235,8 +235,19 @@ yine de DPI testleri eklendi.
 - Bağlanınca kapalı monitörler pasife: `pcdisplay.rs` (DDC D6 + SetDisplayConfig, kalıcı değil). Gerçek sanal ekran sürücü ve
   yönetici kurulumu ister, yapılmadı. Kasada ve gerçekten kapalı monitörle denenmedi. Günlük: "kapalı monitör devre dışı".
 
+## v54 sonrası (2026-12-19)
+- Kasanın günlüğü kilitlenmenin nedenini kanıtladı: yönetici izniyle çalışan bir programın -20000,-20000'deki 4×4 penceresi
+  (WindowsForms) öne geçiyor, UIPI uzaktan girdiyi engelliyor. v53'ün kurtarması iki kez tuttu, v54 açılışında tutmadı.
+- `pcfront.rs`: nöbetçi pencere, sürekli deneme, izleyene programın adı. Güvence değil (ölçümler dosyanın başında). Kesin
+  çözüm: o program yönetici izniyle çalışmasın ya da kasadaki Ayna yönetici olarak çalışsın (kullanıcı kararı bekliyor).
+- Kapalı monitör: günlükte hiç iz yoktu; artık her oturumda "monitörlerin gücü" satırı yazılır.
+- Mac'e aynı anda birden çok bilgisayar (en çok 4): oturum başına `StreamTuning`, ortak `MainKeeper.wishes`, ek ekranlar
+  bir anda bir bilgisayarın, hoparlör sayaçlı. Swift burada derlenemedi: ilk derleme CI'da.
+  iPhone Mirroring de bir anda bir bilgisayarın; bir bilgisayardan gelen pano öbürüne geçmez. Bilinen: iki bilgisayar
+  birden mikrofon açarsa sesler karışır; aynı uygulama penceresini ikisi birden aynalarsa boyutu çekişir.
+
 ## Sonraki Adım
-v53 yayında; "v53 sonrası" maddeleri yerelde, push onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
+v54 yayında; "v54 sonrası" maddeleri yerelde, push onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
 RDP tam ekranında köşe düğmeleri ve perde, RDP mini pencere, sabit çözünürlükte ölçekleme, RDP'ye dosya bırakma, geçiş
 tuşları, gösterge/simge/kart, gerçek kilit ve UAC, iki gerçek bilgisayar arasında ses/pano/dosya.
 Bilinen küçükler: RDP/Windows kayıtları sessiz; 25 MB üstü dosya yalnız Ctrl+V ile; kapalı ekran mini açılırken bir an büyük.

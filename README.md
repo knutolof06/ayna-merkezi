@@ -63,6 +63,7 @@
 <details>
 <summary><b>Moving things between the two</b></summary>
 
+- **More than one PC:** up to four PCs can be connected to the Mac at the same time. They see the same screen and share its mouse and keyboard; extra Mac displays belong to one PC at a time.
 - **Clipboard** both ways: text, images, and copied files (Ctrl+C on one side, Ctrl+V on the other).
 - **Drag and drop** files onto the Mac window, or drag files out of it onto Windows.
 - **Sound:** the Mac plays through this PC; optionally mute the Mac's own speaker.

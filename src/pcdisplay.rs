@@ -488,6 +488,8 @@ fn reduce(link: &Link) -> Option<Reduced> {
         }
     }
     let seen: Vec<(bool, Power)> = all.iter().zip(&powers_now).map(|(s, p)| (s.primary, *p)).collect();
+    let list: Vec<String> = all.iter().zip(&seen).map(|(s, (primary, p))| format!("{}{p:?} (yanıt {:?})", if *primary { "birincil " } else { "" }, s.reply)).collect();
+    util::log(&format!("PC paylaşımı: monitörlerin gücü: {}; {round} bakış.", list.join(", ")));
     let keep = plan(&seen)?;
     let before = current()?;
     let paths = keep_paths(&before.0, &all, &keep)?;

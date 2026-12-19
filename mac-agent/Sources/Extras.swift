@@ -151,9 +151,16 @@ final class Extras {
         if let id = audioDevices().first(where: { deviceUID($0) == uid }) { setDeviceMute(id, false) }
     }
 
+    /// Hoparlörü susturmuş oturum sayısı: sonuncusu bırakınca açılır.
+    private static var muters = 0
+
     private func setMuted(_ on: Bool) {
         guard on != muted else { return }
-        if on {
+        if on, Self.muters > 0 {
+            // Başka bir bilgisayar zaten susturdu.
+            Self.muters += 1
+            muted = true
+        } else if on {
             // Zaten kısılıysa dokunulmaz (bitince de açılmaz).
             guard let id = outputDevice(), let uid = deviceUID(id), let now = deviceMute(id) else {
                 log("Mac'in ses çıkışı susturulamıyor")
@@ -162,10 +169,12 @@ final class Extras {
             guard !now else { return }
             UserDefaults.standard.set(uid, forKey: Self.muteKey)
             setDeviceMute(id, true)
+            Self.muters = 1
             muted = true
         } else {
             muted = false
-            Self.restoreSpeaker()
+            Self.muters -= 1
+            if Self.muters == 0 { Self.restoreSpeaker() }
         }
     }
 

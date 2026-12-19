@@ -72,21 +72,23 @@ import ServiceManagement
 import VideoToolbox
 
 let agentPort: UInt16 = 21130
-/// Görüntünün en uzun kenarı (bant genişliği ve gecikme dengesi).
-/// Akışın uzun kenarı en çok (kalite ayarıyla 3840'a çıkar).
-var maxVideoSide = 1920
-/// Ana ekran akışının uzun kenarı: 2K'da masaüstü Retina çizilir, görüntü 2560'a küçültülüp gönderilir.
-var mainVideoSide = 1920
-/// Ana ekran akışının kare hızı sınırı (120 FPS ayarı açıksa 120).
-var mainFrameRate = 60
-/// Mac ağa kabloyla bağlı: görüntüye daha çok veri ayrılır.
-var wiredLink = false
-/// Windows HEVC çözebiliyor (QUALITY iletisinin yetenek baytı): büyük ve hızlı görüntü HEVC ile kodlanır.
-var peerHEVC = false
-/// HEVC kodlayıcısı bu çalışmada art arda hata verdi: bir daha denenmez.
-var hevcBroken = false
-/// Gönderilmeyi bekleyen görüntü en çok bu kadar birikir (bayt).
-var videoBacklog: Int { wiredLink ? 1_500_000 : 512_000 }
+/// Bir oturumun görüntü ayarları. Aynı anda birkaç bilgisayar bağlı olabilir: biri ötekininkini değiştirmez.
+final class StreamTuning {
+    /// Ek ekran ve uygulama penceresi akışının uzun kenarı en çok (kalite ayarıyla 3840'a çıkar).
+    var windowSide = 1920
+    /// Ana ekran akışının uzun kenarı: 2K'da masaüstü Retina çizilir, görüntü 2560'a küçültülüp gönderilir.
+    var mainSide = 1920
+    /// Ana ekran akışının kare hızı sınırı (120 FPS ayarı açıksa 120).
+    var frameRate = 60
+    /// Mac ağa kabloyla bağlı: görüntüye daha çok veri ayrılır.
+    var wired = false
+    /// Windows HEVC çözebiliyor (QUALITY iletisinin yetenek baytı): büyük ve hızlı görüntü HEVC ile kodlanır.
+    var hevc = false
+    /// HEVC kodlayıcısı bu oturumda art arda hata verdi: bir daha denenmez.
+    var hevcBroken = false
+    /// Gönderilmeyi bekleyen görüntü en çok bu kadar birikir (bayt).
+    var backlog: Int { wired ? 1_500_000 : 512_000 }
+}
 
 // MARK: - Yardımcılar
 
@@ -366,6 +368,7 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
     let onFrame: (Data, Bool) -> Void
     let onSize: (Int, Int) -> Void
     let onError: (String) -> Void
+    private let tuning: StreamTuning
     /// Verilirse ana ekran yerine bu ekranın bu bölümü (nokta, ekrana göre) yakalanır: görünmez
     /// ekrandaki iPhone Mirroring penceresi (ikinci yakalayıcı).
     let region: (display: SCDisplay, rect: CGRect, scale: CGFloat)?
@@ -387,8 +390,9 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Yalnız `queue` üzerinde: çalışan akışın yapılandırması (imleç sonradan değiştirilebilir).
     private var config: SCStreamConfiguration?
 
-    init(region: (display: SCDisplay, rect: CGRect, scale: CGFloat)? = nil, only: SCRunningApplication? = nil, paused: Bool = false, cursor: Bool = true,
+    init(tuning: StreamTuning, region: (display: SCDisplay, rect: CGRect, scale: CGFloat)? = nil, only: SCRunningApplication? = nil, paused: Bool = false, cursor: Bool = true,
          onFrame: @escaping (Data, Bool) -> Void, onSize: @escaping (Int, Int) -> Void, onError: @escaping (String) -> Void) {
+        self.tuning = tuning
         self.region = region
         self.only = only
         self.paused = paused
@@ -440,13 +444,13 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func begin(filter: SCContentFilter, pixels: (Int, Int), cursor: Bool, source: CGRect? = nil) {
         let (pw, ph) = (max(pixels.0, 2), max(pixels.1, 2))
-        let scale = min(1.0, Double(source == nil ? mainVideoSide : maxVideoSide) / Double(max(pw, ph)))
+        let scale = min(1.0, Double(source == nil ? tuning.mainSide : tuning.windowSide) / Double(max(pw, ph)))
         let w = Int(Double(pw) * scale) & ~1, h = Int(Double(ph) * scale) & ~1
         let config = SCStreamConfiguration()
         config.width = w
         config.height = h
         // Aralık ekran periyodundan biraz kısa: tam 1/60 istenince azıcık erken gelen kareler atlanıyordu (55-57 kare/sn).
-        let fps = source == nil ? mainFrameRate : 60
+        let fps = source == nil ? tuning.frameRate : 60
         config.minimumFrameInterval = CMTime(value: 1, timescale: fps == 120 ? 140 : 70)
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.showsCursor = cursor
@@ -516,13 +520,13 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
         shape = (width, height, fps)
         // 1080p için 15 Mbit/sn; daha büyük görüntüde alanla orantılı (4K'da 40 Mbit/sn'de durur). Kabloda iki katı.
         let base = min(40_000_000, max(15_000_000, 15_000_000 * width * height / (1920 * 1080)))
-        var rate = wiredLink ? base * 2 : base
+        var rate = tuning.wired ? base * 2 : base
         if fps == 120 { rate += rate / 2 }
         realTime = fps == 120
         let heavy = width * height * fps > 1920 * 1080 * 120
         hevcOn = false
         // HEVC aynı görüntüyü daha az veriyle taşır: hedefin üçte ikisi.
-        if heavy, region == nil, peerHEVC, !hevcBroken, onHEVCFrame != nil, let s = makeHEVC(width: width, height: height, fps: fps, rate: rate / 3 * 2) {
+        if heavy, region == nil, tuning.hevc, !tuning.hevcBroken, onHEVCFrame != nil, let s = makeHEVC(width: width, height: height, fps: fps, rate: rate / 3 * 2) {
             hevcOn = true
             lowLatencyOn = false
             meterLock.lock()
@@ -605,7 +609,7 @@ final class Capturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Kuyrukta: HEVC kodlayıcısı art arda hata verdi; görüntü H.264 ile sürer.
     private func fallBack() {
         guard hevcOn, !stopped else { return }
-        hevcBroken = true
+        tuning.hevcBroken = true
         if let e = encoder { VTCompressionSessionInvalidate(e) }
         encoder = nil
         makeEncoder(width: shape.width, height: shape.height, fps: shape.fps)
@@ -946,7 +950,18 @@ final class Injector {
 
     /// Son gönderilen imleç yeri ve zamanı: imleç olaya uymuyorsa bir uygulama fareyi kilitlemiştir.
     private var lastPoint: CGPoint?
-    private var lastMoveTime = Date.distantPast
+    private var lastMoveTime = Date.distantPast {
+        didSet { Injector.moves[ObjectIdentifier(self)] = lastMoveTime }
+    }
+    /// Bağlı bilgisayarların fareyi en son oynattığı anlar.
+    private static var moves: [ObjectIdentifier: Date] = [:]
+
+    deinit { Injector.moves[ObjectIdentifier(self)] = nil }
+
+    /// Az önce başka bir bilgisayar da fareyi oynattı: imlecin gönderdiğimiz yerde olmaması kilit demek değildir.
+    private var othersMoving: Bool {
+        Injector.moves.contains { $0.key != ObjectIdentifier(self) && Date().timeIntervalSince($0.value) < 0.5 }
+    }
 
     /// Son 0,15 sn'de fare olayı gönderildi mi.
     var movedRecently: Bool { Date().timeIntervalSince(lastMoveTime) < 0.15 }
@@ -954,7 +969,7 @@ final class Injector {
     /// Son fare olayının hedefi ile imlecin gerçek yeri arasındaki uzaklık (olaydan 20-150 ms sonra; yoksa nil).
     func cursorOffset() -> CGFloat? {
         let age = Date().timeIntervalSince(lastMoveTime)
-        guard let target = lastPoint, age > 0.02, age < 0.15, let current = CGEvent(source: nil)?.location else { return nil }
+        guard let target = lastPoint, age > 0.02, age < 0.15, !othersMoving, let current = CGEvent(source: nil)?.location else { return nil }
         return hypot(current.x - target.x, current.y - target.y)
     }
 
@@ -1484,7 +1499,24 @@ enum MainKeeper {
     static var hidden: Set<CGDirectDisplayID> = []
     /// Kalite ayarının istediği ana ekran kipi (nil: özgün boyut, Retina'sız).
     typealias Mode = (pixels: (Int, Int), hiDPI: Bool, hz: Double)
-    static var preferred: Mode?
+    /// Her oturumun istediği kip. Ekran ortaktır: en büyük boyut ve en yüksek hız geçerli olur.
+    private static var wishes: [ObjectIdentifier: Mode] = [:]
+    static func wish(_ owner: AnyObject, _ mode: Mode?) { wishes[ObjectIdentifier(owner)] = mode }
+    static var preferred: Mode? {
+        var best: Mode?
+        for mode in wishes.values {
+            guard let b = best else {
+                best = mode
+                continue
+            }
+            let big = mode.pixels.0 > b.pixels.0 ? mode : b
+            best = (pixels: big.pixels, hiDPI: big.hiDPI, hz: max(mode.hz, b.hz))
+        }
+        return best
+    }
+    static var inUse: Bool { users > 0 }
+    /// Ek ekranları açmış olan oturum: aynı anda bir bilgisayar kullanır (ekran yerleri ve kimlikleri ortak).
+    static weak var screensOwner: AnyObject?
     private static var originalSize = (1920, 1080)
 
     private static var pending = false
@@ -1764,6 +1796,8 @@ final class PhoneMirror {
     static let bundleID = "com.apple.ScreenContinuity"
     /// Uygulamanın kapanmasını bekleyen sanal ekranlar.
     private static var parked: [CGVirtualDisplay] = []
+    /// Açık olan (bir anda bir bilgisayarın).
+    static weak var current: PhoneMirror?
     private var display: CGVirtualDisplay?
     /// Ana ekranı koruyan yedek ekran istendi (MainKeeper); bırakılması iPhone Mirroring kapanınca.
     private var acquired = false
@@ -1835,6 +1869,7 @@ final class PhoneMirror {
     func stop() {
         guard !finished else { return }
         finished = true
+        if Self.current === self { Self.current = nil }
         frame = nil
         timer?.invalidate()
         timer = nil
@@ -2182,6 +2217,8 @@ final class Session {
     private var screenWaitLogged = false
     /// Etkinleşmediği için bırakılan ek ekranlar (yeni düzene dek yeniden denenmez).
     private var failedScreens: Set<UInt8> = []
+    /// Ek ekranları başka bir bilgisayar kullandığı için geri çevrilen düzen.
+    private var refusedLayout: [UInt8]?
     private var screenWaitSince = Date()
     /// Windows'un birincil monitörünün boyutu (ek ekranların yeri buna göre).
     private var windowsPrimary = (width: 1920, height: 1080)
@@ -2193,6 +2230,9 @@ final class Session {
     /// Windows'tan parça parça gelen içerik.
     private var clipTimer: Timer?
     private var clipCount = 0
+    /// Bağlı bilgisayarlardan birinin Mac panosuna yazdığı son değişiklik: bir bilgisayarda kopyalanan, Mac
+    /// üzerinden öbür bilgisayara kendiliğinden gitmez (yalnız Mac'te kopyalanan gider).
+    private static var clipWritten = -1
     private var clipDigest = Data()
     private var clipKind: UInt8 = 0
     private var clipBuffer = Data()
@@ -2254,6 +2294,7 @@ final class Session {
     /// Windows penceresi gizli: görüntü durur (yeni yakalayıcıya da geçer).
     private var videoPaused = false
     private let injector = Injector()
+    private let tuning = StreamTuning()
     private var lastData = Date()
     private var watchdog: Timer?
     // Dosya aktarımı: dosya okuma/yazma kendi kuyruğunda (görüntü ve girdi beklemesin).
@@ -2285,7 +2326,10 @@ final class Session {
             guard let self, self.stage == .streaming, !self.phoneKeyboard else { return }
             self.injector.paste()
         },
-        wrote: { [weak self] count in self?.clipCount = count })
+        wrote: { [weak self] count in
+            self?.clipCount = count
+            Session.clipWritten = count
+        })
     /// Son dosya araması.
     private var findWork: DispatchWorkItem?
     private var found: (serial: UInt32, hits: [FileFinder.Hit]) = (0, [])
@@ -2457,7 +2501,7 @@ final class Session {
             // Gönderilmeyi bekleyen veri az tutulur (~0,3 sn): birikirse gecikme büyür.
             // Dosya aktarımı kendi sınırıyla bekler; görüntü sınırı yalnız görüntü verisine bakar.
             let pending = self.inFlight - self.fileInFlight
-            if pending > videoBacklog {
+            if pending > self.tuning.backlog {
                 if phone { self.needPhoneKey = true } else { self.needKey = true }
                 return
             }
@@ -2550,8 +2594,8 @@ final class Session {
         let knownToken = known.flatMap { unhex($0.token) }
         let authenticated = knownToken.map { sameProof(hmacHex(key: $0, message: "hello|" + t), proof) } ?? false
         deviceID = id
-        // Aynı anda tek oturum; ancak kimliğini kanıtlayan aynı bilgisayar (ağ kopup geri geldi)
-        // eski oturumu devralır.
+        // Aynı anda birkaç bilgisayar bağlı olabilir (`AppDelegate.maxSessions`). Kimliğini kanıtlayan aynı
+        // bilgisayar (ağ kopup geri geldi) kendi eski oturumunu devralır.
         if !app.mayStart(deviceID: id, authenticated: authenticated) {
             sendLine("AYNA2 BUSY")
             close()
@@ -2571,6 +2615,12 @@ final class Session {
                 self.close()
                 return
             }
+            // Soru beklerken başkaları bağlanmış olabilir.
+            guard self.app?.hasRoom(for: id) == true else {
+                self.sendLine("AYNA2 BUSY")
+                self.close()
+                return
+            }
             let token = authenticated ? (knownToken ?? Data()) : hkdf(shared, "token|" + t, 32)
             var list = Store.trusted.filter { $0.id != id }
             list.append(TrustedDevice(id: id, name: self.name, ip: self.ip, token: hex(token)))
@@ -2587,11 +2637,11 @@ final class Session {
         stage = .streaming
         lastData = Date()
         app?.sessionStarted(self)
-        wiredLink = conn.currentPath?.usesInterfaceType(.wiredEthernet) ?? false
+        tuning.wired = conn.currentPath?.usesInterfaceType(.wiredEthernet) ?? false
         startCapture()
         // Windows, eski bir ajanla konuştuğunu anlasın (yeni özellikler için güncelleme uyarısı).
         send(Data([0x0E]) + Data(be32(UInt32(clamping: max(0, Updater.build)))))
-        remoteLog(wiredLink ? "Ağ: kablolu" : "Ağ: kablosuz")
+        remoteLog(tuning.wired ? "Ağ: kablolu" : "Ağ: kablosuz")
         lastLayout = displayLayout()
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -2639,6 +2689,10 @@ final class Session {
         let pb = NSPasteboard.general
         guard stage == .streaming, pb.changeCount != clipCount else { return }
         clipCount = pb.changeCount
+        guard clipCount != Session.clipWritten else {
+            fileClip.setCopied([])
+            return
+        }
         guard clipEnabled else { return }
         let types = pb.types ?? []
         // Parola yöneticilerinin gizli ya da geçici işaretlediği içerik gönderilmez.
@@ -2758,6 +2812,7 @@ final class Session {
         }
         // Yazdığımız değişiklik Windows'a geri gönderilmez.
         clipCount = pb.changeCount
+        Session.clipWritten = clipCount
         clipDigest = Self.clipHash(kind, data)
     }
 
@@ -2956,6 +3011,7 @@ final class Session {
     private func startCapture() {
         capturer?.stop()
         let cap = Capturer(
+            tuning: tuning,
             paused: videoPaused,
             cursor: !localCursor,
             onFrame: { [weak self] data, key in self?.sendVideo(data, key: key) },
@@ -3059,6 +3115,7 @@ final class Session {
     private func startPhoneCapture(_ display: SCDisplay, _ rect: CGRect, _ scale: CGFloat) {
         phoneCapturer?.stop()
         let cap = Capturer(
+            tuning: tuning,
             region: (display, rect, scale),
             paused: phonePaused,
             cursor: false,
@@ -3082,10 +3139,16 @@ final class Session {
             return
         }
         if on {
+            // iPhone Mirroring tektir: ikinci bilgisayar aynı pencereyi çekiştirir, kapanışı öbürününkini de kapatırdı.
+            if PhoneMirror.current != nil {
+                sendState(mode: 0, ok: false, L("iPhone'u şu an başka bir bilgisayar kullanıyor.", "Another computer is using the iPhone right now."))
+                return
+            }
             let p = PhoneMirror(
                 onReady: { [weak self] display, rect, scale in self?.phoneReady(display, rect, scale) },
                 onError: { [weak self] message in self?.phoneFailed(message) })
             phone = p
+            PhoneMirror.current = p
             phoneAnnounced = false
             rememberFront()
             sendState(mode: 2, ok: true, L("iPhone Mirroring açılıyor…", "Opening iPhone Mirroring…"))
@@ -3123,13 +3186,13 @@ final class Session {
         let fast = q >= 3
         guard q != quality else { return }
         quality = q
-        maxVideoSide = size == 0 ? 1920 : 3840
-        mainVideoSide = [1920, 2560, 3840][size]
-        mainFrameRate = fast ? 120 : 60
+        tuning.windowSide = size == 0 ? 1920 : 3840
+        tuning.mainSide = [1920, 2560, 3840][size]
+        tuning.frameRate = fast ? 120 : 60
         switch q {
-        case 0: MainKeeper.preferred = nil
-        case 3: MainKeeper.preferred = (pixels: (1920, 1080), hiDPI: false, hz: 120)
-        default: MainKeeper.preferred = (pixels: (3840, 2160), hiDPI: true, hz: fast ? 120 : 60)
+        case 0: MainKeeper.wish(self, nil)
+        case 3: MainKeeper.wish(self, (pixels: (1920, 1080), hiDPI: false, hz: 120))
+        default: MainKeeper.wish(self, (pixels: (3840, 2160), hiDPI: true, hz: fast ? 120 : 60))
         }
         if !MainKeeper.applyMode() { remoteLog("Görüntü kalitesi: ana ekran kipi değiştirilemedi") }
         remoteLog("Görüntü kalitesi: \(["normal", "2K", "4K"][size])\(fast ? ", 120 kare/sn" : "")")
@@ -3199,12 +3262,27 @@ final class Session {
                   !wanted.contains(where: { $0.index == b[o] }) else { continue }
             wanted.append((b[o], w, h, x, y))
         }
+        refusedLayout = nil
         screenAttempts = [:]
         failedScreens = []
         remoteLog("Ek ekranlar istendi: \(wanted.map { "\($0.index) \($0.width)×\($0.height) @\($0.x),\($0.y)" }.joined(separator: ", "))")
         screenWaitLogged = false
+        if !wanted.isEmpty, let owner = MainKeeper.screensOwner, owner !== self {
+            remoteLog("Ek ekranlar: şu an başka bir bilgisayar kullanıyor")
+            // Sayı 0: sınır değil, başka bir bilgisayar kullanıyor. O bırakınca yeniden denenir.
+            for want in wanted { send(Data([0x0F, want.index, 0])) }
+            refusedLayout = b
+            sendState(mode: 2, ok: true, L("Ek Mac ekranlarını şu an başka bir bilgisayar kullanıyor.", "Another computer is using the extra Mac displays right now."))
+            wanted = []
+        }
         wantedScreens = Array(wanted.prefix(8))
         applyScreens()
+    }
+
+    /// Ek ekranlar boşaldı: daha önce geri çevrilen düzen yeniden denenir.
+    func retryLayout() {
+        guard stage == .streaming, let b = refusedLayout else { return }
+        setLayout(b)
     }
 
     private func applyScreens() {
@@ -3217,6 +3295,11 @@ final class Session {
             if let s = screens[want.index] { MainKeeper.origins[s.display.displayID] = macOrigin(want.x, want.y) }
         }
         if wantedScreens.isEmpty {
+            if MainKeeper.screensOwner === self {
+                MainKeeper.screensOwner = nil
+                let app = self.app
+                DispatchQueue.main.async { app?.screensFreed() }
+            }
             screenTimer?.invalidate()
             screenTimer = nil
             if screensAcquired {
@@ -3225,6 +3308,7 @@ final class Session {
             }
             return
         }
+        MainKeeper.screensOwner = self
         if !screensAcquired {
             screensAcquired = true
             MainKeeper.acquire()
@@ -3340,6 +3424,7 @@ final class Session {
                 let bounds = CGDisplayBounds(id)
                 self.remoteLog("Ek ekran \(index): yakalanıyor \(Int(bounds.width))×\(Int(bounds.height)) @\(Int(bounds.minX)),\(Int(bounds.minY))")
                 let cap = Capturer(
+                    tuning: self.tuning,
                     region: (found, CGRect(origin: .zero, size: bounds.size), 1),
                     paused: self.screenPaused[index] ?? true,
                     cursor: false,
@@ -3392,7 +3477,7 @@ final class Session {
         sendQueue.async { [weak self] in
             guard let self else { return }
             let pending = self.inFlight - self.fileInFlight
-            if pending > videoBacklog {
+            if pending > self.tuning.backlog {
                 self.screenNeedKey[index] = true
                 return
             }
@@ -3423,6 +3508,7 @@ final class Session {
                 self?.closeApp()
                 self?.sendAppClosed(message)
             })
+        mirror.tuning = tuning
         appMirror = mirror
         appRestarts = []
         mirror.start()
@@ -3449,6 +3535,7 @@ final class Session {
         guard stage == .streaming, appMirror != nil else { return }
         appCapturer?.stop()
         let cap = Capturer(
+            tuning: tuning,
             region: (display, rect, scale),
             only: running,
             paused: appPaused,
@@ -3482,7 +3569,7 @@ final class Session {
         sendQueue.async { [weak self] in
             guard let self else { return }
             let pending = self.inFlight - self.fileInFlight
-            if pending > videoBacklog {
+            if pending > self.tuning.backlog {
                 self.needAppKey = true
                 return
             }
@@ -3636,8 +3723,8 @@ final class Session {
         case 0x2B where b.count >= 2:
             // Yetenek baytı (yeni Windows): 1 = HEVC çözülür.
             let hevc = b.count >= 3 && b[2] & 1 != 0
-            if hevc != peerHEVC {
-                peerHEVC = hevc
+            if hevc != tuning.hevc {
+                tuning.hevc = hevc
                 // Kalite aynı kaldıysa da kodlayıcı yeni yeteneğe göre yeniden kurulur (yalnız HEVC'nin
                 // kullanıldığı kalitelerde: 4K ve 2K'da 120 kare/sn).
                 if min(b[1], 5) == quality, quality == 2 || quality >= 4 { restartCapture(after: 0.1) }
@@ -4044,17 +4131,13 @@ final class Session {
         qualityTimer = nil
         // Yalnız bu oturum değiştirdiyse: yarım kalmış bir bağlantının kapanışı süren oturumun çözünürlüğünü
         // bozmasın.
-        if quality != 0 {
-            MainKeeper.preferred = nil
-            maxVideoSide = 1920
-            mainVideoSide = 1920
-            mainFrameRate = 60
-            peerHEVC = false
-        }
+        if quality != 0 { MainKeeper.wish(self, nil) }
         if qualityAcquired {
             qualityAcquired = false
             MainKeeper.release()
         }
+        // Başka bir bilgisayar hâlâ bağlıysa ekran onun istediği kipe döner.
+        if quality != 0, MainKeeper.inUse { MainKeeper.applyMode() }
         injector.releaseAll()
         sendQueue.async { [self] in filesCancelled = true }
         fileQueue.async { [self] in
@@ -4244,7 +4327,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var discovery: Discovery?
     private var listener: NWListener?
-    private var active: Session?
+    /// Bağlı bilgisayarlar. Hepsi aynı ekranı görür, fare ve klavyeyi paylaşır.
+    private var active: [Session] = []
+    private static let maxSessions = 4
     private var pending: [Session] = []
     private var connectionsByIP: [String: Int] = [:]
     private var asking = false
@@ -4295,7 +4380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func installIfIdle() {
-        guard let update = pendingUpdate, active == nil, pending.isEmpty else { return }
+        guard let update = pendingUpdate, active.isEmpty, pending.isEmpty else { return }
         install(update)
     }
 
@@ -4313,7 +4398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func installNow() {
         guard let update = pendingUpdate else { return }
         pendingUpdate = nil
-        active?.close()
+        closeAll()
         // Veda iletisi gitsin diye kısa bir bekleme.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.install(update) }
     }
@@ -4325,7 +4410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateIcon() {
-        let symbol = active == nil ? "display" : "display.and.arrow.down"
+        let symbol = active.isEmpty ? "display" : "display.and.arrow.down"
         statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Ayna")
             ?? NSImage(systemSymbolName: "display", accessibilityDescription: "Ayna")
     }
@@ -4413,18 +4498,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         s.start()
     }
 
-    /// Etkin oturum varken yeni oturum yalnız aynı (kimliğini kanıtlamış) bilgisayardan olabilir.
+    /// Bağlı bir bilgisayarın yerine yalnız kendisi (kimliğini kanıtlayarak) geçebilir; başka bilgisayarlar sınıra dek eklenir.
     func mayStart(deviceID: String, authenticated: Bool) -> Bool {
-        guard let a = active else { return true }
-        return authenticated && a.deviceID == deviceID
+        if active.contains(where: { $0.deviceID == deviceID }) { return authenticated }
+        return hasRoom(for: deviceID)
+    }
+
+    func hasRoom(for deviceID: String) -> Bool {
+        active.count < AppDelegate.maxSessions || active.contains { $0.deviceID == deviceID }
+    }
+
+    func screensFreed() {
+        for s in active { s.retryLayout() }
+    }
+
+    private func closeAll() {
+        for s in active { s.close() }
     }
 
     func sessionStarted(_ s: Session) {
         pending.removeAll { $0 === s }
         // Başarılı bağlantı deneme sınırına sayılmaz (Wi-Fi kopup duran bilgisayar "meşgul" yanıtı almasın).
         if let i = handshakes.lastIndex(where: { $0.1 == s.ip }) { handshakes.remove(at: i) }
-        active?.close()
-        active = s
+        for old in active where old !== s && old.deviceID == s.deviceID { old.close() }
+        active.append(s)
         updateIcon()
     }
 
@@ -4432,10 +4529,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pending.removeAll { $0 === s }
         connectionsByIP[s.ip, default: 1] -= 1
         if connectionsByIP[s.ip] == 0 { connectionsByIP[s.ip] = nil }
-        if active === s {
-            active = nil
-            updateIcon()
-        }
+        active.removeAll { $0 === s }
+        updateIcon()
     }
 
     /// El sıkışma sınırı: adres başına dakikada 5, toplam dakikada 20. Doğrulama kodunu denenerek
@@ -4529,9 +4624,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let codeItem = item(L("Kod: ", "Code: ") + formatted(Store.code), #selector(copyCode))
         codeItem.toolTip = L("Kopyalamak için tıklayın", "Click to copy")
         menu.addItem(codeItem)
-        if let s = active {
+        for s in active {
             menu.addItem(item(L("Bağlı: ", "Connected: ") + "\(s.name) (\(s.ip))", nil))
-            menu.addItem(item(L("Bağlantıyı kes", "Disconnect"), #selector(disconnect)))
+            let cut = item(L("Bağlantıyı kes", "Disconnect"), #selector(disconnect(_:)))
+            cut.representedObject = s.deviceID
+            cut.indentationLevel = 1
+            menu.addItem(cut)
         }
         let accepting = item(L("Bağlantılara izin ver", "Allow connections"), #selector(toggleAccepting))
         accepting.state = Store.accepting ? .on : .off
@@ -4581,11 +4679,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSPasteboard.general.setString(Store.code, forType: .string)
     }
 
-    @objc private func disconnect() { active?.close() }
+    @objc private func disconnect(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        for s in active where s.deviceID == id { s.close() }
+    }
 
     @objc private func toggleAccepting() {
         Store.accepting.toggle()
-        if !Store.accepting { active?.close() }
+        if !Store.accepting { closeAll() }
     }
 
     @objc private func removeTrusted(_ sender: NSMenuItem) {
@@ -4620,7 +4721,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit() {
-        active?.close()
+        closeAll()
         NSApp.terminate(nil)
     }
 

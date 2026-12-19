@@ -63,6 +63,7 @@
 <details>
 <summary><b>İki taraf arasında aktarım</b></summary>
 
+- **Birden çok bilgisayar:** Mac'e aynı anda dört bilgisayar bağlanabilir. Hepsi aynı ekranı görür, fare ve klavyeyi paylaşır; ek Mac ekranlarını bir anda bir bilgisayar kullanır.
 - **Pano** iki yönlü: metin, görseller ve kopyalanan dosyalar (bir tarafta Ctrl+C, öbür tarafta Ctrl+V).
 - Dosyaları Mac penceresine **sürükleyip bırakın** ya da pencereden Windows'a sürükleyin.
 - **Ses:** Mac'in sesi bu bilgisayardan çalar; isterseniz Mac'in kendi hoparlörünü susturabilirsiniz.

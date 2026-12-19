@@ -63,6 +63,7 @@
 <details>
 <summary><b>Pasar cosas de uno a otro</b></summary>
 
+- **Más de un PC:** hasta cuatro PC pueden conectarse al Mac a la vez. Ven la misma pantalla y comparten ratón y teclado; las pantallas adicionales del Mac las usa un PC cada vez.
 - **Portapapeles** en los dos sentidos: texto, imágenes y archivos copiados (Ctrl+C en un lado, Ctrl+V en el otro).
 - **Arrastre y suelte** archivos sobre la ventana del Mac, o arrástrelos desde ella a Windows.
 - **Sonido:** el Mac suena a través de este PC; si quiere, puede silenciar el altavoz del propio Mac.

@@ -606,6 +606,8 @@ unsafe fn paint(hwnd: HWND) {
         let failed = macview::with_mac(|m| m.screen_failed(index)).flatten();
         let text = if mode() == Mode::Extended && old_agent {
             t("Mac'teki Ayna güncel değil: Mac'te menüden güncelleyin.", "Ayna on the Mac is out of date: update it from its menu.").to_string()
+        } else if let (Some(0), Mode::Extended) = (failed, mode()) {
+            t("Ek Mac ekranlarını şu an başka bir bilgisayar kullanıyor.", "Another computer is using the extra Mac displays right now.").to_string()
         } else if let (Some(active), Mode::Extended) = (failed, mode()) {
             crate::i18n::tf(
                 "Mac bu ekranı açamadı: bu Mac aynı anda en çok {} ekran çalıştırabiliyor. Bu monitörü Mac'ten kaldırın (Mac simgesine sağ tık) ya da \"Aynı ekran\" kipini kullanın.",

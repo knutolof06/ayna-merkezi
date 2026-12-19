@@ -233,6 +233,8 @@ final class AppMirror {
     private(set) var frame: CGRect?
     /// Fare basılıyken yer dondurulur: başlığından sürüklenen pencere fareyle birlikte kaçmasın.
     private let dragging: () -> Bool
+    /// Oturumun görüntü ayarları (başlamadan önce atanır).
+    var tuning = StreamTuning()
     private let onReady: (SCDisplay, SCRunningApplication, CGRect, CGFloat) -> Void
     private let onEnd: (String) -> Void
 
@@ -382,7 +384,7 @@ final class AppMirror {
         if let mode = CGDisplayCopyDisplayMode(display), mode.width > 0 {
             factor = max(1, (CGFloat(mode.pixelWidth) / CGFloat(mode.width)).rounded(.down))
         }
-        let scale = max(local.width, local.height) * factor > CGFloat(maxVideoSide) ? 1 : factor
+        let scale = max(local.width, local.height) * factor > CGFloat(tuning.windowSide) ? 1 : factor
         let asked = round
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
             let screen = content?.displays.first { $0.displayID == display }

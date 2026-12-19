@@ -1387,6 +1387,10 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     let (Some("AYNA2"), Some("HI"), Some(nonce), Some(mac_pub), None) =
         (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
     else {
+        // Kısa sürede çok bağlantı denendi: birazdan kendiliğinden yeniden denenir.
+        if first.trim() == "AYNA2 BUSY" {
+            return Err(i18n::t("Çok sık bağlantı denendi; birazdan yeniden denenecek.", "Too many connection attempts; trying again shortly.").into());
+        }
         return Err(unexpected(pc, &first).into());
     };
     if nonce.len() != 32 || !nonce.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -1474,7 +1478,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
             ["AYNA2", "BUSY"] if pc => return Err(i18n::t("Öbür bilgisayara şu an başka bir cihaz bağlı.", "Another device is connected to the other computer right now.").into()),
             ["AYNA2", "DENY"] => return Err(refused(i18n::t("Mac bu bilgisayarın bağlanmasını reddetti.", "The Mac refused this computer's connection."))),
             ["AYNA2", "OFF"] => return Err(refused(i18n::t("Mac'te Ayna bağlantılara kapalı.", "Ayna on the Mac is not accepting connections."))),
-            ["AYNA2", "BUSY"] => return Err(i18n::t("Mac'e şu an başka bir bilgisayar bağlı.", "Another computer is connected to the Mac right now.").into()),
+            ["AYNA2", "BUSY"] => return Err(i18n::t("Mac'e aynı anda en çok 4 bilgisayar bağlanabilir.", "Up to 4 computers can be connected to the Mac at the same time.").into()),
             _ => return Err(unexpected(pc, &line).into()),
         }
     }

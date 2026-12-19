@@ -30,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::hub::{self, card_bg_alpha, colorref, hit, palette, point, to_rect, Fonts, WM_MOUSELEAVE};
 use crate::i18n::{t, tf};
 use crate::menu::{self, item, Item};
+use crate::pcfront;
 use crate::pchost::{self, Viewer};
 use crate::taskbar::{self, fill, hex, present, stroke, Canvas};
 use crate::util;
@@ -39,12 +40,14 @@ const CLASS: PCWSTR = w!("iPhoneAyna.PcSimge");
 const PILL_CLASS: PCWSTR = w!("iPhoneAyna.PcGosterge");
 const CARD_CLASS: PCWSTR = w!("iPhoneAyna.PcKart");
 
-/// Denetim penceresine: WPARAM `SHOW` (LPARAM oturum no, yanıt 1 = gösterildi), `HIDE`, `PLACE`, `OPENED`.
+/// Denetim penceresine: WPARAM `SHOW` (LPARAM oturum no, yanıt 1 = gösterildi), `HIDE`, `PLACE`, `OPENED`, `GUARD_ON`, `GUARD_OFF`.
 const WM_APP_NOTICE: u32 = WM_APP + 80;
 const SHOW: usize = 1;
 const HIDE: usize = 2;
 const PLACE: usize = 3;
 const OPENED: usize = 4;
+const GUARD_ON: usize = 5;
+const GUARD_OFF: usize = 6;
 const WM_APP_ICON: u32 = WM_APP + 82;
 const ICON_ID: u32 = 1;
 
@@ -161,6 +164,11 @@ pub fn create() {
     }
 }
 
+/// Paylaşım açıldı ya da kapandı: öndeki pencerenin nöbetçisi (`pcfront`) onunla birlikte durur.
+pub fn sharing(on: bool) {
+    post(if on { GUARD_ON } else { GUARD_OFF });
+}
+
 /// Gösterge penceresi kuruldu mu (kurulamadıysa hiçbir oturum açılmaz).
 pub fn ready() -> bool {
     CONTROL.load(Ordering::SeqCst) != 0
@@ -207,7 +215,10 @@ pub fn remove() {
     crate::pcaudio::restore(true);
     let h = CONTROL.swap(0, Ordering::SeqCst);
     if h != 0 {
-        unsafe { hide(HWND(h as _)) };
+        unsafe {
+            hide(HWND(h as _));
+            pcfront::stop();
+        }
     }
 }
 
@@ -266,6 +277,14 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 }
                 OPENED => {
                     opened(hwnd);
+                    true
+                }
+                GUARD_ON => {
+                    pcfront::start(hwnd);
+                    true
+                }
+                GUARD_OFF => {
+                    pcfront::stop();
                     true
                 }
                 _ => false,

@@ -63,6 +63,7 @@
 <details>
 <summary><b>Faire passer des choses de l'un à l'autre</b></summary>
 
+- **Plusieurs PC :** jusqu'à quatre PC peuvent se connecter au Mac en même temps. Ils voient le même écran et partagent souris et clavier ; les écrans Mac supplémentaires servent à un PC à la fois.
 - **Presse-papiers** dans les deux sens : texte, images et fichiers copiés (Ctrl+C d'un côté, Ctrl+V de l'autre).
 - **Glissez-déposez** des fichiers sur la fenêtre du Mac, ou faites-les glisser hors de la fenêtre vers Windows.
 - **Son :** le Mac joue à travers ce PC ; vous pouvez couper le haut-parleur du Mac lui-même.

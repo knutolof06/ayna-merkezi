@@ -315,6 +315,13 @@ pub fn permission_changed() {
     }
 }
 
+/// Süren oturumun izleyicisine kısa bir not gösterir.
+pub fn tell(text: &str) {
+    if let Some(link) = lock(&CURRENT).upgrade() {
+        let _ = link.tx.send(pchost::state_message(text));
+    }
+}
+
 /// Monitörün yenileme hızı (Hz); bilinmiyorsa 60.
 pub fn refresh_rate(monitor: RECT) -> u32 {
     use windows::Win32::Graphics::Gdi::*;

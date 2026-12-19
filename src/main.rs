@@ -35,6 +35,7 @@ mod pcdisplay;
 mod pchost;
 mod pcaudio;
 mod pcfiles;
+mod pcfront;
 mod pcnotice;
 mod pcshare;
 mod pcview;
@@ -138,6 +139,7 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        pchost::before_exit();
         // Mac penceresi fareyi hapsetmişse çıkışta kesin bırakılır; bildirim simgesi kalkar.
         control::stop();
         keyswitch::stop();

@@ -27,7 +27,6 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
 use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
@@ -43,6 +42,7 @@ use crate::i18n::{self, tf};
 use crate::mac::{self, clean_name, MSG_KEY, MSG_MOUSE_BUTTON, MSG_MOUSE_MOVE, MSG_PC_STATE, MSG_SCROLL};
 use crate::pccapture::{self, Capture, Encoder, Frame, PointerShape};
 use crate::pcdisplay;
+use crate::pcfront;
 use crate::pcnotice;
 use crate::pcshare::{self, Link, Share};
 use crate::util::{self, rgb, wide};
@@ -863,6 +863,7 @@ fn launch() {
     if LISTENING.swap(true, Ordering::SeqCst) {
         return;
     }
+    pcnotice::sharing(true);
     let gen = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || discovery_loop(gen));
     std::thread::spawn(move || {
@@ -889,6 +890,7 @@ fn launch() {
 }
 
 fn halt() {
+    pcnotice::sharing(false);
     LISTENING.store(false, Ordering::SeqCst);
     GENERATION.fetch_add(1, Ordering::SeqCst);
     stop_active();
@@ -1573,8 +1575,11 @@ fn read_loop(reader: &mut BufReader<TcpStream>, aead: &mut Aead, ctx: &Ctx, tx: 
                             continue;
                         }
                         elevated.told = Some(Instant::now());
-                        util::log(&format!("PC paylaşımı: öndeki pencere yönetici izniyle çalışıyor; uzaktan girdi ulaşmıyor ({}).", unsafe { describe_front() }));
-                        let _ = tx.send(vec![MSG_PC_STATE, PC_NOTICE, NOTICE_ELEVATED]);
+                        util::log(&format!("PC paylaşımı: öndeki pencere yönetici izniyle çalışıyor; uzaktan girdi ulaşmıyor ({}).", unsafe { pcfront::describe(GetForegroundWindow()) }));
+                        // Görünmeyen pencereyi programın adıyla `pcfront` bildirir.
+                        if !pcfront::running() || !unsafe { pcfront::hidden_block(&pcfront::everywhere()) } {
+                            let _ = tx.send(vec![MSG_PC_STATE, PC_NOTICE, NOTICE_ELEVATED]);
+                        }
                     }
                 }
             }
@@ -1637,7 +1642,7 @@ fn screen_message(w: u32, h: u32) -> Vec<u8> {
 }
 
 /// İstemcide gösterilecek not (`MSG_STATE` [kip][başarılı][metin]).
-fn state_message(text: &str) -> Vec<u8> {
+pub fn state_message(text: &str) -> Vec<u8> {
     let mut m = vec![MSG_STATE, 0, 0];
     m.extend_from_slice(text.as_bytes());
     m
@@ -2218,7 +2223,7 @@ unsafe fn integrity(process: HANDLE) -> windows::core::Result<u32> {
 
 /// Pencerenin süreci bizimkinden yüksek bütünlükte mi. Yükseltilmiş sürecin belirteci okunamaz (erişim engeli): o
 /// da yüksek sayılır; kapanmış süreç sayılmaz.
-unsafe fn window_out_of_reach(hwnd: HWND) -> bool {
+pub unsafe fn window_out_of_reach(hwnd: HWND) -> bool {
     static OWN: OnceLock<u32> = OnceLock::new();
     let mut pid = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -2237,65 +2242,38 @@ unsafe fn window_out_of_reach(hwnd: HWND) -> bool {
     }
 }
 
-/// Pencere `monitor`'de görünüyor mu (izleyen onu görebiliyor mu).
-unsafe fn seen_on(hwnd: HWND, monitor: &RECT) -> bool {
-    let mut cloaked = 0u32;
-    let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
-    let (mut r, mut common) = (RECT::default(), RECT::default());
-    let _ = GetWindowRect(hwnd, &mut r);
-    IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && cloaked == 0 && IntersectRect(&mut common, &r, monitor).as_bool()
-}
-
-/// Öndeki yönetici penceresi izlenen ekranda görünmüyorsa (başka monitörde ya da gizli) öne masaüstünü alır: Windows
-/// bütün uzaktan girdiyi öndeki pencereye göre engeller, izleyen nedenini göremeden kilitlenmiş olurdu. Görünen
-/// pencereye dokunulmaz.
+/// Öndeki yönetici penceresi izlenen ekranda görünmüyorsa (başka monitörde ya da gizli) öne başkasını alır: izleyen
+/// nedenini göremeden kilitlenmiş olurdu. Görünen pencereye dokunulmaz. Basış beklenmeden de `pcfront` bakar.
 unsafe fn pass_front(monitor: RECT) -> bool {
-    let front = GetForegroundWindow();
-    if !window_out_of_reach(front) || seen_on(front, &monitor) {
+    if !pcfront::hidden_block(&monitor) {
         return false;
     }
-    let what = describe_front();
-    let _ = SetForegroundWindow(GetShellWindow());
-    let passed = !window_out_of_reach(GetForegroundWindow());
-    util::log(&format!("PC paylaşımı: öndeki yönetici penceresi izlenen ekranda değil ({what}); masaüstü öne {}.", if passed { "alındı" } else { "alınamadı" }));
+    let what = pcfront::describe(GetForegroundWindow());
+    let passed = pcfront::recover(&monitor);
+    util::log(&format!("PC paylaşımı: öndeki yönetici penceresi izlenen ekranda değil ({what}); {}.", if passed { "kurtarıldı" } else { "öne başkası alınamadı" }));
     passed
 }
 
-unsafe fn describe_front() -> String {
-    let front = GetForegroundWindow();
-    let mut name = [0u16; 64];
-    let n = GetClassNameW(front, &mut name) as usize;
-    let mut r = RECT::default();
-    let _ = GetWindowRect(front, &mut r);
-    format!("{} {},{} {}×{}", String::from_utf16_lossy(&name[..n]), r.left, r.top, r.right - r.left, r.bottom - r.top)
-}
-
-/// Ayna'nın penceresi gizlenmeden önce çağrılır. Biri bu bilgisayarı izliyorsa sıradaki pencereyi Windows seçmez:
-/// yönetici izniyle çalışan bir program öne geçerse uzaktan girdi bütünüyle engellenir, izleyen kilitlenmiş olurdu.
-/// Öndeyken sırayı vermek serbesttir, sonradan geri almak değildir.
+/// Ayna'nın penceresi gizlenmeden önce çağrılır. Biri bu bilgisayarı izliyorsa sıradaki pencereyi Windows seçmez
+/// (`pcfront`).
 pub fn before_hide(hwnd: HWND) {
     unsafe {
-        if GetForegroundWindow() != hwnd || lock(&ACTIVE).is_none() {
-            return;
+        if GetForegroundWindow() == hwnd && lock(&ACTIVE).is_some() {
+            let _ = SetForegroundWindow(pcfront::next_front(Some(hwnd)));
         }
-        let everywhere = {
-            let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
-            RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) }
-        };
-        let mut next = hwnd;
-        for _ in 0..500 {
-            next = GetWindow(next, GW_HWNDNEXT).unwrap_or_default();
-            if next.is_invalid() {
-                break;
-            }
-            let style = WINDOW_EX_STYLE(GetWindowLongPtrW(next, GWL_EXSTYLE) as u32);
-            let plain = !style.contains(WS_EX_TOOLWINDOW) && !style.contains(WS_EX_NOACTIVATE);
-            if plain && seen_on(next, &everywhere) && !window_out_of_reach(next) {
-                let _ = SetForegroundWindow(next);
-                return;
-            }
+    }
+}
+
+/// Ayna kapanıyor ve önde kendi penceresi var: güncellemeden sonra izleyen yeniden bağlandığında önde engelleyen bir
+/// pencere bulmasın.
+pub fn before_exit() {
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut pid = 0;
+        GetWindowThreadProcessId(front, Some(&mut pid));
+        if enabled() && pid == std::process::id() {
+            let _ = SetForegroundWindow(pcfront::next_foreign(Some(front)));
         }
-        let _ = SetForegroundWindow(GetShellWindow());
     }
 }
 
