@@ -1478,7 +1478,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
             ["AYNA2", "BUSY"] if pc => return Err(i18n::t("Öbür bilgisayara şu an başka bir cihaz bağlı.", "Another device is connected to the other computer right now.").into()),
             ["AYNA2", "DENY"] => return Err(refused(i18n::t("Mac bu bilgisayarın bağlanmasını reddetti.", "The Mac refused this computer's connection."))),
             ["AYNA2", "OFF"] => return Err(refused(i18n::t("Mac'te Ayna bağlantılara kapalı.", "Ayna on the Mac is not accepting connections."))),
-            ["AYNA2", "BUSY"] => return Err(i18n::t("Mac'e aynı anda en çok 4 bilgisayar bağlanabilir.", "Up to 4 computers can be connected to the Mac at the same time.").into()),
+            ["AYNA2", "BUSY"] => return Err(i18n::t("Mac'e başka bir bilgisayar bağlı. Mac'teki Ayna güncelse aynı anda en çok 4 bilgisayar bağlanabilir.", "Another computer is connected to the Mac. Once Ayna on the Mac is up to date, up to 4 computers can connect at the same time.").into()),
             _ => return Err(unexpected(pc, &line).into()),
         }
     }
