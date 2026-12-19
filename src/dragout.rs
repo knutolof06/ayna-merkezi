@@ -330,7 +330,10 @@ mod tests {
             let mut effect = DROPEFFECT_COPY;
             target.DragEnter(&data, MK_LBUTTON, POINTL::default(), &mut effect).unwrap();
             assert_eq!(effect, DROPEFFECT_NONE);
-            assert_eq!(found.borrow_mut().take(), Some(vec![file]));
+            // Geçici klasörün yolu kısa adla (RUNNER~1) gelebilir, Kabuk uzununu verir: aynı dosya mı diye bakılır.
+            let real = |p: &PathBuf| std::fs::canonicalize(p).unwrap();
+            let got = found.borrow_mut().take().unwrap();
+            assert_eq!(got.iter().map(real).collect::<Vec<_>>(), [real(&file)]);
             effect = DROPEFFECT_COPY;
             target.Drop(&data, MK_LBUTTON, POINTL::default(), &mut effect).unwrap();
             assert_eq!(effect, DROPEFFECT_NONE);
