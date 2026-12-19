@@ -16,7 +16,10 @@ use windows::core::{w, Interface, BSTR, GUID, HRESULT, PCWSTR, VARIANT};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{IDispatch, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS};
+use windows::Win32::System::Com::{
+    IConnectionPointContainer, IDispatch, IDispatch_Impl, IDispatch_Vtbl, ITypeInfo, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT,
+    DISPPARAMS, EXCEPINFO,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Ole::{RevokeDragDrop, DISPID_PROPERTYPUT};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -24,17 +27,17 @@ use windows::Win32::System::Variant::VT_DISPATCH;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::account;
+use crate::account::{self, Setting};
 use crate::audio;
 use crate::frame;
 use crate::hub::{self, card_bg_alpha, hit, palette, point, text, Fonts, WM_MOUSELEAVE};
 use crate::i18n::t;
 use crate::macview;
-use crate::rdpopts::{self, Link, Options, Sound};
+use crate::rdpopts::{self, Link, Options, Screens, Sound};
 use crate::rdp::{self, Pc, Secret};
 use crate::taskbar::{self, Canvas};
 use crate::toast;
-use crate::{clipboard, dragout, keyswitch, screens, wincap};
+use crate::{clipboard, dragout, keyswitch, mirror, screens, wincap};
 use crate::util::{self, height, width};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakOturum");
@@ -156,6 +159,14 @@ impl Disp {
         IDispatch::from_raw_borrowed(&p).cloned().map(Disp)
     }
 
+    /// Denetimin kapanma nedeni için kendi açıklaması (Windows'un dilinde).
+    unsafe fn error_text(&self, reason: i32, extended: i32) -> Option<String> {
+        let mut out = VARIANT::default();
+        let mut args = [VARIANT::from(extended as u32), VARIANT::from(reason as u32)];
+        self.invoke("GetErrorDescription", DISPATCH_METHOD, &mut args, Some(&mut out)).then_some(())?;
+        BSTR::try_from(&out).ok().map(|b| b.to_string().split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty())
+    }
+
     unsafe fn call(&self, name: &str, args: &mut [VARIANT]) -> bool {
         self.invoke(name, DISPATCH_METHOD, args, None)
     }
@@ -273,6 +284,135 @@ unsafe fn create_control(parent: HWND, instance: HINSTANCE) -> Option<(HWND, IDi
 }
 
 // ---------------------------------------------------------------------------------------------
+// Denetimin geç bağlamayla verilmeyen ayarları ve olayları.
+
+/// IMsRdpClientNonScriptable5. Yöntemlerin yerleri (vtable) mstscax.dll'in kendi tür kitaplığından okundu; testte
+/// (`activex_host_reads_back_properties`) yazılıp geri okunarak doğrulanır.
+const NON_SCRIPTABLE5: GUID = GUID::from_u128(0x4f6996d5_d7b1_412c_b0ff_063718566907);
+const PUT_USE_MULTIMON: usize = 53;
+const PUT_ALLOW_PROMPTING: usize = 63;
+
+/// Açık/kapalı ayarı yazar; arayüz yoksa (eski Windows) `false`.
+unsafe fn put_flag(disp: &IDispatch, slot: usize, on: bool) -> bool {
+    let mut p: *mut c_void = std::ptr::null_mut();
+    if disp.query(&NON_SCRIPTABLE5, &mut p).is_err() || p.is_null() {
+        return false;
+    }
+    let _owner = windows::core::IUnknown::from_raw(p);
+    let table = *(p as *const *const *const c_void);
+    let put: unsafe extern "system" fn(*mut c_void, i16) -> HRESULT = std::mem::transmute(*table.add(slot));
+    put(p, if on { -1 } else { 0 }).is_ok()
+}
+
+#[cfg(test)]
+unsafe fn get_flag(disp: &IDispatch, put_slot: usize) -> Option<bool> {
+    let mut p: *mut c_void = std::ptr::null_mut();
+    disp.query(&NON_SCRIPTABLE5, &mut p).ok().ok()?;
+    let _owner = windows::core::IUnknown::from_raw(p);
+    let table = *(p as *const *const *const c_void);
+    let get: unsafe extern "system" fn(*mut c_void, *mut i16) -> HRESULT = std::mem::transmute(*table.add(put_slot + 1));
+    let mut v = 0i16;
+    get(p, &mut v).is_ok().then_some(v != 0)
+}
+
+/// Denetim bağlantının kapandığını bildirdi: wParam neden.
+const WM_APP_SIGNED_OUT: u32 = WM_APP + 91;
+const EVENT_DISCONNECTED: i32 = 4;
+
+#[windows::core::interface("336d5562-efa8-482e-8cb3-c5c0fc7a7db6")]
+unsafe trait IMsTscAxEvents: IDispatch {}
+
+#[windows::core::implement(IMsTscAxEvents, IDispatch)]
+struct Events {
+    hwnd: HWND,
+}
+
+impl IMsTscAxEvents_Impl for Events_Impl {}
+
+impl IDispatch_Impl for Events_Impl {
+    fn GetTypeInfoCount(&self) -> windows::core::Result<u32> {
+        Ok(0)
+    }
+
+    fn GetTypeInfo(&self, _: u32, _: u32) -> windows::core::Result<ITypeInfo> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn GetIDsOfNames(&self, _: *const GUID, _: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Invoke(
+        &self,
+        id: i32,
+        _: *const GUID,
+        _: u32,
+        _: DISPATCH_FLAGS,
+        params: *const DISPPARAMS,
+        _: *mut VARIANT,
+        _: *mut EXCEPINFO,
+        _: *mut u32,
+    ) -> windows::core::Result<()> {
+        if id == EVENT_DISCONNECTED && !params.is_null() {
+            unsafe {
+                let p = &*params;
+                if p.cArgs >= 1 && !p.rgvarg.is_null() {
+                    let reason = i32::try_from(&*p.rgvarg).unwrap_or(0);
+                    // Denetimin içinden çağrılıyor: iş pencerenin kendi iletisinde yapılır.
+                    let _ = PostMessageW(self.hwnd, WM_APP_SIGNED_OUT, WPARAM(reason as usize), LPARAM(0));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Denetimin olaylarını pencereye bağlar.
+unsafe fn listen(disp: &IDispatch, hwnd: HWND) -> windows::core::Result<()> {
+    let container: IConnectionPointContainer = disp.cast()?;
+    let point = container.FindConnectionPoint(&IMsTscAxEvents::IID)?;
+    let sink: IMsTscAxEvents = Events { hwnd }.into();
+    point.Advise(&sink.cast::<windows::core::IUnknown>()?)?;
+    Ok(())
+}
+
+/// Oturum açılamadıysa nedeni.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Login {
+    /// Kullanıcı adı ya da parola yanlış.
+    Wrong,
+    Locked,
+    Disabled,
+    Expired,
+    /// Sunucu parola dışında bir şey istiyor olabilir (akıllı kart, ağ geçidi): Ayna soramaz.
+    Other,
+}
+
+/// Denetimin kapanma nedeni (OnDisconnected) bir oturum açma sorunu mu.
+fn login_problem(reason: i32) -> Option<Login> {
+    match reason {
+        2055 | 2567 => Some(Login::Wrong),
+        3335 => Some(Login::Locked),
+        2823 | 3079 => Some(Login::Disabled),
+        3591 | 3847 | 4615 => Some(Login::Expired),
+        // Alt bayt 7: güvenlik katmanı (kimlik doğrulama) hatası.
+        r if r > 0xFF && r & 0xFF == 7 => Some(Login::Other),
+        _ => None,
+    }
+}
+
+/// Hesabın kayıtlı parolası reddedildi mi: yenisi yazılana dek o parola yeniden gönderilmez (yinelenen yanlış
+/// denemeler etki alanı hesabını kilitleyebilir). Uygulama yeniden açılınca da geçerlidir.
+fn refused(key: &str) -> bool {
+    account::get(Setting::Refused, &account::rdp_id(key)).is_some()
+}
+
+/// Hesaba yeni parola yazıldı ya da kullanıcısı/adresi değişti.
+pub fn password_changed(key: &str) {
+    account::set(Setting::Refused, &account::rdp_id(key), "");
+}
+
+// ---------------------------------------------------------------------------------------------
 // Oturumlar.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -312,6 +452,15 @@ struct Session {
     failed: u32,
     /// Mini pencere: sağ altta küçük, hep üstte; uzak masaüstünün boyutu değişmez, görüntü küçülür.
     mini: bool,
+    /// Son bağlantı denemesi oturum açamadıysa nedeni; değilse denetimin açıklaması.
+    login: Option<Login>,
+    why: String,
+    /// Denetime parola verildi: hesabın parolası silinirse geri alınır.
+    gave: bool,
+    /// Bütün monitörlere yayılmış olarak bağlandı: uzak masaüstünün boyutunu denetim yönetir.
+    multi: bool,
+    /// Aynasına tıklanarak getirildiği monitör; ikonuna tıklanınca unutulur.
+    on: Option<HMONITOR>,
     /// Bağlanınca tam ekrana geçilecek (panelden, bağlantı yokken istendi).
     want_full: bool,
     scale: f32,
@@ -510,6 +659,7 @@ pub fn open(pc: &Pc) -> bool {
         if let Some(hwnd) = find(&key) {
             let down = with(hwnd, |s| {
                 s.pc = pc.clone();
+                s.on = None;
                 s.conn == Conn::Down
             })
             .unwrap_or(false);
@@ -570,6 +720,13 @@ unsafe fn owner(instance: HINSTANCE) -> HWND {
 
 /// Hesabın görev çubuğu ikonunun (gizliyse herhangi bir RDP ikonunun) monitörü; yoksa imlecinki.
 unsafe fn monitor_info(key: &str) -> Option<MONITORINFO> {
+    let chosen = find(key).and_then(|h| with(h, |s| s.on)).flatten();
+    if let Some(m) = chosen {
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(m, &mut info).as_bool() {
+            return Some(info);
+        }
+    }
     let mon = match taskbar::rdp_icon_rect(Some(key)) {
         Some(a) => MonitorFromRect(&a, MONITOR_DEFAULTTOPRIMARY),
         None => {
@@ -640,6 +797,11 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
             sent: None,
             failed: 0,
             mini: false,
+            login: None,
+            why: String::new(),
+            gave: false,
+            multi: false,
+            on: None,
             want_full: false,
             scale,
             fonts: Fonts::new(scale),
@@ -648,6 +810,9 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
             tracking: false,
         })
     });
+    if let Some(Err(e)) = with(hwnd, |s| s.disp.clone()).map(|d| listen(&d, hwnd)) {
+        util::log(&format!("Uzak Masaüstü: denetimin olayları dinlenemedi ({:#010x}).", e.code().0));
+    }
     frame::attach(hwnd, frame::Hooks { allowed: corner_allowed, other: is_full_window, full: corner_full, act: corner_act });
     dragout::register_target(hwnd, dragout::Sink { hover: |h, _, _, _, _, _, _| can_drop(h), leave: |_| {}, drop: drop_files });
     show(hwnd);
@@ -699,6 +864,10 @@ unsafe fn set_mini(hwnd: HWND, on: bool) {
 /// Olağan pencere olarak gösterir ve öne alır.
 unsafe fn show(hwnd: HWND) {
     set_mini(hwnd, false);
+    if !IsWindowVisible(hwnd).as_bool() {
+        // Gizliyken yeniden gösteriliyor: kullanıcının kapattığı aynalar da geri gelir.
+        mirror::reopen(hwnd);
+    }
     place(hwnd);
     let _ = ShowWindow(hwnd, SW_SHOW);
     util::bring_front(hwnd);
@@ -710,6 +879,7 @@ unsafe fn show(hwnd: HWND) {
 
 unsafe fn hide(hwnd: HWND) {
     frame::dismiss(hwnd);
+    mirror::clear(hwnd);
     let _ = ShowWindow(hwnd, SW_HIDE);
     set_mini(hwnd, false);
     with(hwnd, |s| s.want_full = false);
@@ -745,12 +915,27 @@ unsafe fn session_area(hwnd: HWND) -> (i32, i32) {
 /// Bağlantı ayarlarını yazar ve bağlanır. Her denemede yeniden: parola her seferinde Kimlik Bilgisi
 /// Yöneticisi'nden okunur, denetime verildikten sonra Ayna'nın kopyaları sıfırlanır.
 unsafe fn connect(hwnd: HWND) {
+    let Some((key, saved)) = with(hwnd, |s| (s.key.clone(), s.pc.clone())).map(|(k, pc)| (k, if pc.user.is_empty() { None } else { rdp::read_password(&pc.addr, &pc.user) })) else {
+        return;
+    };
+    if saved.is_some() && refused(&key) {
+        // Reddedilmiş parola yeniden gönderilmez: önce doğrusu yazılır.
+        with(hwnd, |s| {
+            s.conn = Conn::Down;
+            s.login = Some(Login::Wrong);
+        });
+        hub::invalidate(hwnd);
+        rdp::ask_password(&key);
+        return;
+    }
     let Some((disp, ax, pc, title)) = with(hwnd, |s| {
         s.conn = Conn::Connecting;
         s.started = Instant::now();
         s.ever = false;
         s.sent = None;
         s.failed = 0;
+        s.login = None;
+        s.why.clear();
         (s.disp.clone(), s.ax, s.pc.clone(), s.title.clone())
     }) else {
         return;
@@ -783,21 +968,31 @@ unsafe fn connect(hwnd: HWND) {
         adv.set("RedirectClipboard", options.clipboard);
         adv.set("EnableAutoReconnect", true);
         apply_options(&d, &adv, &options);
-        if !pc.user.is_empty() {
-            if let Some(secret) = rdp::read_password(&pc.addr, &pc.user) {
-                if let Err(e) = adv.put_secret("ClearTextPassword", &secret) {
-                    util::log(&format!("Uzak Masaüstü: kayıtlı parola denetime verilemedi ({:#010x}).", e.code().0));
-                }
+        if with(hwnd, |s| std::mem::replace(&mut s.gave, saved.is_some())) == Some(true) && saved.is_none() {
+            adv.set("ClearTextPassword", "");
+        }
+        if let Some(secret) = &saved {
+            if let Err(e) = adv.put_secret("ClearTextPassword", secret) {
+                util::log(&format!("Uzak Masaüstü: kayıtlı parola denetime verilemedi ({:#010x}).", e.code().0));
             }
         }
+        // Kayıtlı parola varsa Windows'un parola penceresi çıkmaz: yazılan oraya değil Ayna'ya kaydedilmeliydi ve
+        // eski parola her bağlantıda yeniden denenirdi. Yanlışsa Ayna sorar (`signed_out`).
+        put_flag(&d.0, PUT_ALLOW_PROMPTING, saved.is_none());
     } else {
         util::log("Uzak Masaüstü: AdvancedSettings2 alınamadı.");
     }
+    drop(saved);
+    let multi = options.screens == Screens::All && mirror::count() > 1;
+    let multi = put_flag(&d.0, PUT_USE_MULTIMON, multi) && multi;
+    with(hwnd, |s| s.multi = multi);
+    if multi {
+        // Denetim bütün monitörlere yalnız tam ekranda yayılır; bağlanmadan önce istenir.
+        d.set("FullScreen", true);
+    }
     if !d.call("Connect", &mut []) {
         util::log("Uzak Masaüstü: Connect çağrısı başarısız.");
-        with(hwnd, |s| s.conn = Conn::Down);
-        let _ = ShowWindow(ax, SW_HIDE);
-        hub::invalidate(hwnd);
+        went_down(hwnd);
     }
     SetTimer(hwnd, TIMER_STATUS, STATUS_MS, None);
     focus(hwnd);
@@ -831,6 +1026,74 @@ unsafe fn apply_options(d: &Disp, adv: &Disp, o: &Options) {
     }
 }
 
+/// Oturum kapandı: denetim gizlenir, yerine neden ve düğmeler gelir.
+unsafe fn went_down(hwnd: HWND) {
+    leave_full(hwnd);
+    mirror::clear(hwnd);
+    let Some(ax) = with(hwnd, |s| {
+        s.conn = Conn::Down;
+        s.want_full = false;
+        s.ax
+    }) else {
+        return;
+    };
+    apply_sound();
+    if GetFocus() == ax || IsChild(ax, GetFocus()).as_bool() {
+        let _ = SetFocus(hwnd);
+    }
+    let _ = ShowWindow(ax, SW_HIDE);
+    hub::invalidate(hwnd);
+}
+
+/// Denetim bağlantının kapandığını söyledi (OnDisconnected). Yanlış parolada Ayna doğrusunu sorar.
+unsafe fn signed_out(hwnd: HWND, reason: i32) {
+    let Some((disp, key, pc, closing)) = with(hwnd, |s| (s.disp.clone(), s.key.clone(), s.pc.clone(), s.closing.is_some())) else { return };
+    if closing {
+        return;
+    }
+    let d = Disp(disp);
+    let extended = d.get_i32("ExtendedDisconnectReason").unwrap_or(0);
+    util::log(&format!("Uzak Masaüstü bağlantısı kapandı (neden {reason}, ek {extended})."));
+    let login = login_problem(reason);
+    let why = d.error_text(reason, extended).unwrap_or_default();
+    with(hwnd, |s| {
+        s.login = login;
+        s.why = why;
+    });
+    went_down(hwnd);
+    if login == Some(Login::Wrong) && rdp::has_password(&pc.addr, &pc.user) {
+        account::set(Setting::Refused, &account::rdp_id(&key), "1");
+        if IsWindowVisible(hwnd).as_bool() {
+            rdp::ask_password(&key);
+        }
+    }
+}
+
+/// "Çoğalt" kipinde öbür monitörlerdeki aynalar; değilse ya da ekran görünmüyorsa kapalı.
+unsafe fn copies(hwnd: HWND, connected: bool) {
+    let source = with(hwnd, |s| (connected && s.conn == Conn::Connected && !s.mini && !s.multi).then(|| (s.key.clone(), shape(s)))).flatten();
+    let source = source.filter(|(key, _)| IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && rdpopts::load(key).screens == Screens::Same);
+    let Some((key, aspect)) = source else {
+        mirror::clear(hwnd);
+        return;
+    };
+    mirror::sync(&mirror::Source { frame: hwnd, surface: surface(hwnd), aspect, size: account::size(&account::rdp_id(&key)), bring });
+}
+
+/// Aynaya tıklandı: ekranın kendisi o monitöre gelir (tam ekrandaysa orada da tam ekran).
+fn bring(hwnd: HWND, monitor: HMONITOR) {
+    unsafe {
+        let full = leave_full(hwnd);
+        mirror::clear(hwnd);
+        with(hwnd, |s| s.on = Some(monitor));
+        show(hwnd);
+        if full {
+            full_screen(hwnd);
+        }
+        copies(hwnd, true);
+    }
+}
+
 /// 500 ms'de bir: `Connected` (0 kopuk, 1 bağlı, 2 bağlanıyor).
 unsafe fn poll(hwnd: HWND) {
     let Some((disp, ax, conn, started, closing)) = with(hwnd, |s| (s.disp.clone(), s.ax, s.conn, s.started, s.closing)) else {
@@ -847,6 +1110,7 @@ unsafe fn poll(hwnd: HWND) {
         return;
     }
     let Some(state) = state else { return };
+    copies(hwnd, state == 1);
     match state {
         1 if conn != Conn::Connected => {
             with(hwnd, |s| {
@@ -876,16 +1140,7 @@ unsafe fn poll(hwnd: HWND) {
         0 if conn != Conn::Down && started.elapsed() > GRACE => {
             let reason = d.get_i32("ExtendedDisconnectReason").unwrap_or(0);
             util::log(&format!("Uzak Masaüstü oturumu kapandı (ek neden {reason})."));
-            with(hwnd, |s| {
-                s.conn = Conn::Down;
-                s.want_full = false;
-            });
-            apply_sound();
-            if GetFocus() == ax || IsChild(ax, GetFocus()).as_bool() {
-                let _ = SetFocus(hwnd);
-            }
-            let _ = ShowWindow(ax, SW_HIDE);
-            hub::invalidate(hwnd);
+            went_down(hwnd);
         }
         1 if wincap::active(hwnd) => capture(hwnd),
         _ => {}
@@ -895,8 +1150,8 @@ unsafe fn poll(hwnd: HWND) {
 /// Pencere boyutu değişti: uzak masaüstünün çözünürlüğü ve ölçeği de değişir (Windows 8.1 ve sonrası;
 /// desteklemeyen oturumda SmartSizing ölçekler).
 unsafe fn resize_session(hwnd: HWND) {
-    let Some((disp, conn, scale, sent, options)) = with(hwnd, |s| (s.disp.clone(), s.conn, s.scale, s.sent, rdpopts::load(&s.key))) else { return };
-    if conn != Conn::Connected {
+    let Some((disp, conn, scale, sent, options, multi)) = with(hwnd, |s| (s.disp.clone(), s.conn, s.scale, s.sent, rdpopts::load(&s.key), s.multi)) else { return };
+    if conn != Conn::Connected || multi {
         return;
     }
     let (w, h) = session_area(hwnd);
@@ -983,6 +1238,8 @@ unsafe fn destroy(hwnd: HWND) {
         return;
     };
     wincap::stop(hwnd);
+    mirror::clear(hwnd);
+    mirror::reopen(hwnd);
     let _ = RevokeDragDrop(hwnd);
     for id in [TIMER_STATUS, TIMER_RESIZE] {
         let _ = KillTimer(hwnd, id);
@@ -1057,13 +1314,30 @@ impl Session {
         let (x0, x1, cy) = (24.0 * s, wf - 24.0 * s, hf / 2.0);
         hub::blit(self.hwnd, wf as i32, hf as i32, &c, |mem| {
             text(mem, f.title, p.text, &self.title, [x0, cy - 76.0 * s, x1, cy - 46.0 * s], DT_CENTER | DT_END_ELLIPSIS);
-            let msg = if self.ever { t("Bağlantı kesildi.", "Disconnected.") } else { t("Bağlanılamadı.", "Could not connect.") };
+            let msg = match self.login {
+                Some(Login::Wrong) => t("Kullanıcı adı ya da parola kabul edilmedi.", "The user name or password was not accepted."),
+                Some(Login::Locked) => t("Hesap kilitli.", "The account is locked."),
+                Some(Login::Disabled) => t("Bu hesapla oturum açılamıyor.", "This account can't sign in."),
+                Some(Login::Expired) => t("Parolanın süresi dolmuş.", "The password has expired."),
+                Some(Login::Other) => t("Kimlik doğrulanamadı.", "Could not verify the sign-in."),
+                None if self.ever => t("Bağlantı kesildi.", "Disconnected."),
+                None => t("Bağlanılamadı.", "Could not connect."),
+            };
             text(mem, f.body, p.text, msg, [x0, cy - 44.0 * s, x1, cy - 20.0 * s], DT_CENTER);
-            if !self.ever {
-                let hint = t(
+            let hint = match self.login {
+                Some(Login::Wrong) => t("Parolayı bir kez doğru yazın; Ayna onu kaydeder, eskisini yeniden denemez.", "Type the right password once; Ayna saves it and stops trying the old one."),
+                Some(Login::Locked) => t("Çok sayıda yanlış deneme olmuş. Bir süre bekleyin ya da yöneticinize başvurun.", "Too many wrong attempts. Wait a while or ask your administrator."),
+                Some(Login::Disabled) => t("Hesap kapalı ya da bu bilgisayara izni yok. Yöneticinize başvurun.", "The account is disabled or not allowed on this computer. Ask your administrator."),
+                Some(Login::Expired) => t("Ayarlar'da hesabın menüsünden \"Windows'un penceresinde bağlan\"ı seçip yeni parola belirleyin.", "In Settings, choose \"Connect in Windows' own window\" from the account's menu and set a new password."),
+                Some(Login::Other) => t("Sunucu ek bir doğrulama istiyor olabilir. Ayarlar'da hesabın menüsünden \"Windows'un penceresinde bağlan\"ı deneyin.", "The server may want an extra check. In Settings, try \"Connect in Windows' own window\" from the account's menu."),
+                None if self.ever => "",
+                None if !self.why.is_empty() => self.why.as_str(),
+                None => t(
                     "Bilgisayar açık ve Uzak Masaüstü etkin mi; kullanıcı adı ve parola doğru mu?",
                     "Is the computer on with Remote Desktop enabled, and are the user name and password correct?",
-                );
+                ),
+            };
+            if !hint.is_empty() {
                 let old = SelectObject(mem, f.small);
                 SetTextColor(mem, hub::colorref(p.secondary));
                 let mut r = hub::to_rect(&[(wf / 2.0 - 220.0 * s).max(x0), cy - 16.0 * s, (wf / 2.0 + 220.0 * s).min(x1), cy + 28.0 * s]);
@@ -1071,7 +1345,8 @@ impl Session {
                 DrawTextW(mem, &mut wide, &mut r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
                 SelectObject(mem, old);
             }
-            text(mem, f.body, [1.0, 1.0, 1.0], t("Yeniden bağlan", "Reconnect"), buttons[0].1, DT_CENTER);
+            let again = if self.login == Some(Login::Wrong) { t("Parolayı yaz", "Enter password") } else { t("Yeniden bağlan", "Reconnect") };
+            text(mem, f.body, [1.0, 1.0, 1.0], again, buttons[0].1, DT_CENTER);
             text(mem, f.body, p.text, t("Kapat", "Close"), buttons[1].1, DT_CENTER);
         });
     }
@@ -1087,6 +1362,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_APP_SIGNED_OUT => {
+            signed_out(hwnd, wp.0 as i32);
+            LRESULT(0)
+        }
         wincap::WM_APP_CAPTURED => {
             wincap::tell(hwnd);
             LRESULT(0)
@@ -1194,6 +1473,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 /// Düğme işleri: durum ödünç alınmadan (denetim iletiler ve iletişim kutuları doğurabilir).
 unsafe fn act(hwnd: HWND, b: Btn) {
     match b {
+        // Reddedilmiş parola varsa `connect` onu sordurur; yenisi yazıldıysa bağlanır.
         Btn::Reconnect => connect(hwnd),
         Btn::Close => close(hwnd),
     }
@@ -1300,6 +1580,59 @@ mod tests {
     }
 
     #[test]
+    fn sign_in_failures_are_told_apart() {
+        assert_eq!(login_problem(2055), Some(Login::Wrong));
+        assert_eq!(login_problem(3335), Some(Login::Locked));
+        assert_eq!(login_problem(3847), Some(Login::Expired));
+        // Tanınmayan güvenlik hatası (ör. akıllı kart): Windows'un penceresi önerilir.
+        assert_eq!(login_problem(7175), Some(Login::Other));
+        // Ağ hataları ve kullanıcının kesmesi parola sorunu değildir.
+        for other in [0, 1, 2, 3, 260, 264, 516, 2308] {
+            assert_eq!(login_problem(other), None, "{other}");
+        }
+    }
+
+    /// Elle: kapalı bir yerel kapıya bağlanıp denetimin kapanma olayını bekler (kimlik bilgisi verilmez, ağa çıkılmaz).
+    /// `cargo test --release --locked control_reports_the_end -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn control_reports_the_end() {
+        use windows::Win32::System::Ole::OleInitialize;
+        unsafe {
+            OleInitialize(None).expect("OleInitialize");
+            let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+            let parent =
+                CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 800, 600, HWND::default(), HMENU::default(), instance, None)
+                    .unwrap();
+            let (_ax, disp) = create_control(parent, instance).expect("MsTscAx");
+            listen(&disp, parent).expect("olaylar");
+            let d = Disp(disp);
+            d.set("Server", "127.0.0.1");
+            let adv = d.get_disp("AdvancedSettings2").unwrap();
+            adv.set("RDPPort", 1i32);
+            assert!(put_flag(&d.0, PUT_ALLOW_PROMPTING, false));
+            assert!(d.call("Connect", &mut []));
+            let start = Instant::now();
+            let mut reason = None;
+            while reason.is_none() && start.elapsed() < Duration::from_secs(30) {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    if msg.hwnd == parent && msg.message == WM_APP_SIGNED_OUT {
+                        reason = Some(msg.wParam.0 as i32);
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let reason = reason.expect("kapanma olayı gelmedi");
+            println!("neden {reason} ({:?}) {:?}: {:?}", login_problem(reason), start.elapsed(), d.error_text(reason, 0));
+            assert_eq!(login_problem(reason), None);
+            let _ = DestroyWindow(parent);
+        }
+    }
+
+    #[test]
     fn local_scale_goes_to_the_session() {
         assert_eq!(scale_factors(1.0), (100, 100));
         assert_eq!(scale_factors(1.25), (125, 100));
@@ -1349,6 +1682,17 @@ mod tests {
             for name in ["EnableCredSspSupport", "AuthenticationLevel", "RedirectClipboard", "EnableAutoReconnect", "ClearTextPassword"] {
                 println!("AdvancedSettings2.{name}: {}", if adv.id(name).is_some() { "var" } else { "YOK" });
             }
+            // Tür kitaplığındaki yerler: yazılan değer kendi okuma yönteminden döner, öbürü değişmez.
+            for (slot, other) in [(PUT_USE_MULTIMON, PUT_ALLOW_PROMPTING), (PUT_ALLOW_PROMPTING, PUT_USE_MULTIMON)] {
+                let before = get_flag(&d.0, other);
+                for on in [true, false, true] {
+                    assert!(put_flag(&d.0, slot, on));
+                    assert_eq!(get_flag(&d.0, slot), Some(on));
+                }
+                assert_eq!(get_flag(&d.0, other), before);
+                assert!(put_flag(&d.0, slot, false));
+            }
+            println!("2055: {:?}", d.error_text(2055, 0));
             let adv9 = d.get_disp("AdvancedSettings9").expect("AdvancedSettings9");
             let options = Options { link: Link::Fast, sound: Sound::There, mic: true, ..Default::default() };
             apply_options(&d, &adv, &options);

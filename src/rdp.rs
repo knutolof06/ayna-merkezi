@@ -1389,6 +1389,9 @@ impl Panel {
             self.error = t("Parola kaydedilemedi.", "Could not save the password.").into();
             return None;
         }
+        if !password.is_empty() {
+            rdpview::password_changed(&new_key);
+        }
         drop(password);
         if let Some(old) = &old {
             if old.key() != new_key {
@@ -1398,6 +1401,8 @@ impl Panel {
                     write_hidden(rekey_hidden(&hidden, &old.key(), &new_key));
                 }
                 account::rekey(&account::rdp_id(&old.key()), &account::rdp_id(&new_key));
+                // Ret eski kullanıcı ya da adres içindi: yenisiyle parola bir kez denenir.
+                rdpview::password_changed(&new_key);
                 // Eski hedefteki parola yeni hesaba taşınır (yeni parola yazılmadıysa); taşınamazsa silinmez.
                 let moved = match read_password(&old.addr, &old.user) {
                     Some(s) if !typed && !user.is_empty() => save_password(&addr, &user, &s),
@@ -1747,7 +1752,7 @@ fn options_menu(key: &str) {
         return;
     }
     rdpopts::store(key, &next);
-    rdpview::options_changed(key, change.needs_reconnect());
+    rdpview::options_changed(key, options.needs_reconnect(&next));
 }
 
 // Görev çubuğu ikonunun sağ tık paneli (`panel`).
@@ -1821,6 +1826,35 @@ unsafe fn connect_pc(pc: &Pc, mstsc: bool) {
 /// paneldeki "Hesap ekle" ve Ayarlar açar.
 pub fn open_setup(edit: Option<&str>) {
     unsafe { open_form_window(edit, None) };
+}
+
+/// Kayıtlı parola kabul edilmedi: hesabın formu parola alanında açılır. Yazılan parola kaydedilir, eskisi bir daha
+/// denenmez.
+pub fn ask_password(key: &str) {
+    unsafe {
+        let shown = IsWindowVisible(panel_hwnd()).as_bool();
+        let Some(Some((name, busy))) = with(|p| {
+            let i = p.pcs.iter().position(|x| x.key() == key)?;
+            // Başka bir hesabın formu açık ve bir şey yazılmış: silinmez.
+            let other = shown && matches!(p.mode, Mode::Form(f) if f != Some(i));
+            Some((p.pcs[i].label(), other && p.edits.iter().any(|e| GetWindowTextLengthW(*e) > 0)))
+        }) else {
+            return;
+        };
+        if busy {
+            crate::toast::show(panel_hwnd(), &tf("{}: kayıtlı parola kabul edilmedi.", "{}: the saved password was not accepted.", &[&name]));
+            return;
+        }
+        open_form_window(Some(key), None);
+        let field = with(|p| {
+            p.error = t("Kayıtlı parola kabul edilmedi; doğrusunu yazın.", "The saved password was not accepted; type the right one.").into();
+            p.edits[PASSWORD]
+        });
+        if let Some(field) = field {
+            let _ = SetFocus(field);
+        }
+        hub::invalidate(panel_hwnd());
+    }
 }
 
 unsafe fn open_form_window(edit: Option<&str>, prefill: Option<(String, String)>) {

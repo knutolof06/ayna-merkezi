@@ -28,9 +28,11 @@ pub enum Setting {
     Key,
     /// Son 30 saniye bellekte tutulsun (`screens`).
     Replay,
+    /// Kayıtlı parolası reddedildi (`rdpview`): yenisi yazılana dek gönderilmez. Yalnız işaret, parola değil.
+    Refused,
 }
 
-const ALL: [Setting; 5] = [Setting::Label, Setting::Size, Setting::Options, Setting::Key, Setting::Replay];
+const ALL: [Setting; 6] = [Setting::Label, Setting::Size, Setting::Options, Setting::Key, Setting::Replay, Setting::Refused];
 
 impl Setting {
     /// Kayıt: satır başına "kimlik\tdeğer".
@@ -41,6 +43,7 @@ impl Setting {
             Setting::Options => w!("RdpSecenekleri"),
             Setting::Key => w!("EkranGecisTuslari"),
             Setting::Replay => w!("EkranSon30"),
+            Setting::Refused => w!("RdpParolaRet"),
         }
     }
 }
@@ -74,7 +77,7 @@ fn put(list: &mut Pairs, id: &str, value: &str) -> bool {
 }
 
 thread_local! {
-    static CACHE: RefCell<[Option<Pairs>; ALL.len()]> = const { RefCell::new([None, None, None, None, None]) };
+    static CACHE: RefCell<[Option<Pairs>; ALL.len()]> = const { RefCell::new([None, None, None, None, None, None]) };
 }
 
 pub fn all(s: Setting) -> Pairs {

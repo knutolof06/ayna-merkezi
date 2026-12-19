@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -66,6 +67,8 @@ struct Corner {
     hooks: Hooks,
     /// Üstünde durulan pencere: ekranın kendisi ya da denetimin tam ekranı.
     surface: HWND,
+    /// Köşenin ait olduğu monitör: birden çok monitöre yayılan tam ekranda imlecinki.
+    area: RECT,
     dwell: Dwell,
     alpha: f32,
     visible: bool,
@@ -152,6 +155,16 @@ fn corner(r: &RECT, (w, h): (i32, i32), s: f32) -> (RECT, RECT) {
     (zone, RECT { left: x, top: y, right: x + w, bottom: y + h })
 }
 
+/// Tam ekran penceresinin `monitor`'e düşen bölümü (tek monitördeyse kendisi).
+fn on_monitor(r: RECT, monitor: &RECT) -> RECT {
+    let c = RECT { left: r.left.max(monitor.left), top: r.top.max(monitor.top), right: r.right.min(monitor.right), bottom: r.bottom.min(monitor.bottom) };
+    if c.right > c.left && c.bottom > c.top {
+        c
+    } else {
+        r
+    }
+}
+
 /// Köşe, düğmeler ve aralarındaki yol: açıkken imleç buradayken kapanmaz.
 fn keep(zone: &RECT, bar: &RECT) -> RECT {
     RECT { left: zone.left.min(bar.left), top: zone.top, right: zone.right, bottom: bar.bottom }
@@ -184,6 +197,7 @@ pub fn attach(frame: HWND, hooks: Hooks) {
                 frame,
                 hooks,
                 surface: frame,
+                area: RECT::default(),
                 dwell: Dwell::default(),
                 alpha: 0.0,
                 visible: false,
@@ -263,6 +277,11 @@ unsafe fn tick(hwnd: HWND) {
         None
     };
     let s = util::scale(frame);
+    let area = {
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut info);
+        info.rcMonitor
+    };
     let here = over.is_some_and(|on| {
         if !(hooks.allowed)(frame) {
             return false;
@@ -272,6 +291,9 @@ unsafe fn tick(hwnd: HWND) {
         let mut r = RECT::default();
         if GetWindowRect(on, &mut r).is_err() {
             return false;
+        }
+        if on != frame {
+            r = on_monitor(r, &area);
         }
         let (zone, bar) = corner(&r, (w, h), s);
         if shown {
@@ -283,6 +305,7 @@ unsafe fn tick(hwnd: HWND) {
     let Some((open, alpha)) = with(hwnd, |c| {
         if let Some(on) = over.filter(|_| here && !c.visible) {
             c.surface = on;
+            c.area = area;
         }
         let open = c.dwell.step(here || pressed, Instant::now());
         c.alpha = if open { (c.alpha + STEP).min(1.0) } else { (c.alpha - STEP).max(0.0) };
@@ -300,12 +323,15 @@ unsafe fn tick(hwnd: HWND) {
 
 /// Değiştiyse yeniden çizer ve yerine koyar; ilk çizimde gösterir.
 unsafe fn draw(hwnd: HWND) {
-    let Some((frame, hooks, surface)) = with(hwnd, |c| (c.frame, c.hooks, c.surface)) else { return };
+    let Some((frame, hooks, surface, area)) = with(hwnd, |c| (c.frame, c.hooks, c.surface, c.area)) else { return };
     let mut r = RECT::default();
     if !IsWindowVisible(surface).as_bool() || GetWindowRect(surface, &mut r).is_err() {
         // Denetimin tam ekranı kapandı: düğmeler boşlukta kalmasın.
         vanish(hwnd);
         return;
+    }
+    if surface != frame {
+        r = on_monitor(r, &area);
     }
     let full = (hooks.full)(frame);
     let s = util::scale(frame);
@@ -489,6 +515,16 @@ mod tests {
         let small = RECT { left: 0, top: 0, right: 90, bottom: 60 };
         let (zone, bar) = corner(&small, (114, 34), 1.0);
         assert!(zone.left >= 0 && bar.left >= 0);
+    }
+
+    #[test]
+    fn a_spanning_screen_uses_the_monitor_under_the_pointer() {
+        let all = RECT { left: 0, top: -200, right: 4480, bottom: 1440 };
+        let left = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        assert_eq!(on_monitor(all, &left), left);
+        assert_eq!(on_monitor(left, &left), left);
+        // Kesişmiyorsa pencere olduğu gibi.
+        assert_eq!(on_monitor(left, &RECT { left: 5000, top: 0, right: 6000, bottom: 900 }), left);
     }
 
     #[test]

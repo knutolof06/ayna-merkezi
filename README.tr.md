@@ -102,7 +102,7 @@
 - **Canlı durum:** makine yanıt veriyorsa yeşil, vermiyorsa gri nokta.
 - **Uyandırın:** Ayna bir makineyi bir kez açık gördüğünde ağ adresini hatırlar ve onu Wake-on-LAN ile uyandırabilir.
 - **Bağlanın:** oturum Ayna'nın kendi penceresinde, Mac penceresi gibi ekranın alt ortasında açılır ve aynı boyut ayarını izler. İmleci sağ üst köşeye götürünce üç yuvarlak düğme belirir: gizle, tam ekran ve kapat. Hesabın simgesine sağ tıklayınca Mac'inkiyle aynı panel açılır: boyut, ses, tam ekran, mini pencere. Windows'un kendi Uzak Masaüstü penceresi yedek olarak durur.
-- **Görüntü sizin istediğiniz gibi:** aynı panelde *Görüntü ve özellikler* var: pencereye uy ya da 4K'ya kadar sabit çözünürlük, ölçek, renk derinliği, bağlantı hızı, sesin çalacağı yer, mikrofon ve pano.
+- **Görüntü sizin istediğiniz gibi:** aynı panelde *Görüntü ve özellikler* var: pencereye uy ya da 4K'ya kadar sabit çözünürlük, ölçek, renk derinliği, bağlantı hızı, sesin çalacağı yer, mikrofon ve pano. Birden çok monitörde aynı ekranı her birinde çoğaltın ya da uzak masaüstünü hepsine yayın.
 - **Dosyalar:** pencereye bıraktığınız dosyalar uzak panoya konur; istediğiniz klasörde Ctrl+V'ye basın.
 - **Ekran görüntüsü, kayıt ve son 30 saniye**, tam ekran ve mini pencere: Mac'teki Ctrl+Alt kısayollarıyla, öndeki ekrana uygulanır.
 - **Geçiş tuşu:** her Uzak Masaüstü ya da Windows ekranına kendi tuşunu verin. Basana kadar fare bu bilgisayarda kalır, aynı tuş geri getirir.

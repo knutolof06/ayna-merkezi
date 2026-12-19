@@ -27,6 +27,7 @@ mod macextra;
 mod macscreens;
 mod macview;
 mod menu;
+mod mirror;
 mod ocr;
 mod overlay;
 mod pccapture;

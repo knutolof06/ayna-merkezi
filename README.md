@@ -102,7 +102,7 @@ The **Remote Desktop** icon opens a list of your RDP machines.
 - **Live status:** a green dot when a machine answers, grey when it doesn't.
 - **Wake it up:** once Ayna has seen a machine online it remembers its network address and can wake it with Wake-on-LAN.
 - **Connect:** the session opens in Ayna's own window at the bottom middle of the screen, like the Mac window, and follows the same size setting. Move the pointer to the top-right corner and three round buttons appear: hide, full screen and close. Right-click the account's icon for the same panel as the Mac's: size, sound, full screen, mini window. Windows' own Remote Desktop window is still there as a fallback.
-- **Picture your way:** the same panel has *Display and features*: fit the window or a fixed resolution up to 4K, scale, colour depth, connection speed, where the sound plays, microphone and clipboard.
+- **Picture your way:** the same panel has *Display and features*: fit the window or a fixed resolution up to 4K, scale, colour depth, connection speed, where the sound plays, microphone and clipboard. With several monitors, duplicate the same screen on each of them or spread the remote desktop over all of them.
 - **Files:** drop files on the window and they land on the remote clipboard; press Ctrl+V in the folder you want.
 - **Screenshot, recording and the last 30 seconds**, full screen and mini window with the same Ctrl+Alt shortcuts as the Mac: they act on the screen in front.
 - **Switch key:** give any Remote Desktop or Windows screen its own key. The mouse stays on this PC until you press it, and the same key brings you back.

@@ -202,6 +202,13 @@ yine de DPI testleri eklendi.
 - 2026-12-16: Dış teknik inceleme değerlendirildi, plana işlendi (bkz. "Dış inceleme").
 - 2026-12-16: Açık soruların beşi de önerildiği gibi yanıtlandı (harf = ad ilk harfi). 8. madde eklendi: dosya sürükle-bırak RDP/Windows'a (Faz 5).
 
+## v49 sonrası (2026-12-19)
+- Kullanıcı: "Kimlik bilgileriniz çalışmadı" penceresi sürekli çıkıyor (rds1). Neden: Ayna reddedilen kayıtlı parolayı her
+  bağlantıda yeniden gönderiyordu. Artık OnDisconnected nedeni okunur, hesap `RdpParolaRet` ile işaretlenir, Ayna'nın formu
+  parolayı sorar, Windows'un penceresi kayıtlı parola varken kapalıdır (NonScriptable5, vtable 63).
+- Kullanıcı: "RDP için ekran çoğaltma". İki kip: Çoğalt (`mirror.rs`, DWM küçük resmi) ve Genişlet (UseMultimon, vtable 53).
+  Kullanıcının 3 monitörü var.
+
 ## Sonraki Adım
 v49 yayında. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
 RDP tam ekranında köşe düğmeleri ve perde, RDP mini pencere, sabit çözünürlükte ölçekleme, RDP'ye dosya bırakma, geçiş
