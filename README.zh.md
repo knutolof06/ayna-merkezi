@@ -7,7 +7,7 @@
   <a href="README.tr.md"><img src="assets/readme/flags/tr.svg" width="30" alt="Türkçe" title="Türkçe"></a>
 </p>
 
-<p align="center"><img src="assets/logo.png" width="112" alt="Ayna 标志"></p>
+<p align="center"><a href="https://knutolof06.github.io/ayna-merkezi/"><img src="assets/readme/hero.svg" width="100%" alt="Ayna：镜线之上是 Windows，倒影是 Mac"></a></p>
 
 <h1 align="center">Ayna</h1>
 
@@ -17,34 +17,43 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=5a5be8"></a>
-  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1683ff">
-  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111827">
-  <img alt="语言" src="https://img.shields.io/badge/languages-6-22c55e">
+  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>网站</b></a> &nbsp;·&nbsp; <a href="https://knutolof06.github.io/ayna-merkezi/#film"><b>30 秒短片</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>下载 Windows 版</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac 助手</b></a>
 </p>
 
-<p align="center"><img src="assets/readme/hero.svg" width="100%" alt="Ayna 将这台电脑连接到 Mac、其他 Windows 电脑和远程桌面主机"></p>
+<p align="center">
+  <a href="../../releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=ffe8ba&labelColor=0f1517"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-6aaeff?labelColor=0f1517">
+  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-ffb169?labelColor=0f1517">
+  <img alt="语言" src="https://img.shields.io/badge/languages-6-d5dedf?labelColor=0f1517">
+</p>
 
 > **Ayna** 在土耳其语里是 *镜子* 的意思；在印地语和乌尔都语里，*āīnā*（आईना）也是同样的意思。一个小小的词，连起了我们六种语言中的两种。
+
+<p align="center">
+  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><img src="assets/readme/film.webp" width="100%" alt="Windows 桌面：点击任务栏图标打开 Mac，把在 Windows 上复制的文字粘贴过去，再拖入一个文件"></a><br>
+  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><b>▶ 观看 30 秒有声短片（英文）</b></a>
+</p>
 
 ## 功能
 
 | | |
 |---|---|
-| 🖥️ **窗口里的 Mac** | Mac 的屏幕实时传到 Windows（H.264；4K 时使用 HEVC，约 100 fps）。鼠标、键盘、剪贴板、文件和声音都是双向的。Mac 上不需要远程桌面服务器，只需一个小小的菜单栏助手。 |
-| 🗂️ **井井有条的远程桌面** | 你的 RDP 账户：在线状态用实时圆点显示，网络扫描替你找到电脑，支持 Wake-on-LAN。会话像 Mac 一样在 Ayna 自己的窗口里打开。每个账户的密码只保存在 Windows 凭据管理器中。 |
-| 📍 **常驻任务栏** | 每种连接都有自己的图标，位于每台显示器上“开始”按钮的左侧。点击打开，再点一次隐藏。 |
-| 🌍 **六种语言** | English, 中文, हिन्दी, Español, Français, Türkçe。默认使用你的 Windows 语言。 |
-| 🔒 **隐私从设计开始** | 仅限局域网，没有云端，不需要账户。每次会话都使用全新的密钥（ECDH P-256 + AES-256-GCM）；新设备需要在两边屏幕上确认。 |
-| 🔄 **自动更新** | 每个版本都经过签名；应用在替换自身之前会先校验签名。 |
+| <img src="assets/readme/simge/mac.svg" width="40" align="left" alt=""> **窗口里的 Mac** | Mac 的屏幕实时传到 Windows（H.264；4K 时使用 HEVC，约 100 fps）。鼠标、键盘、剪贴板、文件和声音都是双向的。Mac 上不需要远程桌面服务器，只需一个小小的菜单栏助手。 |
+| <img src="assets/readme/simge/uzak.svg" width="40" align="left" alt=""> **井井有条的远程桌面** | 你的 RDP 账户：在线状态用实时圆点显示，网络扫描替你找到电脑，支持 Wake-on-LAN。会话像 Mac 一样在 Ayna 自己的窗口里打开。每个账户的密码只保存在 Windows 凭据管理器中。 |
+| <img src="assets/readme/simge/cubuk.svg" width="40" align="left" alt=""> **常驻任务栏** | 每种连接都有自己的图标，位于每台显示器上“开始”按钮的左侧。点击打开，再点一次隐藏。 |
+| <img src="assets/readme/simge/dil.svg" width="40" align="left" alt=""> **六种语言** | English, 中文, हिन्दी, Español, Français, Türkçe。默认使用你的 Windows 语言。 |
+| <img src="assets/readme/simge/sir.svg" width="40" align="left" alt=""> **隐私从设计开始** | 仅限局域网，没有云端，不需要账户。每次会话都使用全新的密钥（ECDH P-256 + AES-256-GCM）；新设备需要在两边屏幕上确认。 |
+| <img src="assets/readme/simge/yeni.svg" width="40" align="left" alt=""> **自动更新** | 每个版本都经过签名；应用在替换自身之前会先校验签名。 |
 
-<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="点击 Mac 图标，Mac 会在屏幕底部中间打开；点击远程桌面图标，会打开电脑列表"></p>
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## 开始使用
 
 1. **Windows：**从[最新版本](../../releases/latest)下载 **`AynaMerkezi-Setup.exe`** 并运行。不需要管理员权限。*（安装程序没有代码签名，SmartScreen 可能会发出警告：更多信息 → 仍要运行。）*
 2. **Mac：**用同一版本中的 `AynaAjan.dmg` 安装 **Ayna**。在 系统设置 → 隐私与安全性 中允许 **录屏与系统录音** 和 **辅助功能**。菜单栏图标会显示这台 Mac 的 9 位代码。
 3. **连接：**点击 Windows 任务栏上的 **Mac** 图标，输入代码，按 **连接**。第一次连接时，两边屏幕会显示相同的 6 位校验码：在两边都确认即可。之后它们会自己找到对方。
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Mac 窗口
 
@@ -95,6 +104,8 @@
 | Ctrl+Alt+V | 剪贴板历史记录 |
 | Ctrl+Alt+O | 游戏模式 |
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## 远程桌面
 
 **远程桌面** 图标会打开你的 RDP 电脑列表。
@@ -111,6 +122,8 @@
 
 目标电脑需要开启远程桌面（Windows 专业版、企业版或 Server）。
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## 从 Windows 到 Windows
 
 像打开 Mac 一样打开同一网络中的另一台 Windows 电脑。Windows 家庭版同样可用，被查看电脑的屏幕保持开启。
@@ -124,6 +137,8 @@
 
 计划支持从 Mac 打开 Windows 电脑。
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## 安全
 
 - 只在你的局域网内工作。没有服务器，没有账户，没有遥测。
@@ -133,11 +148,15 @@
 
 协议细节写在 [`src/mac.rs`](src/mac.rs) 和 [`mac-agent/Sources/main.swift`](mac-agent/Sources/main.swift) 的开头。
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## 语言
 
 Windows：设置 → 语言（English, 中文, हिन्दी, Español, Français, Türkçe）。默认跟随 Windows 显示语言。Mac 助手跟随 macOS 的语言。
 
 翻译放在 [`src/i18n_data.rs`](src/i18n_data.rs) 中；只要有任何界面文字缺少翻译，测试就会失败。非常欢迎指正。
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## 自己构建
 
@@ -153,6 +172,8 @@ copy target\release\iphone-ayna.exe iPhoneAyna.exe
 - **CI：**每次推送到 `main` 都会构建两个应用、测试安装程序、为清单签名并发布 `vN`（[`build.yml`](.github/workflows/build.yml)）。
 
 日志：Windows 上为 `%TEMP%\iPhoneAyna.log`。文件名和路径沿用了项目早先的名字，这样已安装的副本才能继续更新。
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## 致谢
 

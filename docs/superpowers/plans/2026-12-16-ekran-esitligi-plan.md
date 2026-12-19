@@ -253,8 +253,15 @@ yine de DPI testleri eklendi.
 - Kullanıcı kararı: öteki ekranları elle kapatan köşe düğmesi → `MSG_PC_ONLY` (0x53), `PC_ONLY`, `pcdisplay::keep_one`.
   Düğmeyle, oturum bitince ya da o bilgisayar yerelde kullanılınca eski düzen döner. Gerçek çok monitörde denenmedi.
 
+## Tanıtım (2026-12-19)
+- Ortak dil: karanlık oda, ayna çizgisi, fener; Windows mavi (#6aaeff), Mac kehribar (#ffb169), ışık #ffe8ba.
+- `site/`: kütüphanesiz TR/EN sayfa; `.github/workflows/pages.yml` ile GitHub Pages'e çıkar (ilk kez için Pages'in "GitHub
+  Actions" kaynağıyla açılması gerekir). Site, README ve film değişikliği uygulama sürümü çıkarmaz (`paths-ignore`).
+- `tools/video/yap.py <klasör>`: 30 sn film (TR/EN); ses bu bilgisayarın sesleriyle, MP4 Chrome'un kodlayıcısıyla.
+  `--onizleme`: README önizlemesi ve paylaşım resmi. `tools/readme_gorsel.py`: README'nin SVG'leri.
+
 ## Sonraki Adım
-v55 yayında; "v55 sonrası" maddeleri yerelde, push onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
+v56 yayında; tanıtım işi yerelde, push ve GitHub Pages onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
 RDP tam ekranında köşe düğmeleri ve perde, RDP mini pencere, sabit çözünürlükte ölçekleme, RDP'ye dosya bırakma, geçiş
 tuşları, gösterge/simge/kart, gerçek kilit ve UAC, iki gerçek bilgisayar arasında ses/pano/dosya.
 Bilinen küçükler: RDP/Windows kayıtları sessiz; 25 MB üstü dosya yalnız Ctrl+V ile; kapalı ekran mini açılırken bir an büyük.

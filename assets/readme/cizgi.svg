@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 24" width="1280" height="24" role="presentation">
+  <defs>
+    <linearGradient id="c"><stop offset="0" stop-color="#8fa1a4" stop-opacity="0"/><stop offset=".5" stop-color="#8fa1a4" stop-opacity=".6"/><stop offset="1" stop-color="#8fa1a4" stop-opacity="0"/></linearGradient>
+    <radialGradient id="w"><stop offset="0" stop-color="#6aaeff"/><stop offset="1" stop-color="#6aaeff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="m"><stop offset="0" stop-color="#ffa14f"/><stop offset="1" stop-color="#ffa14f" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect y="11.5" width="1280" height="1" fill="url(#c)"/>
+  <ellipse cy="10.500" rx="150" ry="2.600" fill="url(#w)"><animate attributeName="cx" dur="9s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.5;1" keySplines=".45 0 .55 1;.45 0 .55 1" values="220;1060;220"/></ellipse>
+  <ellipse cy="13.500" rx="150" ry="2.600" fill="url(#m)"><animate attributeName="cx" dur="9s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.5;1" keySplines=".45 0 .55 1;.45 0 .55 1" values="1060;220;1060"/></ellipse>
+</svg>

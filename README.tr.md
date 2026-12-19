@@ -7,7 +7,7 @@
   <a href="README.tr.md"><img src="assets/readme/flags/tr.svg" width="30" alt="Türkçe" title="Türkçe"></a>
 </p>
 
-<p align="center"><img src="assets/logo.png" width="112" alt="Ayna logosu"></p>
+<p align="center"><a href="https://knutolof06.github.io/ayna-merkezi/"><img src="assets/readme/hero.svg" width="100%" alt="Ayna: çizginin üstünde Windows, yansıması Mac"></a></p>
 
 <h1 align="center">Ayna</h1>
 
@@ -17,34 +17,43 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img alt="Son sürüm" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=5a5be8"></a>
-  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1683ff">
-  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111827">
-  <img alt="Diller" src="https://img.shields.io/badge/languages-6-22c55e">
+  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>Web sitesi</b></a> &nbsp;·&nbsp; <a href="https://knutolof06.github.io/ayna-merkezi/#film"><b>30 saniyelik film</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Windows için indir</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac yardımcısı</b></a>
 </p>
 
-<p align="center"><img src="assets/readme/hero.svg" width="100%" alt="Ayna bu bilgisayarı bir Mac'e, başka Windows bilgisayarlarına ve Uzak Masaüstü makinelerine bağlar"></p>
+<p align="center">
+  <a href="../../releases/latest"><img alt="Son sürüm" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=ffe8ba&labelColor=0f1517"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-6aaeff?labelColor=0f1517">
+  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-ffb169?labelColor=0f1517">
+  <img alt="Diller" src="https://img.shields.io/badge/languages-6-d5dedf?labelColor=0f1517">
+</p>
 
 > **Ayna**, Türkçede bildiğimiz *ayna*; Hintçe ve Urducada *āīnā* (आईना) da aynı anlama gelir. Küçücük bir kelime, altı dilimizden ikisinde ortak.
+
+<p align="center">
+  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=tr#film"><img src="assets/readme/film.webp" width="100%" alt="Bir Windows masaüstü: görev çubuğu simgesi Mac'i açar, Windows'ta kopyalanan metin oraya yapıştırılır, bir dosya içine bırakılır"></a><br>
+  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=tr#film"><b>▶ 30 saniyelik seslendirmeli filmi izleyin</b></a>
+</p>
 
 ## Ne yapar
 
 | | |
 |---|---|
-| 🖥️ **Pencerede Mac** | Mac'inizin ekranı Windows'a anlık akar (H.264, 4K'da ise yaklaşık 100 fps için HEVC). Fare, klavye, pano, dosyalar ve ses iki yönlü çalışır. Mac'e uzak masaüstü sunucusu kurulmaz, menü çubuğunda küçük bir yardımcı çalışması yeter. |
-| 🗂️ **Derli toplu Uzak Masaüstü** | RDP hesaplarınız: açık olanlar canlı bir noktayla görünür, ağ taraması makineleri sizin yerinize bulur, Wake-on-LAN ile uyandırır. Oturumlar Mac gibi Ayna'nın kendi penceresinde açılır. Her hesap kendi parolasını Windows Kimlik Bilgileri Yöneticisi'nde saklar. |
-| 📍 **Görev çubuğunda durur** | Her bağlantı türünün, her monitörde Başlat'ın solunda kendi simgesi var. Açmak için tıklayın, gizlemek için bir daha tıklayın. |
-| 🌍 **Altı dil** | English, 中文, हिन्दी, Español, Français, Türkçe. Varsayılan olarak Windows'un dilini seçer. |
-| 🔒 **Gizlilik baştan düşünüldü** | Yalnız yerel ağ; bulut yok, hesap yok. Her oturum yeni anahtarlarla açılır (ECDH P-256 + AES-256-GCM); yeni cihazlar iki ekranda da onaylanır. |
-| 🔄 **Kendini günceller** | Her sürüm imzalıdır; uygulamalar kendilerini yenilemeden önce imzayı kontrol eder. |
+| <img src="assets/readme/simge/mac.svg" width="40" align="left" alt=""> **Pencerede Mac** | Mac'inizin ekranı Windows'a anlık akar (H.264, 4K'da ise yaklaşık 100 fps için HEVC). Fare, klavye, pano, dosyalar ve ses iki yönlü çalışır. Mac'e uzak masaüstü sunucusu kurulmaz, menü çubuğunda küçük bir yardımcı çalışması yeter. |
+| <img src="assets/readme/simge/uzak.svg" width="40" align="left" alt=""> **Derli toplu Uzak Masaüstü** | RDP hesaplarınız: açık olanlar canlı bir noktayla görünür, ağ taraması makineleri sizin yerinize bulur, Wake-on-LAN ile uyandırır. Oturumlar Mac gibi Ayna'nın kendi penceresinde açılır. Her hesap kendi parolasını Windows Kimlik Bilgileri Yöneticisi'nde saklar. |
+| <img src="assets/readme/simge/cubuk.svg" width="40" align="left" alt=""> **Görev çubuğunda durur** | Her bağlantı türünün, her monitörde Başlat'ın solunda kendi simgesi var. Açmak için tıklayın, gizlemek için bir daha tıklayın. |
+| <img src="assets/readme/simge/dil.svg" width="40" align="left" alt=""> **Altı dil** | English, 中文, हिन्दी, Español, Français, Türkçe. Varsayılan olarak Windows'un dilini seçer. |
+| <img src="assets/readme/simge/sir.svg" width="40" align="left" alt=""> **Gizlilik baştan düşünüldü** | Yalnız yerel ağ; bulut yok, hesap yok. Her oturum yeni anahtarlarla açılır (ECDH P-256 + AES-256-GCM); yeni cihazlar iki ekranda da onaylanır. |
+| <img src="assets/readme/simge/yeni.svg" width="40" align="left" alt=""> **Kendini günceller** | Her sürüm imzalıdır; uygulamalar kendilerini yenilemeden önce imzayı kontrol eder. |
 
-<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Mac simgesine tıklayınca Mac ekranın alt ortasında açılır; Uzak Masaüstü simgesine tıklayınca bilgisayar listesi açılır"></p>
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Başlarken
 
 1. **Windows:** [son sürümden](../../releases/latest) **`AynaMerkezi-Setup.exe`** dosyasını indirip çalıştırın. Yönetici izni gerekmez. *(Kurulum programı kod imzalı olmadığı için SmartScreen uyarı verebilir: Ek bilgi → Yine de çalıştır.)*
 2. **Mac:** aynı sürümdeki `AynaAjan.dmg` ile **Ayna**'yı kurun. Sistem Ayarları → Gizlilik ve Güvenlik'te **Ekran Kaydı** ve **Erişilebilirlik** izinlerini verin. Menü çubuğundaki simge Mac'in 9 haneli kodunu gösterir.
 3. **Bağlanın:** Windows görev çubuğundaki **Mac** simgesine tıklayın, kodu yazın, **Bağlan**'a basın. İlk seferde iki ekranda da aynı 6 haneli doğrulama kodu çıkar: iki tarafta da onaylayın. Sonrasında birbirlerini kendileri bulurlar.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Mac penceresi
 
@@ -95,6 +104,8 @@
 | Ctrl+Alt+V | Pano geçmişi |
 | Ctrl+Alt+O | Oyun modu |
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Uzak Masaüstü
 
 **Uzak Masaüstü** simgesi RDP makinelerinizin listesini açar.
@@ -111,6 +122,8 @@
 
 Hedef bilgisayarda Uzak Masaüstü açık olmalıdır (Windows Pro, Enterprise ya da Server).
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Windows'tan Windows'a
 
 Aynı ağdaki başka bir Windows bilgisayarı Mac'i açtığınız gibi açın. Windows Home da olur; baktığınız bilgisayarın ekranı açık kalır.
@@ -124,6 +137,8 @@ Aynı ağdaki başka bir Windows bilgisayarı Mac'i açtığınız gibi açın. 
 
 Mac'ten bir Windows bilgisayarı açmak planda.
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Güvenlik
 
 - Yalnız yerel ağınızda çalışır. Sunucu yok, hesap yok, telemetri yok.
@@ -133,11 +148,15 @@ Mac'ten bir Windows bilgisayarı açmak planda.
 
 Protokolün ayrıntıları [`src/mac.rs`](src/mac.rs) ve [`mac-agent/Sources/main.swift`](mac-agent/Sources/main.swift) dosyalarının başında anlatılıyor.
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Diller
 
 Windows: Ayarlar → Dil (English, 中文, हिन्दी, Español, Français, Türkçe). Varsayılan dil Windows'un görüntü dilini izler. Mac yardımcısı macOS'un dilini izler.
 
 Çeviriler [`src/i18n_data.rs`](src/i18n_data.rs) dosyasında; arayüzdeki herhangi bir metnin çevirisi eksikse bir test başarısız olur. Düzeltmelerinizi memnuniyetle bekliyoruz.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Kendiniz derleyin
 
@@ -153,6 +172,8 @@ copy target\release\iphone-ayna.exe iPhoneAyna.exe
 - **CI:** `main`'e yapılan her push iki uygulamayı derler, kurulum programını test eder, manifest'i imzalar ve `vN` sürümünü yayımlar ([`build.yml`](.github/workflows/build.yml)).
 
 Günlükler: Windows'ta `%TEMP%\iPhoneAyna.log`. Dosya adları ve yollar projenin eski adını taşır; böylece kurulu kopyalar güncellenmeye devam eder.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Teşekkürler
 

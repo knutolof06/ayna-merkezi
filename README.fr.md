@@ -7,7 +7,7 @@
   <a href="README.tr.md"><img src="assets/readme/flags/tr.svg" width="30" alt="Türkçe" title="Türkçe"></a>
 </p>
 
-<p align="center"><img src="assets/logo.png" width="112" alt="Logo d'Ayna"></p>
+<p align="center"><a href="https://knutolof06.github.io/ayna-merkezi/"><img src="assets/readme/hero.svg" width="100%" alt="Ayna : Windows au-dessus de la ligne du miroir, son reflet est le Mac"></a></p>
 
 <h1 align="center">Ayna</h1>
 
@@ -17,34 +17,43 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img alt="Dernière version" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=5a5be8"></a>
-  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1683ff">
-  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111827">
-  <img alt="Langues" src="https://img.shields.io/badge/languages-6-22c55e">
+  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>Site web</b></a> &nbsp;·&nbsp; <a href="https://knutolof06.github.io/ayna-merkezi/#film"><b>Film de 30 secondes</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Télécharger pour Windows</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Assistant Mac</b></a>
 </p>
 
-<p align="center"><img src="assets/readme/hero.svg" width="100%" alt="Ayna relie ce PC à un Mac, à d'autres PC Windows et à des hôtes Bureau à distance"></p>
+<p align="center">
+  <a href="../../releases/latest"><img alt="Dernière version" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=ffe8ba&labelColor=0f1517"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-6aaeff?labelColor=0f1517">
+  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-ffb169?labelColor=0f1517">
+  <img alt="Langues" src="https://img.shields.io/badge/languages-6-d5dedf?labelColor=0f1517">
+</p>
 
 > **Ayna** veut dire *miroir* en turc, et *āīnā* (आईना) veut dire la même chose en hindi et en ourdou. Un petit mot, partagé par deux de nos six langues.
+
+<p align="center">
+  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><img src="assets/readme/film.webp" width="100%" alt="Un bureau Windows : l'icône de la barre des tâches ouvre le Mac, un texte copié sous Windows y est collé et un fichier y est déposé"></a><br>
+  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><b>▶ Regardez le film de 30 secondes avec le son (en anglais)</b></a>
+</p>
 
 ## Ce qu'il fait
 
 | | |
 |---|---|
-| 🖥️ **Le Mac dans une fenêtre** | L'écran de votre Mac arrive sur Windows en temps réel (H.264, ou HEVC en 4K pour environ 100 fps). Souris, clavier, presse-papiers, fichiers et son passent dans les deux sens. Aucun serveur de bureau à distance sur le Mac, juste un petit assistant dans la barre des menus. |
-| 🗂️ **Le Bureau à distance, bien rangé** | Vos comptes RDP avec un point qui indique en direct si les machines sont en ligne, une analyse du réseau qui les trouve pour vous et le Wake-on-LAN. Les sessions s'ouvrent dans la fenêtre d'Ayna, comme le Mac. Chaque compte garde son propre mot de passe dans le Gestionnaire d'identification de Windows. |
-| 📍 **Il vit dans la barre des tâches** | Chaque type de connexion a sa propre icône à gauche du bouton Démarrer, sur chaque écran. Un clic pour ouvrir, un autre pour masquer. |
-| 🌍 **Six langues** | English, 中文, हिन्दी, Español, Français, Türkçe. Il prend par défaut la langue de Windows. |
-| 🔒 **Privé par conception** | Réseau local uniquement : pas de cloud, pas de compte. Chaque session utilise des clés neuves (ECDH P-256 + AES-256-GCM) ; les nouveaux appareils sont approuvés sur les deux écrans. |
-| 🔄 **Il se met à jour tout seul** | Chaque version est signée ; les applications vérifient la signature avant de se remplacer. |
+| <img src="assets/readme/simge/mac.svg" width="40" align="left" alt=""> **Le Mac dans une fenêtre** | L'écran de votre Mac arrive sur Windows en temps réel (H.264, ou HEVC en 4K pour environ 100 fps). Souris, clavier, presse-papiers, fichiers et son passent dans les deux sens. Aucun serveur de bureau à distance sur le Mac, juste un petit assistant dans la barre des menus. |
+| <img src="assets/readme/simge/uzak.svg" width="40" align="left" alt=""> **Le Bureau à distance, bien rangé** | Vos comptes RDP avec un point qui indique en direct si les machines sont en ligne, une analyse du réseau qui les trouve pour vous et le Wake-on-LAN. Les sessions s'ouvrent dans la fenêtre d'Ayna, comme le Mac. Chaque compte garde son propre mot de passe dans le Gestionnaire d'identification de Windows. |
+| <img src="assets/readme/simge/cubuk.svg" width="40" align="left" alt=""> **Il vit dans la barre des tâches** | Chaque type de connexion a sa propre icône à gauche du bouton Démarrer, sur chaque écran. Un clic pour ouvrir, un autre pour masquer. |
+| <img src="assets/readme/simge/dil.svg" width="40" align="left" alt=""> **Six langues** | English, 中文, हिन्दी, Español, Français, Türkçe. Il prend par défaut la langue de Windows. |
+| <img src="assets/readme/simge/sir.svg" width="40" align="left" alt=""> **Privé par conception** | Réseau local uniquement : pas de cloud, pas de compte. Chaque session utilise des clés neuves (ECDH P-256 + AES-256-GCM) ; les nouveaux appareils sont approuvés sur les deux écrans. |
+| <img src="assets/readme/simge/yeni.svg" width="40" align="left" alt=""> **Il se met à jour tout seul** | Chaque version est signée ; les applications vérifient la signature avant de se remplacer. |
 
-<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Un clic sur l'icône du Mac ouvre le Mac en bas au milieu de l'écran ; un clic sur l'icône Bureau à distance ouvre la liste des PC"></p>
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Pour commencer
 
 1. **Windows :** téléchargez **`AynaMerkezi-Setup.exe`** depuis la [dernière version](../../releases/latest) et lancez-le. Aucun droit administrateur n'est nécessaire. *(SmartScreen peut afficher un avertissement, car l'installateur n'a pas de signature de code : Informations complémentaires → Exécuter quand même.)*
 2. **Mac :** installez **Ayna** à partir de `AynaAjan.dmg`, dans la même version. Dans Réglages Système → Confidentialité et sécurité, autorisez **Enregistrement de l'écran** et **Accessibilité**. L'icône de la barre des menus affiche le code à 9 chiffres du Mac.
 3. **Connexion :** cliquez sur l'icône **Mac** de la barre des tâches Windows, saisissez le code, appuyez sur **Connecter**. La première fois, les deux écrans affichent le même code de vérification à 6 chiffres : approuvez-le des deux côtés. Ensuite, ils se retrouvent tout seuls.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## La fenêtre du Mac
 
@@ -95,6 +104,8 @@
 | Ctrl+Alt+V | Historique du Presse-papiers |
 | Ctrl+Alt+O | Mode jeu |
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Bureau à distance
 
 L'icône **Bureau à distance** ouvre la liste de vos machines RDP.
@@ -111,6 +122,8 @@ L'icône **Bureau à distance** ouvre la liste de vos machines RDP.
 
 Le PC cible doit avoir le Bureau à distance activé (Windows Professionnel, Entreprise ou Server).
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## De Windows à Windows
 
 Ouvrez un autre PC Windows du même réseau comme vous ouvrez le Mac. Windows Famille convient aussi, et l'écran du PC que vous regardez reste allumé.
@@ -124,6 +137,8 @@ Ouvrez un autre PC Windows du même réseau comme vous ouvrez le Mac. Windows Fa
 
 Ouvrir un PC Windows depuis le Mac est prévu.
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Sécurité
 
 - Fonctionne uniquement sur votre réseau local. Pas de serveur, pas de compte, pas de télémétrie.
@@ -133,11 +148,15 @@ Ouvrir un PC Windows depuis le Mac est prévu.
 
 Les détails du protocole se trouvent en tête de [`src/mac.rs`](src/mac.rs) et de [`mac-agent/Sources/main.swift`](mac-agent/Sources/main.swift).
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Langues
 
 Windows : Paramètres → Langue (English, 中文, हिन्दी, Español, Français, Türkçe). Par défaut, elle suit la langue d'affichage de Windows. L'assistant Mac suit la langue de macOS.
 
 Les traductions se trouvent dans [`src/i18n_data.rs`](src/i18n_data.rs) ; un test échoue s'il manque la traduction d'un texte de l'interface. Les corrections sont les bienvenues.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Le compiler vous-même
 
@@ -153,6 +172,8 @@ copy target\release\iphone-ayna.exe iPhoneAyna.exe
 - **CI :** chaque push sur `main` compile les deux applications, teste l'installateur, signe le manifeste et publie `vN` ([`build.yml`](.github/workflows/build.yml)).
 
 Journaux : `%TEMP%\iPhoneAyna.log` sous Windows. Les noms de fichiers et les chemins gardent l'ancien nom du projet pour que les copies installées continuent de se mettre à jour.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Remerciements
 

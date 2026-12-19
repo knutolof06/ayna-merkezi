@@ -1,106 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="Ayna Merkezi: one Windows PC reaching a Mac, another Windows PC and Remote Desktop hosts">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 560" width="1280" height="560" role="img" aria-label="Ayna: the Windows pointer moves with a light above the mirror line, its reflection below is the Mac pointer">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0b1220"/>
-      <stop offset="1" stop-color="#131a35"/>
-    </linearGradient>
-    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#1683ff"/>
-      <stop offset="1" stop-color="#5a5be8"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#3b82f6" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#3b82f6" stop-opacity="0"/>
-    </radialGradient>
-    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
-      <feGaussianBlur stdDeviation="3"/>
-    </filter>
-    <path id="toMac" d="M480 190 C 400 120, 300 100, 200 112"/>
-    <path id="toPc" d="M480 190 C 560 120, 660 100, 760 112"/>
-    <path id="toRdp" d="M480 190 C 480 250, 480 270, 480 286"/>
+    <radialGradient id="hale"><stop offset="0" stop-color="#ffe8ba" stop-opacity=".2"/><stop offset=".45" stop-color="#ffe8ba" stop-opacity=".06"/><stop offset="1" stop-color="#ffe8ba" stop-opacity="0"/></radialGradient>
+    <radialGradient id="isik"><stop offset=".1" stop-color="#fff"/><stop offset=".5" stop-color="#777"/><stop offset="1" stop-color="#000"/></radialGradient>
+    <linearGradient id="gumus" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f7fbfb"/><stop offset=".35" stop-color="#9fb0b2"/><stop offset=".55" stop-color="#fff"/><stop offset="1" stop-color="#8fa1a4"/></linearGradient>
+    <linearGradient id="sonum" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset="1" stop-color="#fff" stop-opacity=".3"/></linearGradient>
+    <linearGradient id="cizgi"><stop offset="0" stop-color="#d5dedf" stop-opacity="0"/><stop offset=".5" stop-color="#d5dedf" stop-opacity=".35"/><stop offset="1" stop-color="#d5dedf" stop-opacity="0"/></linearGradient>
+    <radialGradient id="parilti"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <mask id="fener" maskUnits="userSpaceOnUse" x="0" y="0" width="1280" height="560"><circle r="340" fill="url(#isik)"><animate attributeName="cx" dur="13s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.17;.34;.52;.68;.84;1" keySplines=".45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1" values="150;420;700;1120;860;520;150"/><animate attributeName="cy" dur="13s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.17;.34;.52;.68;.84;1" keySplines=".45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1" values="210;120;225;130;60;200;210"/></circle></mask>
+    <mask id="dip" maskUnits="userSpaceOnUse" x="0" y="292" width="1280" height="268"><rect y="292" width="1280" height="268" fill="url(#sonum)"/></mask>
+    <filter id="su" x="-3%" y="-10%" width="106%" height="120%"><feTurbulence type="fractalNoise" baseFrequency=".004 .04" numOctaves="1" seed="7"/><feDisplacementMap in="SourceGraphic" scale="9" xChannelSelector="R" yChannelSelector="G"><animate attributeName="scale" dur="5s" repeatCount="indefinite" values="6;15;6"/></feDisplacementMap><feGaussianBlur stdDeviation=".7"/></filter>
+    <clipPath id="kose"><rect width="1280" height="560" rx="22"/></clipPath>
+    <clipPath id="ustkirp"><rect width="1280" height="292"/></clipPath>
+    <style>.harf{fill:none;stroke-width:24;stroke-miterlimit:8}</style>
   </defs>
-
-  <rect width="960" height="360" rx="24" fill="url(#bg)"/>
-
-  <!-- yıldız tozu -->
-  <g fill="#9fb4ff" opacity="0.35">
-    <circle cx="80" cy="50" r="1.2"><animate attributeName="opacity" values="0.2;1;0.2" dur="4s" repeatCount="indefinite"/></circle>
-    <circle cx="890" cy="70" r="1.4"><animate attributeName="opacity" values="1;0.2;1" dur="5s" repeatCount="indefinite"/></circle>
-    <circle cx="640" cy="40" r="1"><animate attributeName="opacity" values="0.3;1;0.3" dur="3.2s" repeatCount="indefinite"/></circle>
-    <circle cx="300" cy="320" r="1.2"><animate attributeName="opacity" values="1;0.3;1" dur="4.6s" repeatCount="indefinite"/></circle>
-    <circle cx="860" cy="300" r="1"><animate attributeName="opacity" values="0.2;0.9;0.2" dur="3.8s" repeatCount="indefinite"/></circle>
-    <circle cx="120" cy="290" r="1.3"><animate attributeName="opacity" values="0.9;0.2;0.9" dur="5.4s" repeatCount="indefinite"/></circle>
-  </g>
-
-  <!-- bağlantı çizgileri -->
-  <g fill="none" stroke="#2f4a8a" stroke-width="2" stroke-dasharray="4 7">
-    <use href="#toMac"/>
-    <use href="#toPc"/>
-    <use href="#toRdp"/>
-  </g>
-
-  <!-- akan veri -->
-  <g filter="url(#soft)">
-    <circle r="5" fill="#60a5fa"><animateMotion dur="2.4s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#toMac"/></animateMotion></circle>
-    <circle r="5" fill="#a78bfa"><animateMotion dur="2.4s" begin="0.8s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#toPc"/></animateMotion></circle>
-    <circle r="5" fill="#34d399"><animateMotion dur="1.6s" begin="0.4s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#toRdp"/></animateMotion></circle>
-  </g>
-  <g>
-    <circle r="3" fill="#e0ecff"><animateMotion dur="2.4s" begin="1.2s" repeatCount="indefinite"><mpath href="#toMac"/></animateMotion></circle>
-    <circle r="3" fill="#ede9fe"><animateMotion dur="2.4s" begin="2s" repeatCount="indefinite"><mpath href="#toPc"/></animateMotion></circle>
-  </g>
-
-  <!-- merkez: bu bilgisayar -->
-  <circle cx="480" cy="190" r="70" fill="url(#glow)">
-    <animate attributeName="r" values="62;78;62" dur="3s" repeatCount="indefinite"/>
-  </circle>
-  <g transform="translate(432 150)">
-    <rect width="96" height="64" rx="8" fill="url(#brand)"/>
-    <rect x="8" y="8" width="80" height="48" rx="3" fill="#0b1220" opacity="0.35"/>
-    <!-- Windows logosu -->
-    <g transform="translate(36 19)" fill="#ffffff">
-      <rect width="11" height="11" rx="1"/><rect x="13" width="11" height="11" rx="1"/>
-      <rect y="13" width="11" height="11" rx="1"/><rect x="13" y="13" width="11" height="11" rx="1"/>
+  <g clip-path="url(#kose)">
+    <rect width="1280" height="560" fill="#0a0e0f"/>
+    <g clip-path="url(#ustkirp)">
+      <g id="yari">
+        <circle r="430" fill="url(#hale)"><animate attributeName="cx" dur="13s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.17;.34;.52;.68;.84;1" keySplines=".45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1" values="150;420;700;1120;860;520;150"/><animate attributeName="cy" dur="13s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.17;.34;.52;.68;.84;1" keySplines=".45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1" values="210;120;225;130;60;200;210"/></circle>
+        <path d="M20 236 114 20l94 216M272 4l92 116L456 4M364 112v124M548 236V30l160 180V4M772 236 866 20l94 216" transform="translate(230.0 75.2) scale(0.8367)" class="harf" stroke="#1c2628"/>
+        <g mask="url(#fener)"><path d="M20 236 114 20l94 216M272 4l92 116L456 4M364 112v124M548 236V30l160 180V4M772 236 866 20l94 216" transform="translate(230.0 75.2) scale(0.8367)" class="harf" stroke="url(#gumus)"/></g>
+      </g>
+      <g mask="url(#fener)" fill="#6aaeff" font-family="ui-monospace, Consolas, Menlo, monospace" font-size="17"><text x="96" y="96">Ctrl + C</text><text x="232" y="60">Explorer</text><text x="424" y="48">Ctrl + Z</text><text x="652" y="62">Taskbar</text><text x="880" y="44">Delete</text><text x="1078" y="74">Ctrl + V</text><text x="1120" y="190">C:\Users</text><text x="112" y="206">Alt</text></g>
     </g>
-    <rect x="-8" y="66" width="112" height="7" rx="3.5" fill="#5a6ea8"/>
-  </g>
-
-  <!-- Mac -->
-  <g transform="translate(140 72)">
-    <rect width="120" height="78" rx="9" fill="#1e293b" stroke="#60a5fa" stroke-width="2"/>
-    <rect x="9" y="9" width="102" height="60" rx="4" fill="#0f172a"/>
-    <path d="M66 26c-3 0-5 2-7 2s-4-2-7-2c-4 0-7 3-7 9 0 7 5 14 8 14 2 0 3-1 6-1s4 1 6 1c3 0 7-6 8-11-4-2-5-7-2-10-2-1-3-2-5-2zm-3-4c2-2 2-4 2-5-2 0-4 1-5 3-1 1-2 3-1 4 1 0 3-1 4-2z" fill="#e2e8f0"/>
-    <rect x="50" y="78" width="20" height="10" fill="#334155"/>
-    <rect x="36" y="88" width="48" height="5" rx="2.5" fill="#475569"/>
-  </g>
-  <text x="200" y="190" text-anchor="middle" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#93c5fd">Mac</text>
-
-  <!-- Windows PC -->
-  <g transform="translate(700 72)">
-    <rect width="120" height="78" rx="9" fill="#1e293b" stroke="#a78bfa" stroke-width="2"/>
-    <rect x="9" y="9" width="102" height="60" rx="4" fill="#0f172a"/>
-    <g transform="translate(48 27)" fill="#c4b5fd">
-      <rect width="11" height="11" rx="1"/><rect x="13" width="11" height="11" rx="1"/>
-      <rect y="13" width="11" height="11" rx="1"/><rect x="13" y="13" width="11" height="11" rx="1"/>
+    <g mask="url(#dip)">
+      <g transform="matrix(1 0 0 -1 0 584)">
+        <use href="#yari" filter="url(#su)"/>
+        <g mask="url(#fener)" fill="#ffb169" font-family="ui-monospace, Consolas, Menlo, monospace" font-size="17"><text transform="translate(96 96) scale(1 -1)">⌘ C</text><text transform="translate(232 60) scale(1 -1)">Finder</text><text transform="translate(424 48) scale(1 -1)">⌘ Z</text><text transform="translate(652 62) scale(1 -1)">Dock</text><text transform="translate(880 44) scale(1 -1)">⌘ ⌫</text><text transform="translate(1078 74) scale(1 -1)">⌘ V</text><text transform="translate(1120 190) scale(1 -1)">~/</text><text transform="translate(112 206) scale(1 -1)">⌥</text></g>
+      </g>
     </g>
-    <rect x="50" y="78" width="20" height="10" fill="#334155"/>
-    <rect x="36" y="88" width="48" height="5" rx="2.5" fill="#475569"/>
+    <rect y="291" width="1280" height="1.5" fill="url(#cizgi)"/>
+    <ellipse cy="292" rx="260" ry="2" fill="url(#parilti)"><animate attributeName="cx" dur="13s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.17;.34;.52;.68;.84;1" keySplines=".45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1" values="150;420;700;1120;860;520;150"/></ellipse>
+    <g><animateTransform attributeName="transform" type="translate" dur="13s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.17;.34;.52;.68;.84;1" keySplines=".45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1" values="150 210;420 120;700 225;1120 130;860 60;520 200;150 210"/><path d="M2 2v25l6-6 4.4 10.4 4.6-2L12.6 19H21z" transform="scale(1.25)" fill="#fff" stroke="#111" stroke-width="1.6"/></g>
+    <g transform="matrix(1 0 0 -1 0 584)" opacity=".9"><g><animateTransform attributeName="transform" type="translate" dur="13s" repeatCount="indefinite" calcMode="spline" keyTimes="0;.17;.34;.52;.68;.84;1" keySplines=".45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1;.45 0 .55 1" values="150 210;420 120;700 225;1120 130;860 60;520 200;150 210"/><path d="M2 2v25l6-6 4.4 10.4 4.6-2L12.6 19H21z" transform="scale(1.25 -1.25)" fill="#111" stroke="#fff" stroke-width="1.8"/></g></g>
   </g>
-  <text x="760" y="190" text-anchor="middle" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#c4b5fd">Windows PC</text>
-
-  <!-- RDP sunucusu -->
-  <g transform="translate(436 286)">
-    <rect width="88" height="22" rx="5" fill="#1e293b" stroke="#34d399" stroke-width="2"/>
-    <rect x="0" y="26" width="88" height="22" rx="5" fill="#1e293b" stroke="#34d399" stroke-width="2" opacity="0.7"/>
-    <circle cx="12" cy="11" r="3" fill="#34d399"><animate attributeName="opacity" values="1;0.2;1" dur="1.2s" repeatCount="indefinite"/></circle>
-    <circle cx="12" cy="37" r="3" fill="#34d399" opacity="0.7"><animate attributeName="opacity" values="0.2;1;0.2" dur="1.2s" repeatCount="indefinite"/></circle>
-    <rect x="24" y="8" width="52" height="6" rx="3" fill="#334155"/>
-    <rect x="24" y="34" width="52" height="6" rx="3" fill="#334155"/>
-  </g>
-  <text x="560" y="304" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#6ee7b7">Remote Desktop</text>
-
-  <!-- başlık -->
-  <text x="40" y="270" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="34" font-weight="700" fill="#f8fafc">Ayna</text>
-  <text x="40" y="298" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#94a3b8">Every screen on your desk,</text>
-  <text x="40" y="318" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="15" fill="#94a3b8">one click from the taskbar.</text>
 </svg>

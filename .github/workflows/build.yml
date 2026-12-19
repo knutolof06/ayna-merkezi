@@ -9,6 +9,8 @@ name: Build
 on:
   push:
     branches: [main]
+    # Nothing here is part of the apps: no new version for it.
+    paths-ignore: ["**.md", "docs/**", "site/**", "assets/readme/**", "tools/video/**", "tools/readme_gorsel.py", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:

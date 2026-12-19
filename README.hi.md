@@ -7,7 +7,7 @@
   <a href="README.tr.md"><img src="assets/readme/flags/tr.svg" width="30" alt="Türkçe" title="Türkçe"></a>
 </p>
 
-<p align="center"><img src="assets/logo.png" width="112" alt="Ayna का लोगो"></p>
+<p align="center"><a href="https://knutolof06.github.io/ayna-merkezi/"><img src="assets/readme/hero.svg" width="100%" alt="Ayna: आईने की रेखा के ऊपर Windows, उसका प्रतिबिंब Mac"></a></p>
 
 <h1 align="center">Ayna</h1>
 
@@ -17,34 +17,43 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img alt="नवीनतम रिलीज़" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=5a5be8"></a>
-  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1683ff">
-  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111827">
-  <img alt="भाषाएँ" src="https://img.shields.io/badge/languages-6-22c55e">
+  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>वेबसाइट</b></a> &nbsp;·&nbsp; <a href="https://knutolof06.github.io/ayna-merkezi/#film"><b>30 सेकंड की फ़िल्म</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Windows के लिए डाउनलोड</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac सहायक</b></a>
 </p>
 
-<p align="center"><img src="assets/readme/hero.svg" width="100%" alt="Ayna इस PC को एक Mac, दूसरे Windows PC और रिमोट डेस्कटॉप होस्ट से जोड़ता है"></p>
+<p align="center">
+  <a href="../../releases/latest"><img alt="नवीनतम रिलीज़" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=ffe8ba&labelColor=0f1517"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-6aaeff?labelColor=0f1517">
+  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-ffb169?labelColor=0f1517">
+  <img alt="भाषाएँ" src="https://img.shields.io/badge/languages-6-d5dedf?labelColor=0f1517">
+</p>
 
 > **Ayna** तुर्की में *आईना* को कहते हैं, और हिन्दी व उर्दू में *āīnā* (आईना) का भी यही अर्थ है। एक छोटा-सा शब्द, जो हमारी छह में से दो भाषाओं का साझा है। यहाँ यह नाम शायद आपको पहले से अपना-सा लगे।
+
+<p align="center">
+  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><img src="assets/readme/film.webp" width="100%" alt="एक Windows डेस्कटॉप: टास्कबार आइकन Mac खोलता है, Windows में कॉपी किया गया टेक्स्ट वहाँ पेस्ट होता है और एक फ़ाइल उसमें छोड़ी जाती है"></a><br>
+  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><b>▶ आवाज़ के साथ 30 सेकंड की फ़िल्म देखें (अंग्रेज़ी में)</b></a>
+</p>
 
 ## यह क्या करता है
 
 | | |
 |---|---|
-| 🖥️ **विंडो में Mac** | आपके Mac की स्क्रीन रियल टाइम में Windows पर आती है (H.264, या 4K पर लगभग 100 fps के लिए HEVC)। माउस, कीबोर्ड, क्लिपबोर्ड, फ़ाइलें और आवाज़ दोनों तरफ़ चलती हैं। Mac पर कोई रिमोट डेस्कटॉप सर्वर नहीं, बस मेन्यू बार में एक छोटा-सा सहायक। |
-| 🗂️ **व्यवस्थित रिमोट डेस्कटॉप** | आपके RDP खाते, जिनमें ऑनलाइन होने का लाइव बिंदु दिखता है; नेटवर्क स्कैन मशीनें आपके लिए ढूँढ देता है, और Wake-on-LAN है। सेशन Mac की तरह Ayna की अपनी विंडो में खुलते हैं। हर खाता अपना पासवर्ड Windows क्रेडेंशियल मैनेजर में रखता है। |
-| 📍 **टास्कबार पर रहता है** | हर तरह के कनेक्शन का अपना आइकन है, हर मॉनिटर पर Start के बाईं ओर। खोलने के लिए क्लिक करें, छिपाने के लिए फिर क्लिक करें। |
-| 🌍 **छह भाषाएँ** | English, 中文, हिन्दी, Español, Français, Türkçe। डिफ़ॉल्ट रूप से आपकी Windows भाषा चुनता है। |
-| 🔒 **शुरू से ही निजी** | केवल लोकल नेटवर्क, कोई क्लाउड नहीं, कोई अकाउंट नहीं। हर सत्र नई कुंजियों का उपयोग करता है (ECDH P-256 + AES-256-GCM); नए डिवाइस दोनों स्क्रीन पर मंज़ूर किए जाते हैं। |
-| 🔄 **ख़ुद अपडेट होता है** | हर रिलीज़ पर हस्ताक्षर होते हैं; ऐप ख़ुद को बदलने से पहले हस्ताक्षर जाँचते हैं। |
+| <img src="assets/readme/simge/mac.svg" width="40" align="left" alt=""> **विंडो में Mac** | आपके Mac की स्क्रीन रियल टाइम में Windows पर आती है (H.264, या 4K पर लगभग 100 fps के लिए HEVC)। माउस, कीबोर्ड, क्लिपबोर्ड, फ़ाइलें और आवाज़ दोनों तरफ़ चलती हैं। Mac पर कोई रिमोट डेस्कटॉप सर्वर नहीं, बस मेन्यू बार में एक छोटा-सा सहायक। |
+| <img src="assets/readme/simge/uzak.svg" width="40" align="left" alt=""> **व्यवस्थित रिमोट डेस्कटॉप** | आपके RDP खाते, जिनमें ऑनलाइन होने का लाइव बिंदु दिखता है; नेटवर्क स्कैन मशीनें आपके लिए ढूँढ देता है, और Wake-on-LAN है। सेशन Mac की तरह Ayna की अपनी विंडो में खुलते हैं। हर खाता अपना पासवर्ड Windows क्रेडेंशियल मैनेजर में रखता है। |
+| <img src="assets/readme/simge/cubuk.svg" width="40" align="left" alt=""> **टास्कबार पर रहता है** | हर तरह के कनेक्शन का अपना आइकन है, हर मॉनिटर पर Start के बाईं ओर। खोलने के लिए क्लिक करें, छिपाने के लिए फिर क्लिक करें। |
+| <img src="assets/readme/simge/dil.svg" width="40" align="left" alt=""> **छह भाषाएँ** | English, 中文, हिन्दी, Español, Français, Türkçe। डिफ़ॉल्ट रूप से आपकी Windows भाषा चुनता है। |
+| <img src="assets/readme/simge/sir.svg" width="40" align="left" alt=""> **शुरू से ही निजी** | केवल लोकल नेटवर्क, कोई क्लाउड नहीं, कोई अकाउंट नहीं। हर सत्र नई कुंजियों का उपयोग करता है (ECDH P-256 + AES-256-GCM); नए डिवाइस दोनों स्क्रीन पर मंज़ूर किए जाते हैं। |
+| <img src="assets/readme/simge/yeni.svg" width="40" align="left" alt=""> **ख़ुद अपडेट होता है** | हर रिलीज़ पर हस्ताक्षर होते हैं; ऐप ख़ुद को बदलने से पहले हस्ताक्षर जाँचते हैं। |
 
-<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Mac आइकन पर क्लिक करने से Mac स्क्रीन के नीचे बीच में खुलता है; रिमोट डेस्कटॉप आइकन पर क्लिक करने से PC की सूची खुलती है"></p>
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## शुरू करें
 
 1. **Windows:** [नवीनतम रिलीज़](../../releases/latest) से **`AynaMerkezi-Setup.exe`** डाउनलोड करके चलाएँ। एडमिन अधिकार की ज़रूरत नहीं। *(इंस्टॉलर पर कोड-साइनिंग नहीं है, इसलिए SmartScreen चेतावनी दे सकता है: अधिक जानकारी → फिर भी चलाएँ।)*
 2. **Mac:** उसी रिलीज़ की `AynaAjan.dmg` से **Ayna** इंस्टॉल करें। सिस्टम सेटिंग्ज़ → गोपनीयता और सुरक्षा में **स्क्रीन रिकॉर्डिंग** और **ऐक्सेसिबिलिटी** की अनुमति दें। मेन्यू बार का आइकन Mac का 9 अंकों का कोड दिखाता है।
 3. **कनेक्ट करें:** Windows टास्कबार पर **Mac** आइकन पर क्लिक करें, कोड लिखें और **कनेक्ट करें** दबाएँ। पहली बार दोनों स्क्रीन पर एक ही 6 अंकों का जाँच कोड दिखेगा: दोनों तरफ़ उसे मंज़ूर करें। उसके बाद दोनों एक-दूसरे को ख़ुद ढूँढ लेते हैं।
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Mac विंडो
 
@@ -95,6 +104,8 @@
 | Ctrl+Alt+V | क्लिपबोर्ड इतिहास |
 | Ctrl+Alt+O | गेम मोड |
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## रिमोट डेस्कटॉप
 
 **रिमोट डेस्कटॉप** आइकन आपकी RDP मशीनों की सूची खोलता है।
@@ -111,6 +122,8 @@
 
 जिस PC से जुड़ना है, उस पर रिमोट डेस्कटॉप चालू होना चाहिए (Windows Pro, Enterprise या Server)।
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Windows से Windows
 
 उसी नेटवर्क का दूसरा Windows PC वैसे ही खोलें जैसे Mac खोलते हैं। Windows Home भी चलता है, और जिस PC को आप देख रहे हैं उसकी स्क्रीन चालू रहती है।
@@ -124,6 +137,8 @@
 
 Mac से Windows PC खोलना योजना में है।
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## सुरक्षा
 
 - केवल आपके लोकल नेटवर्क पर काम करता है। कोई सर्वर नहीं, कोई अकाउंट नहीं, कोई टेलीमेट्री नहीं।
@@ -133,11 +148,15 @@ Mac से Windows PC खोलना योजना में है।
 
 प्रोटोकॉल का विवरण [`src/mac.rs`](src/mac.rs) और [`mac-agent/Sources/main.swift`](mac-agent/Sources/main.swift) की शुरुआत में है।
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## भाषाएँ
 
 Windows: सेटिंग्स → भाषा (English, 中文, हिन्दी, Español, Français, Türkçe)। डिफ़ॉल्ट भाषा Windows की डिस्प्ले भाषा के अनुसार होती है। Mac सहायक macOS की भाषा अपनाता है।
 
 अनुवाद [`src/i18n_data.rs`](src/i18n_data.rs) में हैं; अगर इंटरफ़ेस के किसी भी टेक्स्ट का अनुवाद छूट जाए तो एक टेस्ट फ़ेल हो जाता है। सुधार भेजें, हमें बहुत ख़ुशी होगी।
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## ख़ुद बनाएँ
 
@@ -153,6 +172,8 @@ copy target\release\iphone-ayna.exe iPhoneAyna.exe
 - **CI:** `main` पर हर push दोनों ऐप बनाता है, इंस्टॉलर टेस्ट करता है, मैनिफ़ेस्ट पर हस्ताक्षर करता है और `vN` प्रकाशित करता है ([`build.yml`](.github/workflows/build.yml))।
 
 लॉग: Windows पर `%TEMP%\iPhoneAyna.log`। फ़ाइलों के नाम और पाथ प्रोजेक्ट का पुराना नाम ही रखते हैं, ताकि पहले से इंस्टॉल कॉपियाँ अपडेट होती रहें।
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## आभार
 

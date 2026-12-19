@@ -7,7 +7,7 @@
   <a href="README.tr.md"><img src="assets/readme/flags/tr.svg" width="30" alt="Türkçe" title="Türkçe"></a>
 </p>
 
-<p align="center"><img src="assets/logo.png" width="112" alt="Ayna logo"></p>
+<p align="center"><a href="https://knutolof06.github.io/ayna-merkezi/"><img src="assets/readme/hero.svg" width="100%" alt="Ayna: Windows above the mirror line, its reflection is the Mac"></a></p>
 
 <h1 align="center">Ayna</h1>
 
@@ -17,34 +17,43 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=5a5be8"></a>
-  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-1683ff">
-  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-111827">
-  <img alt="Languages" src="https://img.shields.io/badge/languages-6-22c55e">
+  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>Website</b></a> &nbsp;·&nbsp; <a href="https://knutolof06.github.io/ayna-merkezi/#film"><b>30-second film</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Download for Windows</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac helper</b></a>
 </p>
 
-<p align="center"><img src="assets/readme/hero.svg" width="100%" alt="Ayna connects this PC to a Mac, other Windows PCs and Remote Desktop hosts"></p>
+<p align="center">
+  <a href="../../releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/knutolof06/ayna-merkezi?label=download&color=ffe8ba&labelColor=0f1517"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-6aaeff?labelColor=0f1517">
+  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-ffb169?labelColor=0f1517">
+  <img alt="Languages" src="https://img.shields.io/badge/languages-6-d5dedf?labelColor=0f1517">
+</p>
 
 > **Ayna** means *mirror* in Turkish, and *āīnā* (आईना) means the same in Hindi and Urdu. One small word, two of our six languages.
+
+<p align="center">
+  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><img src="assets/readme/film.webp" width="100%" alt="A Windows desktop: clicking the taskbar icon opens the Mac, text copied on Windows is pasted there and a file is dropped into it"></a><br>
+  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><b>▶ Watch the 30-second film with sound</b></a>
+</p>
 
 ## What it does
 
 | | |
 |---|---|
-| 🖥️ **Mac in a window** | Your Mac's screen streams to Windows in real time (H.264, or HEVC at 4K for ~100 fps). Mouse, keyboard, clipboard, files and sound go both ways. No remote-desktop server on the Mac, just a tiny menu-bar helper. |
-| 🗂️ **Remote Desktop, organised** | Your RDP accounts with live online dots, a network scan that finds machines for you and Wake-on-LAN. Sessions open in Ayna's own window, just like the Mac. Each account keeps its own password in Windows Credential Manager. |
-| 📍 **Lives on the taskbar** | Each kind of connection has its own icon left of Start, on every monitor. Click to open, click again to hide. |
-| 🌍 **Six languages** | English, 中文, हिन्दी, Español, Français, Türkçe. Picks your Windows language by default. |
-| 🔒 **Private by design** | Local network only, no cloud, no account. Every session uses fresh keys (ECDH P-256 + AES-256-GCM); new devices are approved on both screens. |
-| 🔄 **Updates itself** | Every release is signed; the apps check the signature before they replace themselves. |
+| <img src="assets/readme/simge/mac.svg" width="40" align="left" alt=""> **Mac in a window** | Your Mac's screen streams to Windows in real time (H.264, or HEVC at 4K for ~100 fps). Mouse, keyboard, clipboard, files and sound go both ways. No remote-desktop server on the Mac, just a tiny menu-bar helper. |
+| <img src="assets/readme/simge/uzak.svg" width="40" align="left" alt=""> **Remote Desktop, organised** | Your RDP accounts with live online dots, a network scan that finds machines for you and Wake-on-LAN. Sessions open in Ayna's own window, just like the Mac. Each account keeps its own password in Windows Credential Manager. |
+| <img src="assets/readme/simge/cubuk.svg" width="40" align="left" alt=""> **Lives on the taskbar** | Each kind of connection has its own icon left of Start, on every monitor. Click to open, click again to hide. |
+| <img src="assets/readme/simge/dil.svg" width="40" align="left" alt=""> **Six languages** | English, 中文, हिन्दी, Español, Français, Türkçe. Picks your Windows language by default. |
+| <img src="assets/readme/simge/sir.svg" width="40" align="left" alt=""> **Private by design** | Local network only, no cloud, no account. Every session uses fresh keys (ECDH P-256 + AES-256-GCM); new devices are approved on both screens. |
+| <img src="assets/readme/simge/yeni.svg" width="40" align="left" alt=""> **Updates itself** | Every release is signed; the apps check the signature before they replace themselves. |
 
-<p align="center"><img src="assets/readme/taskbar.svg" width="100%" alt="Clicking the Mac icon opens the Mac at the bottom middle of the screen; clicking the Remote Desktop icon opens the list of PCs"></p>
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Get started
 
 1. **Windows:** download **`AynaMerkezi-Setup.exe`** from the [latest release](../../releases/latest) and run it. No admin rights needed. *(SmartScreen may warn because the installer isn't code-signed: More info → Run anyway.)*
 2. **Mac:** install **Ayna** from `AynaAjan.dmg` in the same release. In System Settings → Privacy & Security, allow **Screen Recording** and **Accessibility**. The menu-bar icon shows the Mac's 9-digit code.
 3. **Connect:** click the **Mac** icon on the Windows taskbar, type the code, press **Connect**. The first time both screens show the same 6-digit check code: approve it on both sides. After that they find each other on their own.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## The Mac window
 
@@ -95,6 +104,8 @@
 | Ctrl+Alt+V | Clipboard history |
 | Ctrl+Alt+O | Game mode |
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Remote Desktop
 
 The **Remote Desktop** icon opens a list of your RDP machines.
@@ -111,6 +122,8 @@ The **Remote Desktop** icon opens a list of your RDP machines.
 
 The target PC needs Remote Desktop turned on (Windows Pro, Enterprise or Server).
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Windows to Windows
 
 Open another Windows PC on the same network the way you open the Mac. Windows Home works too, and the screen of the PC you are viewing stays on.
@@ -124,6 +137,8 @@ Open another Windows PC on the same network the way you open the Mac. Windows Ho
 
 Opening a Windows PC from the Mac is planned.
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Security
 
 - Works only on your local network. No server, no account, no telemetry.
@@ -133,11 +148,15 @@ Opening a Windows PC from the Mac is planned.
 
 Protocol details are at the top of [`src/mac.rs`](src/mac.rs) and [`mac-agent/Sources/main.swift`](mac-agent/Sources/main.swift).
 
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
 ## Languages
 
 Windows: Settings → Language (English, 中文, हिन्दी, Español, Français, Türkçe). The default follows the Windows display language. The Mac helper follows the macOS language.
 
 Translations live in [`src/i18n_data.rs`](src/i18n_data.rs); a test fails if any interface text is missing a translation. Corrections are very welcome.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Build it yourself
 
@@ -153,6 +172,8 @@ copy target\release\iphone-ayna.exe iPhoneAyna.exe
 - **CI:** every push to `main` builds both apps, tests the installer, signs the manifest and publishes `vN` ([`build.yml`](.github/workflows/build.yml)).
 
 Logs: `%TEMP%\iPhoneAyna.log` on Windows. File names and paths keep the project's earlier name so installed copies keep updating.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
 ## Credits
 

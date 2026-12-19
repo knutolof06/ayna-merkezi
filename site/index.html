@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en" data-dil="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; media-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Ayna: your Mac, mirrored on Windows</title>
+<meta name="description" content="See and control a Mac, other Windows PCs and Remote Desktop hosts from the Windows taskbar. Local network only, encrypted, free to download.">
+<meta name="theme-color" content="#0a0e0f">
+<link rel="canonical" href="https://knutolof06.github.io/ayna-merkezi/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Ayna: every screen on your desk in one mirror">
+<meta property="og:description" content="Your Mac, other Windows PCs and Remote Desktop hosts, one click from the Windows taskbar.">
+<meta property="og:url" content="https://knutolof06.github.io/ayna-merkezi/">
+<meta property="og:image" content="https://knutolof06.github.io/ayna-merkezi/media/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="media/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,300..800&family=Martian+Mono:wdth,wght@75..112.5,300..600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script src="dil.js"></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="atla" href="#dene"><span lang="tr">İçeriğe geç</span><span lang="en">Skip to content</span></a>
+
+<header class="ust-serit">
+  <a class="marka" href="#oda" aria-label="Ayna"><svg viewBox="0 0 980 240" aria-hidden="true"><use href="#yazi"/></svg></a>
+  <nav>
+    <a href="#dene"><span lang="tr">Dene</span><span lang="en">Try it</span></a>
+    <a href="#film"><span lang="tr">Film</span><span lang="en">Film</span></a>
+    <a href="#kur"><span lang="tr">Kur</span><span lang="en">Install</span></a>
+    <a href="https://github.com/knutolof06/ayna-merkezi">GitHub</a>
+  </nav>
+  <button class="dil" type="button" id="dil"><span class="dil-en" lang="en-GB">English</span><span class="dil-tr" lang="tr-TR">Türkçe</span></button>
+</header>
+
+<svg width="0" height="0" class="gizli" aria-hidden="true">
+  <defs>
+    <!-- A harfleri çizgisiz: yansıması V olur. -->
+    <path id="yazi" fill="none" stroke-linejoin="miter" stroke-miterlimit="8" d="M20 236 114 20l94 216M272 4l92 116L456 4M364 112v124M548 236V30l160 180V4M772 236 866 20l94 216"/>
+    <linearGradient id="gumus" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f7fbfb"/><stop offset=".35" stop-color="#9fb0b2"/><stop offset=".55" stop-color="#ffffff"/><stop offset="1" stop-color="#8fa1a4"/>
+    </linearGradient>
+    <filter id="dalga" x="-5%" y="-20%" width="110%" height="140%">
+      <feTurbulence type="fractalNoise" baseFrequency=".004 .035" numOctaves="1" seed="7"/>
+      <feDisplacementMap id="dalga-boyu" in="SourceGraphic" scale="10" xChannelSelector="R" yChannelSelector="G"/>
+      <feGaussianBlur stdDeviation="1.1"/>
+    </filter>
+  </defs>
+</svg>
+
+<main>
+<section class="oda" id="oda">
+  <div class="yari ust" aria-hidden="true">
+    <div class="isik"></div>
+    <svg class="yazi sonuk" viewBox="0 0 980 240"><use href="#yazi"/></svg>
+    <svg class="yazi parlak" viewBox="0 0 980 240"><use href="#yazi" stroke="url(#gumus)"/></svg>
+    <div class="izler" data-yan="0"></div>
+    <svg class="ok" viewBox="0 0 24 34"><path d="M2 2v25l6-6 4.4 10.4 4.6-2L12.600 19H21z" fill="#fff" stroke="#111" stroke-width="1.6"/></svg>
+  </div>
+  <div class="yari alt" aria-hidden="true">
+    <div class="isik"></div>
+    <svg class="yazi sonuk" viewBox="0 0 980 240"><use href="#yazi" filter="url(#dalga)"/></svg>
+    <svg class="yazi parlak" viewBox="0 0 980 240"><use href="#yazi" stroke="url(#gumus)" filter="url(#dalga)"/></svg>
+    <div class="izler" data-yan="1"></div>
+    <svg class="ok" viewBox="0 0 24 34"><path d="M2 2v25l6-6 4.400 10.400 4.600-2L12.600 19H21z" fill="#111" stroke="#fff" stroke-width="1.800"/></svg>
+  </div>
+  <div class="cizgi" aria-hidden="true"></div>
+  <div class="soz">
+    <h1><span class="gizli">Ayna. </span><span lang="tr">Masanda Windows.<br><em>Aynada Mac.</em></span><span lang="en">Windows on the desk.<br><em>Mac in the mirror.</em></span></h1>
+    <div class="soz-yan">
+      <p><span lang="tr">Ayna, ağındaki Mac'i, diğer Windows bilgisayarları ve uzak masaüstlerini görev çubuğundan tek tıkla açar. Görürsün, yönetirsin, dosya taşırsın.</span><span lang="en">Ayna opens the Mac on your network, your other Windows PCs and your remote desktops from the taskbar, in one click. See them, control them, move files between them.</span></p>
+      <p class="dugmeler">
+        <a class="dugme" href="https://github.com/knutolof06/ayna-merkezi/releases/latest/download/AynaMerkezi-Setup.exe"><span lang="tr">Windows için indir</span><span lang="en">Download for Windows</span></a>
+        <a class="dugme ince" href="https://github.com/knutolof06/ayna-merkezi/releases/latest/download/AynaAjan.dmg"><span lang="tr">Mac yardımcısı</span><span lang="en">Mac helper</span></a>
+      </p>
+    </div>
+  </div>
+</section>
+
+<section class="dene" id="dene">
+  <div class="baslik">
+    <h2><span lang="tr">Simgeye tıkla. Mac orada.</span><span lang="en">Click the icon. There's the Mac.</span></h2>
+    <p><span lang="tr">Bu bir canlandırma ama davranış gerçek: görev çubuğundaki üç simgeyi dene, masaüstündeki dosyayı pencereye sürükle, imleci pencerenin sağ üst köşesine yaklaştır.</span><span lang="en">This is a re-creation, but it behaves like the app: try the three taskbar icons, drag the file on the desktop into the window, and bring the pointer near the window's top-right corner.</span></p>
+  </div>
+
+  <div class="masa" id="masa">
+    <div class="duvar" aria-hidden="true"></div>
+    <button class="dosya" id="dosya" type="button"><i></i><span lang="tr">rapor.pdf</span><span lang="en">report.pdf</span></button>
+
+    <div class="pencere" id="pencere" data-tur="mac">
+      <div class="kose" id="kose">
+        <button type="button" data-is="gizle"><svg viewBox="0 0 20 20"><path d="M5 10h10"/></svg><span class="gizli" lang="tr">Gizle</span><span class="gizli" lang="en">Hide</span></button>
+        <button type="button" data-is="tam"><svg viewBox="0 0 20 20"><rect x="5.500" y="5.500" width="9" height="9" rx="2"/></svg><span class="gizli" lang="tr">Tam ekran</span><span class="gizli" lang="en">Full screen</span></button>
+        <button type="button" data-is="kapat"><svg viewBox="0 0 20 20"><path d="m6 6 8 8m0-8-8 8"/></svg><span class="gizli" lang="tr">Kapat</span><span class="gizli" lang="en">Close</span></button>
+      </div>
+      <div class="ekran mac">
+        <div class="menu"><b>Finder</b><span lang="tr">Dosya</span><span lang="en">File</span><span lang="tr">Düzen</span><span lang="en">Edit</span><span lang="tr">Görüntü</span><span lang="en">View</span><time class="saat"></time></div>
+        <div class="bulucu">
+          <div class="bulucu-ust"><i></i><i></i><i></i><b><span lang="tr">İndirilenler</span><span lang="en">Downloads</span></b></div>
+          <ul id="liste"><li><span lang="tr">tatil.jpg</span><span lang="en">holiday.jpg</span></li><li><span lang="tr">sunum.key</span><span lang="en">slides.key</span></li><li><span lang="tr">notlar.txt</span><span lang="en">notes.txt</span></li></ul>
+        </div>
+        <div class="rihtim"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+      <div class="ekran pc">
+        <div class="gezgin"><b>STUDIO-PC</b><div><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+        <p class="hap"><span lang="tr">Bu ekran izleniyor</span><span lang="en">This screen is being watched</span></p>
+      </div>
+      <div class="ekran rdp">
+        <pre>SERVER-01
+<span lang="tr">oturum   yonetici
+durum    çevrimiçi
+cpu      ▂▃▂▅▃▂▁▂▃▂
+bellek   ▅▅▅▆▅▅▅▅▅▅</span><span lang="en">session  admin
+status   online
+cpu      ▂▃▂▅▃▂▁▂▃▂
+memory   ▅▅▅▆▅▅▅▅▅▅</span></pre>
+      </div>
+    </div>
+
+    <div class="gorev">
+      <button type="button" class="simge s-mac" data-ac="mac" aria-label="Mac"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></svg></button>
+      <button type="button" class="simge s-pc" data-ac="pc" aria-label="Windows PC"><svg viewBox="0 0 24 24"><path d="M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z"/></svg></button>
+      <button type="button" class="simge s-rdp" data-ac="rdp" aria-label="Remote Desktop"><svg viewBox="0 0 24 24"><path d="m5 8 5 4-5 4M19 8l-5 4 5 4"/></svg></button>
+      <span class="ayrac"></span>
+      <i class="baslat"><b></b><b></b><b></b><b></b></i><i></i><i></i><i></i>
+      <time class="saat"></time>
+    </div>
+  </div>
+  <p class="duyuru" id="duyuru" role="status"></p>
+</section>
+
+<section class="eksen" id="eksen">
+  <h2><span lang="tr">Bir yanda yaptığın,<br>öbür yanda olur.</span><span lang="en">What you do on one side<br>happens on the other.</span></h2>
+  <ol>
+    <li><b>Ctrl + C</b><b>⌘ V</b><p><span lang="tr">Pano iki yönlü: metin, resim ve kopyalanan dosyalar.</span><span lang="en">One clipboard both ways: text, images and copied files.</span></p></li>
+    <li><b><span lang="tr">Fare</span><span lang="en">Mouse</span></b><b><span lang="tr">İmleç</span><span lang="en">Pointer</span></b><p><span lang="tr">Windows imleci, Mac imlecinin şeklini alır. Arada gecikme hissetmezsin; oyunlarda kamera serbestçe döner.</span><span lang="en">The Windows cursor takes the shape of the Mac's, so it never lags behind your hand. In games the camera turns freely.</span></p></li>
+    <li><b><span lang="tr">Sürükle</span><span lang="en">Drag</span></b><b><span lang="tr">Bırak</span><span lang="en">Drop</span></b><p><span lang="tr">Dosyayı pencereye at, Mac'e insin. Mac'ten çekip masaüstüne bırak.</span><span lang="en">Throw a file into the window and it lands on the Mac. Pull one out and it lands on your desktop.</span></p></li>
+    <li><b>4K</b><b>HEVC</b><p><span lang="tr">Apple M4, 4K'da saniyede yaklaşık 100 kareye çıkar. 1080p ve 2K de var.</span><span lang="en">An Apple M4 reaches about 100 frames a second at 4K. 1080p and 2K are there too.</span></p></li>
+    <li><b><span lang="tr">Sağ Ctrl</span><span lang="en">Right Ctrl</span></b><b><span lang="tr">Öbür yan</span><span lang="en">Other side</span></b><p><span lang="tr">İstersen fare yalnız bu tuşla geçer, yanlışlıkla kaymaz.</span><span lang="en">If you like, the mouse crosses over only with this key, never by accident.</span></p></li>
+    <li><b><span lang="tr">4 bilgisayar</span><span lang="en">4 PCs</span></b><b>1 Mac</b><p><span lang="tr">Aynı Mac'e dört Windows bilgisayar birden bağlanabilir.</span><span lang="en">Up to four Windows PCs can be connected to the same Mac at once.</span></p></li>
+  </ol>
+</section>
+
+<section class="sir" id="sir">
+  <div class="sir-soz">
+    <h2><span lang="tr">Aynanın arkasındaki gümüşe <em>sır</em> denir.</span><span lang="en">In Turkish, the silver behind a mirror is called <em>sır</em>. It also means secret.</span></h2>
+    <p><span lang="tr">Bizim sırrımız da orada kalır. Sunucu yok, hesap yok, telemetri yok; ekranın ağından çıkmaz. İlk bağlantıda iki ekranda aynı altı rakam belirir, iki tarafta da onaylarsın.</span><span lang="en">Ours stays there too. No server, no account, no telemetry; your screen never leaves your network. The first time, the same six digits appear on both screens and you approve them on both sides.</span></p>
+  </div>
+  <div class="kodlar" aria-hidden="true">
+    <div class="kod"><small>Windows</small><output></output></div>
+    <div class="kod ters"><output></output><small>Mac</small></div>
+  </div>
+  <dl>
+    <div><dt>ECDH P-256</dt><dd><span lang="tr">Her oturumda yeni anahtar</span><span lang="en">Fresh keys for every session</span></dd></div>
+    <div><dt>AES-256-GCM</dt><dd><span lang="tr">İki yönde de şifreli görüntü, ses, girdi</span><span lang="en">Picture, sound and input encrypted both ways</span></dd></div>
+    <div><dt>RSA</dt><dd><span lang="tr">İmzası tutmayan güncelleme kurulmaz</span><span lang="en">An update with the wrong signature is refused</span></dd></div>
+  </dl>
+</section>
+
+<section class="film" id="film">
+  <h2><span lang="tr">Otuz saniyede Ayna</span><span lang="en">Ayna in thirty seconds</span></h2>
+  <div class="perde">
+    <video id="video" controls playsinline preload="none" width="1920" height="1080" src="media/ayna-en.mp4" poster="media/ayna-en.jpg"></video>
+  </div>
+</section>
+
+<section class="kur" id="kur">
+  <h2><span lang="tr">Üç adımda karşı karşıya.</span><span lang="en">Face to face in three steps.</span></h2>
+  <ol class="adimlar">
+    <li><h3>Windows</h3><p><span lang="tr">Kurulum dosyasını indir, çalıştır. Yönetici izni gerekmez. SmartScreen uyarırsa: Ek bilgi, Yine de çalıştır.</span><span lang="en">Download the installer and run it. No admin rights needed. If SmartScreen warns: More info, Run anyway.</span></p><a class="dugme" href="https://github.com/knutolof06/ayna-merkezi/releases/latest/download/AynaMerkezi-Setup.exe">AynaMerkezi-Setup.exe</a></li>
+    <li><h3>Mac</h3><p><span lang="tr">DMG'yi aç, Ayna'yı Uygulamalar'a at. Ekran Kaydı ve Erişilebilirlik izinlerini ver. Menü çubuğunda dokuz haneli kod görünür.</span><span lang="en">Open the DMG and drop Ayna into Applications. Allow Screen Recording and Accessibility. A nine-digit code appears in the menu bar.</span></p><a class="dugme" href="https://github.com/knutolof06/ayna-merkezi/releases/latest/download/AynaAjan.dmg">AynaAjan.dmg</a></li>
+    <li><h3><span lang="tr">Bağlan</span><span lang="en">Connect</span></h3><p><span lang="tr">Windows görev çubuğunda Mac simgesine tıkla, kodu yaz, Bağlan'a bas. İki ekrandaki altı rakam aynıysa onayla.</span><span lang="en">Click the Mac icon on the Windows taskbar, type the code and press Connect. If the six digits match on both screens, approve.</span></p></li>
+  </ol>
+  <p class="gerek"><span lang="tr">Windows 10 veya 11, macOS 13 ve üstü, aynı yerel ağ.</span><span lang="en">Windows 10 or 11, macOS 13 or later, the same local network.</span></p>
+
+  <div class="canli" id="canli" hidden>
+    <div class="surum"><small><span lang="tr">GitHub'daki son sürüm</span><span lang="en">Latest on GitHub</span></small><a id="surum" href="https://github.com/knutolof06/ayna-merkezi/releases/latest"></a><time id="tarih"></time></div>
+    <ul id="degisiklikler"></ul>
+  </div>
+</section>
+</main>
+
+<footer>
+  <svg viewBox="0 0 980 240" aria-hidden="true"><use href="#yazi"/></svg>
+  <p><a href="https://github.com/knutolof06/ayna-merkezi"><span lang="tr">Kaynak kodu GitHub'da</span><span lang="en">Source on GitHub</span></a><a href="https://github.com/knutolof06/ayna-merkezi/issues"><span lang="tr">Sorun bildir</span><span lang="en">Report a problem</span></a><a href="https://github.com/knutolof06/ayna-merkezi/releases"><span lang="tr">Bütün sürümler</span><span lang="en">All releases</span></a></p>
+</footer>
+</body>
+</html>
