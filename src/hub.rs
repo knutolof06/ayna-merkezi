@@ -81,6 +81,7 @@ enum Ctl {
     ShareCopy,
     ShareKick,
     ShareFiles,
+    ShareDisplays,
     /// Güvenilen cihazın "Sorusuz" anahtarı.
     AutoSwitch(usize),
     Forget(usize),
@@ -94,6 +95,8 @@ struct Share {
     active: Option<String>,
     /// Pano ve dosya paylaşımına izin var mı.
     files: bool,
+    /// Bağlanılınca kapalı monitörler devre dışı kalsın mı.
+    displays: bool,
     /// Paylaşım açık ama çalışmıyorsa nedeni.
     problem: Option<String>,
     trusted: Vec<crate::pchost::Device>,
@@ -107,6 +110,7 @@ impl Share {
             code: if on { crate::pchost::code() } else { String::new() },
             active: crate::pchost::active_name(),
             files: crate::pchost::sharing_allowed(),
+            displays: crate::pcdisplay::enabled(),
             problem: crate::pchost::problem(),
             trusted: if on { crate::pchost::trusted_devices() } else { Vec::new() },
         }
@@ -117,7 +121,7 @@ impl Share {
             return SHARE_HEAD;
         }
         let trusted = self.trusted.len().max(1) as f32;
-        SHARE_HEAD + SHARE_CODE + if self.active.is_some() { SHARE_ACTIVE } else { 0.0 } + SHARE_FILES + SHARE_TRUST_HEAD + trusted * SHARE_TRUST_ROW + 8.0
+        SHARE_HEAD + SHARE_CODE + if self.active.is_some() { SHARE_ACTIVE } else { 0.0 } + 2.0 * SHARE_FILES + SHARE_TRUST_HEAD + trusted * SHARE_TRUST_ROW + 8.0
     }
 }
 
@@ -421,6 +425,8 @@ struct ShareLayout {
     kick: [f32; 4],
     files: [f32; 4],
     files_switch: [f32; 4],
+    displays: [f32; 4],
+    displays_switch: [f32; 4],
     trust_head: [f32; 4],
     trusted: Vec<[f32; 4]>,
 }
@@ -479,13 +485,17 @@ fn share_layout(s: f32, x0: f32, x1: f32, y: f32, share: &Share) -> ShareLayout 
     } else {
         ([0.0; 4], [0.0; 4])
     };
-    let (files, files_switch) = if share.on {
+    let row = |cy: f32| {
         let mid = cy + SHARE_FILES * s / 2.0;
-        ([x0 + 16.0 * s, cy, x1 - 74.0 * s, cy + SHARE_FILES * s], [x1 - 62.0 * s, mid - 14.0 * s, x1 - 16.0 * s, mid + 14.0 * s])
-    } else {
-        ([0.0; 4], [0.0; 4])
+        if share.on {
+            ([x0 + 16.0 * s, cy, x1 - 74.0 * s, cy + SHARE_FILES * s], [x1 - 62.0 * s, mid - 14.0 * s, x1 - 16.0 * s, mid + 14.0 * s])
+        } else {
+            ([0.0; 4], [0.0; 4])
+        }
     };
-    cy += SHARE_FILES * s;
+    let (files, files_switch) = row(cy);
+    let (displays, displays_switch) = row(cy + SHARE_FILES * s);
+    cy += 2.0 * SHARE_FILES * s;
     let trust_head = [x0 + 16.0 * s, cy, x1 - 16.0 * s, cy + SHARE_TRUST_HEAD * s];
     cy += SHARE_TRUST_HEAD * s;
     let trusted = if share.on {
@@ -504,6 +514,8 @@ fn share_layout(s: f32, x0: f32, x1: f32, y: f32, share: &Share) -> ShareLayout 
         kick,
         files,
         files_switch,
+        displays,
+        displays_switch,
         trust_head: if share.on { trust_head } else { [0.0; 4] },
         trusted,
     }
@@ -572,6 +584,8 @@ enum Action {
     ToggleShare,
     /// Pano ve dosya paylaşımına izin.
     Files(bool),
+    /// Bağlanılınca kapalı monitörleri devre dışı bırak.
+    Displays(bool),
     CopyCode,
     Kick,
     /// (kimlik, ad)
@@ -757,6 +771,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         Action::Files(true) if crate::pchost::clicked_remotely() => {}
         Action::Files(on) => {
             crate::pchost::set_sharing_allowed(on);
+            refresh_now(hwnd);
+        }
+        Action::Displays(on) => {
+            crate::pcdisplay::set_enabled(on);
             refresh_now(hwnd);
         }
         // Bağlı olan karşı taraf kendine sorusuz bağlanma izni veremez; kapatmak serbest.
@@ -1060,6 +1078,7 @@ impl Hub {
             (Ctl::ShareCopy, l.share.copy),
             (Ctl::ShareKick, l.share.kick),
             (Ctl::ShareFiles, l.share.files_switch),
+            (Ctl::ShareDisplays, l.share.displays_switch),
             (Ctl::Close, l.close),
             (Ctl::MacSwitch, l.mac_switch),
             (Ctl::MacButton, l.mac_button),
@@ -1128,6 +1147,7 @@ impl Hub {
             Some(Ctl::ShareCopy) => Action::CopyCode,
             Some(Ctl::ShareKick) => Action::Kick,
             Some(Ctl::ShareFiles) => Action::Files(!self.share.files),
+            Some(Ctl::ShareDisplays) => Action::Displays(!self.share.displays),
             Some(Ctl::Forget(i)) => self.share.trusted.get(i).map_or(Action::Paint, |d| Action::Forget(d.id.clone(), d.name.clone())),
             Some(Ctl::AutoSwitch(i)) => self.share.trusted.get(i).map_or(Action::Paint, |d| Action::Auto(d.id.clone(), !d.auto)),
             _ => Action::Paint,
@@ -1258,6 +1278,7 @@ impl Hub {
             text(mem, f.small, p.danger, t("Bağlantıyı kes", "Disconnect"), l.kick, DT_CENTER);
         }
         text(mem, f.body, p.text, t("Pano ve dosya paylaşımına izin ver", "Allow clipboard and file sharing"), l.files, DT_LEFT | DT_END_ELLIPSIS);
+        text(mem, f.body, p.text, t("Bağlanılınca kapalı monitörleri devre dışı bırak", "Disable monitors that are off while connected"), l.displays, DT_LEFT | DT_END_ELLIPSIS);
         text(mem, f.small, p.secondary, t("Güvenilen cihazlar", "Trusted devices"), l.trust_head, DT_LEFT);
         if self.share.trusted.is_empty() {
             if let Some(b) = l.trusted.first() {
@@ -1335,6 +1356,7 @@ impl Hub {
                 separator(&mut c, sb[0] + 16.0 * s, sb[2], sb[1] + (SHARE_HEAD - 2.0) * s, p.separator, s);
                 card_bg_alpha(&mut c, l.share.copy, p.field, 8.0 * s, alpha(Ctl::ShareCopy));
                 switch(&mut c, l.share.files_switch, self.share.files, p.accent, p.switch_off, s);
+                switch(&mut c, l.share.displays_switch, self.share.displays, p.accent, p.switch_off, s);
                 if self.share.active.is_some() {
                     card_bg_alpha(&mut c, l.share.kick, p.field, 8.0 * s, alpha(Ctl::ShareKick));
                 }
@@ -1560,6 +1582,7 @@ mod tests {
             code: "123456789".into(),
             active: Some("x".into()),
             files: true,
+            displays: true,
             problem: None,
             trusted: (0..8).map(|i| crate::pchost::Device { id: i.to_string(), name: "c".into(), ip: "10.0.0.2".into(), auto: i % 2 == 0 }).collect(),
         };

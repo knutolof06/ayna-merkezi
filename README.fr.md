@@ -114,7 +114,7 @@ Le PC cible doit avoir le Bureau à distance activé (Windows Professionnel, Ent
 Ouvrez un autre PC Windows du même réseau comme vous ouvrez le Mac. Windows Famille convient aussi, et l'écran du PC que vous regardez reste allumé.
 
 - **Partagez :** sur ce PC, activez *Paramètres → Partager ce PC* (désactivé par défaut) et lisez son code à 9 chiffres.
-- **Connectez-vous :** ici, ajoutez-le dans *Paramètres → PC Windows*. Il a sa propre icône dans la barre des tâches, sa fenêtre, sa taille et sa mini-fenêtre. S'il a plusieurs écrans, le bouton d'écran numéroté au-dessus de la fenêtre passe au suivant.
+- **Connectez-vous :** ici, ajoutez-le dans *Paramètres → PC Windows*. Il a sa propre icône dans la barre des tâches, sa fenêtre, sa taille et sa mini-fenêtre. S'il a plusieurs écrans, le bouton d'écran numéroté au-dessus de la fenêtre passe au suivant. Les écrans branchés mais éteints du PC partagé sont ignorés pendant la connexion : aucune fenêtre ne se cache sur un écran invisible ; la disposition revient ensuite (désactivable dans les paramètres).
 - **Vous gardez la main :** un nouvel appareil affiche le même code à 6 chiffres sur les deux écrans. Ensuite, le PC partagé demande à chaque fois, sauf si vous cochez que vous faites confiance à l'appareil.
 - **Toujours visible :** quand quelqu'un regarde, une petite pastille en haut indique qui, et une icône près de l'horloge met fin à la session. Pas de pastille, pas de session.
 - **Verrouillez quand vous voulez :** verrouiller le PC partagé ou une demande UAC suspend l'image et toute saisie ; la raison est indiquée à l'observateur.

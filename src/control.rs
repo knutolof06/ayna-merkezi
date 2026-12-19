@@ -805,7 +805,7 @@ fn guard() {
             macview::reclip();
             return;
         }
-        let r = frame(cage);
+        let r = crate::frame::cage(cage, &frame(cage));
         let mut now = RECT::default();
         if util::width(&r) > 0 && util::height(&r) > 0 && (GetClipCursor(&mut now).is_err() || now != r) {
             let _ = ClipCursor(Some(&r));
@@ -857,6 +857,10 @@ pub fn push(dx: i32, dy: i32) {
     let (cur, (x, y)) = (frame(current), cursor());
     // Çoğu hareket kenarda değildir: gerisi hesaplanmaz.
     if x > cur.left && x < cur.right - 1 && y > cur.top && y < cur.bottom - 1 {
+        return;
+    }
+    // Köşe düğmelerine gidiliyor: öbür pencereye atlanmaz.
+    if crate::frame::way(current, &cur) != cur {
         return;
     }
     let list = windows();

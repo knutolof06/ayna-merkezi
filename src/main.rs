@@ -31,6 +31,7 @@ mod mirror;
 mod ocr;
 mod overlay;
 mod pccapture;
+mod pcdisplay;
 mod pchost;
 mod pcaudio;
 mod pcfiles;
@@ -114,6 +115,7 @@ fn main() {
         // Windows bilgisayar ikonları (izlenenler).
         pcview::init();
         // Bu bilgisayarın ekranını paylaşma (ayar kapalıysa yalnız gösterge penceresi kurulur, dinlenmez).
+        pcdisplay::start();
         pchost::start();
         // Çoklu ekran kipi: Mac'e bildirilecek düzen hazırlanır (bağlanınca gider).
         macscreens::apply();
@@ -142,6 +144,8 @@ fn main() {
         let _ = ClipCursor(None);
         tray::remove();
         pcnotice::remove();
+        // Bağlantı için değiştirilmiş monitör düzeni.
+        pcdisplay::shutdown();
         // Ayna penceresindeki Uzak Masaüstü oturumları düzgünce kesilir.
         wincap::shutdown();
         rdpview::shutdown();

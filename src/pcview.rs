@@ -1425,6 +1425,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 Some(pchost::NOTICE_ELEVATED) => {
                     say(hwnd, t("Bu pencere yönetici izniyle çalışıyor; buradan kontrol edilemez.", "This window runs as administrator; it cannot be controlled from here."));
                 }
+                Some(pchost::NOTICE_DISPLAYS) => {
+                    say(
+                        hwnd,
+                        t(
+                            "Öbür bilgisayardaki kapalı monitörler devre dışı: her şey bu ekranda.",
+                            "The monitors that are off on the other computer are disabled: everything is on this screen.",
+                        ),
+                    );
+                }
                 Some(pchost::NOTICE_PASTE_READY) => {
                     say(hwnd, t("Dosyalar öbür bilgisayarda hazır: yeniden Ctrl+V'ye basın.", "The files are ready on the other computer: press Ctrl+V again."));
                 }

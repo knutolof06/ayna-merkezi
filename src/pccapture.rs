@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1150,8 +1151,26 @@ fn pixel_to_absolute(px: i32, origin: i32, len: i32) -> i32 {
     (((px - origin) as i64 * 65536 + len - 1) / len).clamp(0, 65535) as i32
 }
 
+/// Gönderdiğimiz son girdinin anı (`GetTickCount`): bu bilgisayarın kendi girdisinden ayırmak için (`pcdisplay`).
+static LAST_SENT: AtomicU32 = AtomicU32::new(0);
+
+pub fn last_sent() -> u32 {
+    LAST_SENT.load(Ordering::SeqCst)
+}
+
 unsafe fn send(inputs: &[INPUT]) -> bool {
-    SendInput(inputs, std::mem::size_of::<INPUT>() as i32) as usize == inputs.len()
+    // Önce de yazılır: girdi işlenirken bakan onu yerel sanmasın.
+    LAST_SENT.store(windows::Win32::System::SystemInformation::GetTickCount(), Ordering::SeqCst);
+    let ok = SendInput(inputs, std::mem::size_of::<INPUT>() as i32) as usize == inputs.len();
+    LAST_SENT.store(windows::Win32::System::SystemInformation::GetTickCount(), Ordering::SeqCst);
+    ok
+}
+
+/// İmleci bir piksel oynatıp geri alır: uyuyan ekran uyanır.
+pub fn nudge() {
+    unsafe {
+        send(&[mouse(1, 0, 0, MOUSEEVENTF_MOVE), mouse(-1, 0, 0, MOUSEEVENTF_MOVE)]);
+    }
 }
 
 fn mouse(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {

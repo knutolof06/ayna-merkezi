@@ -176,6 +176,8 @@ pub struct Link {
     pub monitor: Mutex<RECT>,
     /// İstemcinin bakmak istediği monitör (`pccapture` sırası).
     pub monitor_index: AtomicUsize,
+    /// Monitör düzeni değişti: yakalama baştan kurulsun.
+    pub remake: AtomicBool,
     /// Yazıcıda bekleyen pano ve dosya baytı.
     queued: AtomicUsize,
     /// Yazıcıda bekleyen ses baytı.
@@ -212,6 +214,7 @@ impl Link {
             screen: AtomicU8::new(Screen::Open as u8),
             monitor: Mutex::new(monitor),
             monitor_index: AtomicUsize::new(0),
+            remake: AtomicBool::new(false),
             queued: AtomicUsize::new(0),
             audio: AtomicUsize::new(0),
             backlog: AtomicUsize::new(0),

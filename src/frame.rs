@@ -3,13 +3,15 @@
 //! onları karanlıktan çıkarır: ışığa yakın düğme parlak, uzaktaki soluktur.
 //!
 //! Dışarıda yer yoksa (pencere ekranı kaplıyor) düğmeler aynı ışıkla içeride, köşenin biraz altında belirir: uzaktaki
-//! tam ekran bir pencerenin kendi kapat düğmesi tam köşededir ve üstü örtülmez.
+//! tam ekran bir pencerenin kendi kapat düğmesi tam köşededir ve üstü örtülmez. Geçiş tuşu imleci pencerede tutarken
+//! düğmeler yine dışarıdadır: hapis onların hizasında bir geçit kadar açılır (`cage`).
 //!
 //! Düğmeler pencereye ait ayrı bir katman penceresidir: Uzak Masaüstü denetimi kendi alt pencerelerini açtığından üst
 //! pencereye çizilen düğme onların altında kalırdı; fare de üst pencereye gelmediği için imleç yoklanır. Katman, imleç
 //! bir düğmenin üstünde değilken tıklamayı arkasına geçirir.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -33,8 +35,8 @@ const GLOW_MS: u32 = 15;
 const REACH: f32 = 120.0;
 /// Işığın aydınlattığı alanın yarıçapı.
 const SPOT: f32 = 92.0;
-/// Katmanın düğmelerin çevresinde taşıdığı ışık payı.
-const HALO: f32 = 34.0;
+/// Katmanın düğmelerin çevresinde taşıdığı ışık payı; ışık bu pay bitmeden söner.
+const HALO: f32 = 52.0;
 const BUTTON: f32 = 30.0;
 const GAP: f32 = 8.0;
 const PAD: f32 = 2.0;
@@ -42,6 +44,10 @@ const PAD: f32 = 2.0;
 const AWAY: f32 = 8.0;
 const TOP: f32 = 38.0;
 const RIGHT: f32 = 10.0;
+/// Hapisteki imleç düğmelere bu kadar yaklaşınca geçit açılır (pencereyle aradaki boşluktan biraz çok).
+const PASSAGE: f32 = AWAY + 10.0;
+/// Hapis 50 ms'de bir yenilenir; bu süre yenilenmediyse bitmiştir.
+const CAGE_AGE: Duration = Duration::from_millis(400);
 /// Işık hedefine her adımda (`GLOW_MS`) bu kadar yaklaşır: yanışı sönüşünden hızlı.
 const RISE: f32 = 0.24;
 const FALL: f32 = 0.13;
@@ -95,6 +101,8 @@ struct Corner {
     visible: bool,
     /// Katman şu an tıklamayı arkasına geçiriyor.
     passing: bool,
+    /// Düğmelerin dışarıdaki yeri; içerideyse yok.
+    bar: Option<RECT>,
     set: Set,
     vertical: bool,
     hover: Option<Btn>,
@@ -115,9 +123,13 @@ struct Drawn {
     level: f32,
     hover: Option<Btn>,
     pressed: Option<Btn>,
+    /// Düğmelerin arası da fareyi tutar (görünmeden).
+    solid: bool,
 }
 
 thread_local! {
+    /// İmlecin içinde tutulduğu ekran penceresi ve hapsin en son yenilendiği an.
+    static CAGED: Cell<Option<(isize, Instant)>> = const { Cell::new(None) };
     static CORNERS: RefCell<Vec<Corner>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -218,6 +230,22 @@ fn on_monitor(r: RECT, monitor: &RECT) -> RECT {
     }
 }
 
+/// Penceresinde (`base`) tutulan imlecin gidebileceği alan: düğmelere yaklaşınca onlara uzanan bir geçit eklenir,
+/// geçitteyken alan düğmelerin genişliğine daralır (yanlardaki başka pencerelere kaçılmasın).
+fn passage(base: &RECT, bar: &RECT, at: (i32, i32), s: f32) -> RECT {
+    if distance(bar, at.0, at.1) > PASSAGE * s {
+        return *base;
+    }
+    let all = RECT { left: base.left.min(bar.left), top: base.top.min(bar.top), right: base.right.max(bar.right), bottom: base.bottom.max(bar.bottom) };
+    if util::contains(base, at.0, at.1) {
+        all
+    } else if bar.bottom <= base.top {
+        RECT { left: bar.left, ..all }
+    } else {
+        RECT { top: bar.top, bottom: bar.bottom, ..all }
+    }
+}
+
 fn common(a: &RECT, b: &RECT) -> RECT {
     RECT { left: a.left.max(b.left), top: a.top.max(b.top), right: a.right.min(b.right), bottom: a.bottom.min(b.bottom) }
 }
@@ -252,6 +280,7 @@ pub fn attach(frame: HWND, hooks: Hooks) {
                 level: 0.0,
                 visible: false,
                 passing: true,
+                bar: None,
                 set: Set::default(),
                 vertical: false,
                 hover: None,
@@ -267,6 +296,26 @@ pub fn attach(frame: HWND, hooks: Hooks) {
 /// Köşe düğmeleri takılı bir ekran penceresi mi.
 pub fn is_frame(hwnd: HWND) -> bool {
     CORNERS.with(|c| c.try_borrow().is_ok_and(|v| v.iter().any(|x| x.frame == hwnd)))
+}
+
+/// Geçiş tuşu imleci `frame`'de (`base` dikdörtgeninde) tutuyor: kurulacak hapis. Her yenilemede çağrılır.
+pub fn cage(frame: HWND, base: &RECT) -> RECT {
+    CAGED.with(|c| c.set(Some((frame.0 as isize, Instant::now()))));
+    way(frame, base)
+}
+
+/// İmlecin o anda gidebileceği alan (`cage`); hapsi yenilemez.
+pub fn way(frame: HWND, base: &RECT) -> RECT {
+    let bar = CORNERS.with(|c| c.try_borrow().ok().and_then(|v| v.iter().find(|x| x.frame == frame).and_then(|x| x.bar)));
+    let mut pt = POINT::default();
+    match bar {
+        Some(bar) if unsafe { GetCursorPos(&mut pt) }.is_ok() => passage(base, &bar, (pt.x, pt.y), util::scale(frame)),
+        _ => *base,
+    }
+}
+
+fn caged(frame: HWND) -> bool {
+    CAGED.with(|c| c.get()).is_some_and(|(f, at)| f == frame.0 as isize && at.elapsed() < CAGE_AGE)
 }
 
 /// Düğmeleri hemen gizler (pencere gizlenirken yoklama beklenmesin).
@@ -354,9 +403,11 @@ unsafe fn tick(hwnd: HWND) {
         // Birden çok monitöre yayılan tam ekranda imlecin monitörü.
         r = on_monitor(r, &monitor_rect(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)));
     }
-    // İmleç pencerede tutuluyorsa (geçiş tuşu) dışarıdaki düğmeye ulaşılamaz: o zaman içeride çıkarlar.
+    // İmleci başka bir şey (oyun) bir alanda tutuyorsa oranın dışındaki düğmeye ulaşılamaz: içeride çıkarlar.
+    // Geçiş tuşunun hapsi düğmelere geçit verir (`cage`).
+    let caged = caged(frame);
     let mut clip = RECT::default();
-    if GetClipCursor(&mut clip).is_ok() {
+    if !caged && GetClipCursor(&mut clip).is_ok() {
         room = common(&room, &clip);
     }
     let held = [1, 2, 4].iter().any(|b| GetAsyncKeyState(*b) < 0);
@@ -382,6 +433,7 @@ unsafe fn tick(hwnd: HWND) {
         c.level = ease(c.level, target);
         c.set = set;
         c.vertical = p.vertical;
+        c.bar = (!p.inside).then_some(p.bar);
         let on = button_at(set, s, p.vertical, (pt.x - p.bar.left) as f32 + 0.5, (pt.y - p.bar.top) as f32 + 0.5);
         c.hover = on.filter(|_| c.level >= CLICKABLE && target > 0.0);
         (c.level, c.hover)
@@ -395,7 +447,9 @@ unsafe fn tick(hwnd: HWND) {
         set_period(hwnd, if near < 3.0 * reach { NEAR_MS } else { POLL_MS });
         return;
     }
-    pass_through(hwnd, hover.is_none() && pressed.is_none());
+    // Geçitteyken düğmelerin arasına düşen tıklama arkadaki uygulamaya gitmesin.
+    let solid = caged && !p.inside;
+    pass_through(hwnd, hover.is_none() && pressed.is_none() && !(solid && near <= PASSAGE * s));
     let halo = (HALO * s) as i32;
     let now = Drawn {
         x: p.bar.left - halo,
@@ -407,6 +461,7 @@ unsafe fn tick(hwnd: HWND) {
         level,
         hover,
         pressed,
+        solid,
     };
     let Some((changed, first)) = with(hwnd, |c| (c.drawn.replace(now) != Some(now), !std::mem::replace(&mut c.visible, true))) else { return };
     if changed {
@@ -443,18 +498,24 @@ fn digit_sdf(n: u8, x: f32, y: f32, w: f32, h: f32) -> f32 {
 /// Katmanın resmi: ışık ve aydınlattığı düğmeler.
 fn render(d: &Drawn, w: i32, h: i32) -> Vec<u32> {
     let s = d.scale;
-    let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
     let mut c = Canvas::new(w.max(1) as usize, h.max(1) as usize);
     let white = [1.0, 1.0, 1.0];
     let halo = (HALO * s).floor();
     let (lx, ly) = (d.light.0 as f32 + 0.5, d.light.1 as f32 + 0.5);
     let spot = SPOT * s;
-    // Işığın kendisi: imlecin çevresinde belli belirsiz, katmanın kenarında sönen bir hale.
-    c.draw(WARM, 0.13 * d.level, |x, y| {
-        let edge = x.min(y).min(wf - x).min(hf - y) / halo.max(1.0);
-        glow((x - lx).hypot(y - ly), spot * 0.8) * edge.clamp(0.0, 1.0)
-    });
-    for (b, bx, by) in layout(d.set, s, d.vertical).2 {
+    let all = layout(d.set, s, d.vertical).2;
+    let (first, last) = (all[0], all[all.len() - 1]);
+    let (first, last) = ((first.1 + halo, first.2 + halo), (last.1 + halo, last.2 + halo));
+    // Düğme dizisinin yuvarlak uçlu çerçevesine uzaklık.
+    let off = |x: f32, y: f32| (segment_sdf(x, y, first, last) - BUTTON / 2.0 * s).max(0.0);
+    // Işığın kendisi: imlecin çevresinde belli belirsiz. Düğmelerden uzaklaştıkça yuvarlak biçimde söner; katmanın
+    // dikdörtgeni hiçbir yerde belli olmaz.
+    c.draw(WARM, 0.12 * d.level, |x, y| glow((x - lx).hypot(y - ly), spot * 0.8) * glow(off(x, y), halo - 2.0 * s));
+    if d.solid {
+        // Göze görünmez (1/255), ama fareyi tutar.
+        c.draw([0.0; 3], 0.0041, |x, y| if off(x, y) <= (PASSAGE + PAD) * s { 1.0 } else { 0.0 });
+    }
+    for (b, bx, by) in all {
         let (cx, cy) = (bx + halo, by + halo);
         let hot = d.hover == Some(b);
         // Noktanın aydınlığı: üstünde durulan düğme tümüyle, ötekiler ışığa uzaklıklarınca.
@@ -608,6 +669,62 @@ mod tests {
     }
 
     #[test]
+    fn a_held_pointer_can_reach_the_buttons() {
+        for s in [1.0f32, 2.0] {
+            let r = RECT { left: 300, top: 200, right: 1500, bottom: 1030 };
+            let bar = place(&r, &MONITOR, THREE, s, true).bar;
+            let mid = (bar.left + bar.right) / 2;
+            // Uzaktayken hapis penceredir; üst kenarda düğmelerin altındayken geçit açılır.
+            assert_eq!(passage(&r, &bar, (800, 600), s), r);
+            assert_eq!(passage(&r, &bar, (bar.left - (40.0 * s) as i32, r.top), s), r);
+            let open = passage(&r, &bar, (mid, r.top), s);
+            assert_eq!((open.left, open.top, open.right, open.bottom), (r.left, bar.top, r.right, r.bottom));
+            // Geçitte yanlara kaçılmaz, pencereye dönülür.
+            let way = passage(&r, &bar, (mid, r.top - 3), s);
+            assert_eq!((way.left, way.top, way.right, way.bottom), (bar.left, bar.top, r.right, r.bottom));
+            assert_eq!(passage(&r, &bar, (mid, bar.top), s), way);
+            // Başka yerde (sürükleme dışarıda bitti): pencereye çekilir.
+            assert_eq!(passage(&r, &bar, (100, 100), s), r);
+            // Düğmeler yandayken geçit de yana.
+            let tall = RECT { left: 300, top: 10, right: 1500, bottom: 1030 };
+            let bar = place(&tall, &MONITOR, THREE, s, true).bar;
+            let way = passage(&tall, &bar, (tall.right + 2, bar.top + 20), s);
+            assert_eq!((way.left, way.top, way.right, way.bottom), (tall.left, bar.top, bar.right, bar.bottom));
+        }
+    }
+
+    /// Işık katmanın kenarına varmadan söner: dikdörtgeni belli olmaz.
+    #[test]
+    fn the_light_has_no_square_edge() {
+        for s in [1.0f32, 1.5, 2.0] {
+            let halo = (HALO * s) as i32;
+            for vertical in [false, true] {
+                let (bw, bh, _) = layout(THREE, s, vertical);
+                let (w, h) = (bw + 2 * halo, bh + 2 * halo);
+                for light in [(0, h), (w / 2, h), (w / 2, h / 2), (w, 0), (-20, h / 2)] {
+                    let d = Drawn { x: 0, y: 0, scale: s, set: THREE, vertical, light, level: 1.0, hover: None, pressed: None, solid: true };
+                    let px = render(&d, w, h);
+                    let alpha = |x: i32, y: i32| px[(y * w + x) as usize] >> 24;
+                    for x in 0..w {
+                        assert_eq!((alpha(x, 0), alpha(x, h - 1)), (0, 0), "{s} {light:?}");
+                    }
+                    for y in 0..h {
+                        assert_eq!((alpha(0, y), alpha(w - 1, y)), (0, 0), "{s} {light:?}");
+                        // Düğmelerin dışında komşu pikseller arasında basamak yok.
+                        for x in 1..w {
+                            if x < halo - 2 || y < halo - 2 {
+                                assert!(alpha(x, y).abs_diff(alpha(x - 1, y)) <= 2, "{s} {light:?} {x},{y}");
+                            }
+                        }
+                    }
+                    // Düğmelerin arası fareyi tutar.
+                    assert!(alpha(w / 2, halo - 1) >= 1);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn light_fades_with_distance_and_settles() {
         assert_eq!(glow(0.0, 100.0), 1.0);
         assert_eq!(glow(100.0, 100.0), 0.0);
@@ -679,7 +796,7 @@ mod tests {
         for (n, light) in spots.into_iter().enumerate() {
             let level = glow(distance(&bar, light.0, light.1), REACH * s);
             let hover = button_at(set, s, false, (light.0 - halo) as f32, (light.1 - halo) as f32);
-            let d = Drawn { x: 0, y: 0, scale: s, set, vertical: false, light, level, hover, pressed: None };
+            let d = Drawn { x: 0, y: 0, scale: s, set, vertical: false, light, level, hover, pressed: None, solid: false };
             let began = std::time::Instant::now();
             let px = render(&d, w, h);
             println!("{n}: ışık {light:?}, şiddet {level:.2}, {hover:?}, çizim {:?}", began.elapsed());

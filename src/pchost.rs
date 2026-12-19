@@ -42,6 +42,7 @@ use crate::crypto::{self, ct_eq, hex, unhex, Aead, EcdhKey};
 use crate::i18n::{self, tf};
 use crate::mac::{self, clean_name, MSG_KEY, MSG_MOUSE_BUTTON, MSG_MOUSE_MOVE, MSG_PC_STATE, MSG_SCROLL};
 use crate::pccapture::{self, Capture, Encoder, Frame, PointerShape};
+use crate::pcdisplay;
 use crate::pcnotice;
 use crate::pcshare::{self, Link, Share};
 use crate::util::{self, rgb, wide};
@@ -1459,6 +1460,7 @@ fn session(mut reader: BufReader<TcpStream>, writer: TcpStream, g: Granted) {
     let (c_ctx, c_tx) = (ctx.clone(), tx.clone());
     let capture_thread = std::thread::spawn(move || capture_loop(&c_ctx, &c_tx));
 
+    pcdisplay::follow(&link);
     let mut share = Share::new(link);
     let end = read_loop(&mut reader, &mut rx_aead, &ctx, &tx, &mut share);
     stop.store(true, Ordering::SeqCst);
@@ -1475,6 +1477,7 @@ fn session(mut reader: BufReader<TcpStream>, writer: TcpStream, g: Granted) {
     let _ = writer_thread.join();
     let _ = reader.get_ref().shutdown(Shutdown::Both);
     deactivate(serial);
+    pcdisplay::ended();
     util::log(&format!("PC paylaşımı: oturum bitti: {} ({})", g.name, g.ip));
 }
 
@@ -1654,6 +1657,8 @@ pub const PC_MONITORS: u8 = 3;
 pub const NOTICE_ELEVATED: u8 = 1;
 /// İstemcinin kopyaladığı dosyalar geldi ama Ctrl+V'nin yeri değişmişti: yeniden basılmalı.
 pub const NOTICE_PASTE_READY: u8 = 2;
+/// Kapalı monitörler devre dışı bırakıldı (`pcdisplay`).
+pub const NOTICE_DISPLAYS: u8 = 3;
 
 /// Yakalanan ekranın durumu; sayılar protokolde.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1774,6 +1779,14 @@ fn capture_loop(ctx: &Ctx, tx: &Sender<Vec<u8>>) {
             if std::mem::replace(&mut plugged, attached) != attached || cap.is_none() {
                 monitors = pccapture::monitors().map_or(1, |m| m.len().clamp(1, 9)) as u8;
             }
+        }
+        if ctx.link.remake.swap(false, Ordering::SeqCst) {
+            // Monitör düzeni değişti: sayısı da yeniden okunur.
+            desktop_at = None;
+            cap = None;
+            enc = None;
+            last = None;
+            retry_at = now;
         }
         let want_on = ctx.link.monitor_index.load(Ordering::SeqCst);
         if want_on != on && switched.elapsed() >= SWITCH_EVERY {

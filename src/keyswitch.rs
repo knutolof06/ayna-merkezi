@@ -336,7 +336,7 @@ unsafe fn enter(id: &str, from: Option<(POINT, HWND)>) {
         let _ = SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     }
     period(BUSY_MS);
-    hold_cursor(&r);
+    hold_cursor(&crate::frame::cage(s.frame, &r));
     note(surface, &format!("{} {}", tf("{} ekranındasınız.", "You are on {}.", &[&s.name]), how_back(vk)), 2500);
 }
 
@@ -442,7 +442,7 @@ unsafe fn watch() {
     }
     let mut r = RECT::default();
     let _ = GetWindowRect(surface, &mut r);
-    hold_cursor(&r);
+    hold_cursor(&crate::frame::cage(s.frame, &r));
 
     let Some(at) = held else { return };
     if GetAsyncKeyState(vk as i32) >= 0 {

@@ -114,7 +114,7 @@ Hedef bilgisayarda Uzak Masaüstü açık olmalıdır (Windows Pro, Enterprise y
 Aynı ağdaki başka bir Windows bilgisayarı Mac'i açtığınız gibi açın. Windows Home da olur; baktığınız bilgisayarın ekranı açık kalır.
 
 - **Paylaşın:** o bilgisayarda *Ayarlar → Bu bilgisayarı paylaş*'ı açın (varsayılan kapalı) ve 9 haneli kodu okuyun.
-- **Bağlanın:** burada *Ayarlar → Windows bilgisayarlar*'a ekleyin. Kendi görev çubuğu simgesi, penceresi, boyutu ve mini penceresi olur. Birden çok monitörü varsa pencerenin üstündeki numaralı ekran düğmesi sıradakine geçer.
+- **Bağlanın:** burada *Ayarlar → Windows bilgisayarlar*'a ekleyin. Kendi görev çubuğu simgesi, penceresi, boyutu ve mini penceresi olur. Birden çok monitörü varsa pencerenin üstündeki numaralı ekran düğmesi sıradakine geçer. Paylaşan bilgisayarın takılı ama kapalı monitörleri siz bağlıyken devre dışı kalır, hiçbir pencere göremediğiniz bir ekranda kaybolmaz; sonra eski düzen geri gelir (Ayarlar'dan kapatılabilir).
 - **Karar sizde:** yeni cihazda iki ekranda aynı 6 haneli kod görünür. Sonrasında paylaşılan bilgisayar her seferinde sorar; *Bu cihaza güven*'i işaretlerseniz sormaz.
 - **Her zaman görünür:** biri izlerken üstte kim olduğunu yazan küçük bir gösterge, saatin yanında da bağlantıyı bitiren bir simge durur. Gösterge yoksa bağlantı da yok.
 - **İstediğiniz an kilitleyin:** paylaşılan bilgisayar kilitlenince ya da yönetici izni penceresi açılınca görüntü ve girdi durur; izleyene nedeni yazılır.

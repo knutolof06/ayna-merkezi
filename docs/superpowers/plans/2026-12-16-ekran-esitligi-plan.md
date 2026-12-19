@@ -229,8 +229,14 @@ yine de DPI testleri eklendi.
 - "Kasada birden çok ekran var": pencerenin üstünde numaralı ekran düğmesi (0x52, `PC_MONITORS`).
 - "RDP'den sürüklemeyi sunucuda Ayna olmadan yap": `rdpdrag.rs` (kapı → Esc + Ctrl+Insert → ortak pano → bırakılan klasör).
 
+## v53 sonrası (2026-12-19, "bir sonraki güncellemede yapılacaklar")
+- Tuşla geçince köşe düğmeleri içeri giriyordu: hapis artık düğmelere geçit verir (`frame::cage`/`way`), hep dışarıda.
+- Işık kare görünüyordu: düğme dizisinin çevresinde yuvarlak söner (test: `the_light_has_no_square_edge`).
+- Bağlanınca kapalı monitörler pasife: `pcdisplay.rs` (DDC D6 + SetDisplayConfig, kalıcı değil). Gerçek sanal ekran sürücü ve
+  yönetici kurulumu ister, yapılmadı. Kasada ve gerçekten kapalı monitörle denenmedi. Günlük: "kapalı monitör devre dışı".
+
 ## Sonraki Adım
-v52 yayında; "v52 sonrası" maddeleri yerelde, push onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
+v53 yayında; "v53 sonrası" maddeleri yerelde, push onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
 RDP tam ekranında köşe düğmeleri ve perde, RDP mini pencere, sabit çözünürlükte ölçekleme, RDP'ye dosya bırakma, geçiş
 tuşları, gösterge/simge/kart, gerçek kilit ve UAC, iki gerçek bilgisayar arasında ses/pano/dosya.
 Bilinen küçükler: RDP/Windows kayıtları sessiz; 25 MB üstü dosya yalnız Ctrl+V ile; kapalı ekran mini açılırken bir an büyük.
