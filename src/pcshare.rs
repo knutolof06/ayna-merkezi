@@ -32,6 +32,7 @@ use crate::clipboard::{self, Clip};
 use crate::dragout;
 use crate::mac::MSG_PC_STATE;
 use crate::pcaudio::Loopback;
+use crate::pcdisplay;
 use crate::pcfiles::{self, Folder, Incoming};
 use crate::pchost::{self, Screen};
 use crate::transfer::Busy;
@@ -65,6 +66,8 @@ const MSG_LIST_COPIED: u8 = 0x44;
 pub const MSG_PC_STOP: u8 = 0x51;
 /// İstemci başka bir monitöre bakmak istiyor [sıra].
 pub const MSG_PC_MONITOR: u8 = 0x52;
+/// İstemci yalnız izlediği monitör kalsın [1] ya da hepsi geri gelsin [0] istiyor (`pcdisplay`).
+pub const MSG_PC_ONLY: u8 = 0x53;
 // Sunucu → istemci.
 pub const MSG_AUDIO: u8 = 0x37;
 const MSG_DRAG_LIST: u8 = 0x30;
@@ -488,6 +491,7 @@ impl Share {
                 }
             }
             MSG_PC_MONITOR if m.len() >= 2 => self.link.monitor_index.store(m[1] as usize, Ordering::SeqCst),
+            MSG_PC_ONLY if m.len() >= 2 => pcdisplay::only(&self.link, m[1] != 0),
             MSG_PC_STOP => {
                 self.link.cancelled.fetch_add(1, Ordering::SeqCst);
                 let _ = self.serve().send(Serve::Stop);
@@ -1303,6 +1307,7 @@ pub(crate) mod tests {
         assert!(s.handle(&[MSG_GET]) && s.handle(&[MSG_CLIP]) && s.handle(&[MSG_PUT_BEGIN]));
         assert!(s.handle(&[MSG_PC_MONITOR, 2]) && !s.handle(&[MSG_PC_MONITOR]));
         assert_eq!(link.monitor_index.load(Ordering::SeqCst), 2);
+        assert!(s.handle(&[MSG_PC_ONLY, 1]) && !s.handle(&[MSG_PC_ONLY]));
     }
 
     fn link() -> (Arc<Link>, Receiver<Vec<u8>>) {

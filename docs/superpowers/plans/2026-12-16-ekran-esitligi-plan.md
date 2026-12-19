@@ -246,8 +246,15 @@ yine de DPI testleri eklendi.
   iPhone Mirroring de bir anda bir bilgisayarın; bir bilgisayardan gelen pano öbürüne geçmez. Bilinen: iki bilgisayar
   birden mikrofon açarsa sesler karışır; aynı uygulama penceresini ikisi birden aynalarsa boyutu çekişir.
 
+## v55 sonrası (2026-12-19)
+- Kasanın günlüğü: Mac'in redleri Mac hâlâ v54'teykendi (kasanın saati 62 sn ileride); red yazısı düzeltildi. Üç monitör de
+  DDC'de "açık" diyor: kapalı olanı bulmak bu monitörlerde mümkün değil.
+- Kullanıcı kararı: Bağlan demeden Mac'e bağlanılmasın → `Feature::AutoConnect`, varsayılan kapalı. Kopmada yeniden deneme sürer.
+- Kullanıcı kararı: öteki ekranları elle kapatan köşe düğmesi → `MSG_PC_ONLY` (0x53), `PC_ONLY`, `pcdisplay::keep_one`.
+  Düğmeyle, oturum bitince ya da o bilgisayar yerelde kullanılınca eski düzen döner. Gerçek çok monitörde denenmedi.
+
 ## Sonraki Adım
-v54 yayında; "v54 sonrası" maddeleri yerelde, push onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
+v55 yayında; "v55 sonrası" maddeleri yerelde, push onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
 RDP tam ekranında köşe düğmeleri ve perde, RDP mini pencere, sabit çözünürlükte ölçekleme, RDP'ye dosya bırakma, geçiş
 tuşları, gösterge/simge/kart, gerçek kilit ve UAC, iki gerçek bilgisayar arasında ses/pano/dosya.
 Bilinen küçükler: RDP/Windows kayıtları sessiz; 25 MB üstü dosya yalnız Ctrl+V ile; kapalı ekran mini açılırken bir an büyük.

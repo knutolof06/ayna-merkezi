@@ -628,7 +628,7 @@ unsafe fn create(code: Option<String>) -> Option<HWND> {
     });
     let _ = AddClipboardFormatListener(hwnd);
     dragout::register_target(hwnd, dragout::Sink { hover: drop_hover, leave: |_| {}, drop: drop_files });
-    frame::attach(hwnd, frame::Hooks { allowed: |_| true, other: frame::no_other, full: corner_full, screen: corner_screen, act: corner_act });
+    frame::attach(hwnd, frame::Hooks { allowed: |_| true, other: frame::no_other, full: corner_full, screen: corner_screen, only: corner_only, act: corner_act });
     SetTimer(hwnd, TIMER_TICK, TICK_MS, None);
     show(hwnd);
     update_mode(hwnd);
@@ -1434,6 +1434,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         ),
                     );
                 }
+                Some(pchost::NOTICE_ONLY) => {
+                    say(
+                        hwnd,
+                        t(
+                            "Öbür bilgisayarda yalnız bu ekran açık. Aynı düğmeyle, bağlantı bitince ya da orada biri kullanınca ötekiler geri gelir.",
+                            "Only this screen is on at the other computer. The others return with the same button, when you disconnect, or when someone uses it there.",
+                        ),
+                    );
+                }
+                Some(pchost::NOTICE_ALL) => {
+                    say(hwnd, t("Öbür bilgisayarın bütün ekranları yeniden açık.", "All screens of the other computer are on again."));
+                }
+                Some(pchost::NOTICE_ONLY_FAILED) => {
+                    say(hwnd, t("Öbür bilgisayarın ekran düzeni değiştirilemedi.", "The other computer's screen layout could not be changed."));
+                }
                 Some(pchost::NOTICE_PASTE_READY) => {
                     say(hwnd, t("Dosyalar öbür bilgisayarda hazır: yeniden Ctrl+V'ye basın.", "The files are ready on the other computer: press Ctrl+V again."));
                 }
@@ -2148,8 +2163,16 @@ fn corner_screen(hwnd: HWND) -> Option<u8> {
     with(hwnd, |v| v.connected().then(|| v.mac.pc_monitors())).flatten().filter(|m| m.1 > 1).map(|m| m.0 + 1)
 }
 
+/// Öbür bilgisayarda yalnız bu ekran mı açık; değiştirilemiyorsa yok.
+fn corner_only(hwnd: HWND) -> Option<bool> {
+    with(hwnd, |v| if v.connected() { v.mac.pc_only() } else { None }).flatten()
+}
+
 unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
     match b {
+        frame::Btn::Only => {
+            with(hwnd, |v| v.mac.pc_toggle_only());
+        }
         frame::Btn::Screen => {
             if let Some((on, count)) = with(hwnd, |v| v.mac.pc_next_monitor()).flatten() {
                 toast::show(hwnd, &tf("Ekran {}/{}", "Screen {}/{}", &[&(on + 1), &count]));

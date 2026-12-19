@@ -20,7 +20,9 @@ pub enum Feature {
     Notify,
     /// Mac kullanılırken kendiliğinden uykuya dalmaz.
     Awake,
-    /// Mac penceresi açılınca uyuyan Mac uyandırılır.
+    /// Açılışta ve Mac penceresi açılınca bağlanılır; kapalıyken yalnız Bağlan düğmesiyle.
+    AutoConnect,
+    /// Bağlanırken uyuyan Mac uyandırılır.
     AutoWake,
     /// Her yerde çalışan Ctrl+Alt kısayolları.
     Hotkeys,
@@ -52,7 +54,7 @@ pub enum Feature {
 }
 
 /// Özellikler penceresindeki sıra.
-pub const ALL: [Feature; 19] = [
+pub const ALL: [Feature; 20] = [
     Feature::Audio,
     Feature::MuteMac,
     Feature::Mic,
@@ -68,6 +70,7 @@ pub const ALL: [Feature; 19] = [
     Feature::Fps120,
     Feature::Notify,
     Feature::Awake,
+    Feature::AutoConnect,
     Feature::AutoWake,
     Feature::SyncLock,
     Feature::SyncSleep,
@@ -82,6 +85,7 @@ impl Feature {
             Feature::Mic => (w!("OzMikrofon"), false),
             Feature::Notify => (w!("OzBildirim"), false),
             Feature::Awake => (w!("OzUyanik"), true),
+            Feature::AutoConnect => (w!("OzKendiBaglan"), false),
             Feature::AutoWake => (w!("OzUyandir"), true),
             Feature::Hotkeys => (w!("OzKisayol"), true),
             Feature::Overlay => (w!("OzGosterge"), true),
@@ -115,7 +119,8 @@ impl Feature {
             Feature::Mic => t("Mikrofonu Mac'e aktar", "Send microphone to the Mac"),
             Feature::Notify => t("Mac bildirimleri (deneysel)", "Mac notifications (experimental)"),
             Feature::Awake => t("Kullanırken Mac uyumasın", "Keep the Mac awake while in use"),
-            Feature::AutoWake => t("Pencere açılınca Mac'i uyandır", "Wake the Mac when opening it"),
+            Feature::AutoConnect => t("Mac'e kendiliğinden bağlan", "Connect to the Mac automatically"),
+            Feature::AutoWake => t("Bağlanırken Mac'i uyandır", "Wake the Mac when connecting"),
             Feature::Hotkeys => t("Ctrl+Alt kısayolları", "Ctrl+Alt shortcuts"),
             Feature::Overlay => t("Tam ekranda FPS göstergesi", "FPS overlay in full screen"),
             Feature::KeySwitch => t("Mac'e tuşla geç", "Switch to the Mac by key"),
@@ -139,6 +144,7 @@ impl Feature {
             Feature::Mic => t("Mac'te ücretsiz BlackHole sürücüsü gerekir", "Needs the free BlackHole driver on the Mac"),
             Feature::Notify => t("Mac'e gelen bildirim sağ altta çıkar", "Shown at the bottom right"),
             Feature::Awake => t("Mac penceresi açıkken uykuya dalmaz", "While its window is open"),
+            Feature::AutoConnect => t("Kapalıysa yalnız Bağlan düğmesiyle", "When off, only the Connect button does"),
             Feature::AutoWake => t("Kablolu ağda güvenilir, Wi-Fi'de değişir", "Reliable on Ethernet, varies on Wi-Fi"),
             Feature::Hotkeys => t("M, F, K, P, R, L, B, C, V, O", "M, F, K, P, R, L, B, C, V, O"),
             Feature::Overlay => t("Köşede kare hızı ve gecikme", "Frame rate and latency in the corner"),

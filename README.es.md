@@ -51,6 +51,7 @@
 <details open>
 <summary><b>Ver y controlar</b></summary>
 
+- Solo se conecta cuando pulsa **Conectar**. Para que lo haga al iniciar y al abrir la ventana, active *Conectar al Mac automáticamente* en Funciones.
 - Se abre en la **parte inferior central del monitor**, justo encima de la barra de tareas; arrastre el control de tamaño (clic derecho en el icono del Mac) y crece hacia arriba y hacia los dos lados hasta **llenar la pantalla al 100 %**.
 - **Pantalla completa** (Ctrl+Alt+F) y una **miniventana** que se mantiene encima (Ctrl+Alt+K).
 - **Calidad de imagen:** Normal (1080p), 2K, 4K y un modo opcional de **120 FPS**. En 4K el Mac pasa a HEVC automáticamente cuando este PC puede decodificarlo (un Apple M4 llega a unos 100 fotogramas por segundo en 4K).
@@ -115,7 +116,7 @@ El PC de destino necesita tener activado Escritorio remoto (Windows Pro, Enterpr
 Abra otro PC con Windows de la misma red igual que abre el Mac. También sirve Windows Home, y la pantalla del PC que está viendo sigue encendida.
 
 - **Comparta:** en ese PC active *Configuración → Compartir este PC* (desactivado de serie) y lea su código de 9 cifras.
-- **Conéctese:** aquí, añádalo en *Configuración → PC con Windows*. Tendrá su propio icono en la barra de tareas, ventana, tamaño y miniventana. Si tiene varios monitores, el botón de pantalla numerado sobre la ventana pasa al siguiente. Los monitores conectados pero apagados del PC compartido se omiten mientras está conectado, así ninguna ventana queda en una pantalla que no puede ver; después vuelve la disposición anterior (se puede desactivar en la configuración).
+- **Conéctese:** aquí, añádalo en *Configuración → PC con Windows*. Tendrá su propio icono en la barra de tareas, ventana, tamaño y miniventana. Si tiene varios monitores, el botón de pantalla numerado sobre la ventana pasa al siguiente. Los monitores conectados pero apagados del PC compartido se omiten mientras está conectado, así ninguna ventana queda en una pantalla que no puede ver; después vuelve la disposición anterior (se puede desactivar en la configuración). Algunos monitores dicen estar encendidos aunque no lo estén: el botón junto al numerado deja solo la pantalla que está viendo y, al pulsarlo otra vez, recupera las demás.
 - **Usted decide:** un dispositivo nuevo muestra el mismo código de 6 cifras en ambas pantallas. Después, el PC compartido pregunta cada vez, salvo que marque que confía en ese dispositivo.
 - **Siempre a la vista:** mientras alguien mira, un pequeño indicador arriba dice quién es y un icono junto al reloj termina la sesión. Sin indicador no hay sesión.
 - **Bloquéelo cuando quiera:** al bloquear el PC compartido o al aparecer un aviso de UAC se detienen la imagen y la entrada, y se explica el motivo a quien mira.

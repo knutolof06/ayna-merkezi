@@ -938,7 +938,7 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
     if let Some(Err(e)) = with(hwnd, |s| s.disp.clone()).map(|d| listen(&d, hwnd)) {
         util::log(&format!("Uzak Masaüstü: denetimin olayları dinlenemedi ({:#010x}).", e.code().0));
     }
-    frame::attach(hwnd, frame::Hooks { allowed: corner_allowed, other: is_full_window, full: corner_full, screen: |_| None, act: corner_act });
+    frame::attach(hwnd, frame::Hooks { allowed: corner_allowed, other: is_full_window, full: corner_full, screen: |_| None, only: |_| None, act: corner_act });
     dragout::register_target(hwnd, SINK);
     SetTimer(hwnd, TIMER_DRAG, rdpdrag::EVERY_MS, None);
     show(hwnd);
@@ -1682,7 +1682,7 @@ unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
     // Tam ekran ayrı bir penceredir: bırakılmazsa gizle ve kapat onu ekranda bırakırdı.
     let full = leave_full(hwnd);
     match b {
-        frame::Btn::Screen => {}
+        frame::Btn::Screen | frame::Btn::Only => {}
         frame::Btn::Hide => hide(hwnd),
         frame::Btn::Full if full => {}
         frame::Btn::Full => {

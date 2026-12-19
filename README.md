@@ -51,6 +51,7 @@
 <details open>
 <summary><b>Seeing and controlling</b></summary>
 
+- Connects only when you press **Connect**. To have it connect at startup and whenever you open the window, turn on *Connect to the Mac automatically* in Features.
 - Opens at the **bottom middle of the monitor**, just above the taskbar; drag the size slider (right-click the Mac icon) and it grows upwards and to both sides until it **fills the screen at 100%**.
 - **Full screen** (Ctrl+Alt+F) and a **mini window** that stays on top (Ctrl+Alt+K).
 - **Picture quality:** Normal (1080p), 2K, 4K, and an optional **120 FPS** mode. At 4K the Mac switches to HEVC automatically when this PC can decode it (an Apple M4 reaches about 100 frames a second at 4K).
@@ -115,7 +116,7 @@ The target PC needs Remote Desktop turned on (Windows Pro, Enterprise or Server)
 Open another Windows PC on the same network the way you open the Mac. Windows Home works too, and the screen of the PC you are viewing stays on.
 
 - **Share:** on that PC turn on *Settings → Share this computer* (off by default) and read its 9-digit code.
-- **Connect:** here, add it under *Settings → Windows computers*. It gets its own taskbar icon, window, size and mini window. If it has several monitors, the numbered screen button above the window moves to the next one. Monitors of the shared PC that are plugged in but switched off are left out while you are connected, so no window hides on a screen you cannot see; the layout comes back afterwards (you can turn this off in Settings).
+- **Connect:** here, add it under *Settings → Windows computers*. It gets its own taskbar icon, window, size and mini window. If it has several monitors, the numbered screen button above the window moves to the next one. Monitors of the shared PC that are plugged in but switched off are left out while you are connected, so no window hides on a screen you cannot see; the layout comes back afterwards (you can turn this off in Settings). Some monitors claim to be on even when they are not: the button next to the numbered one keeps only the screen you are looking at, and brings the others back.
 - **You stay in charge:** a new device shows the same 6-digit code on both screens. After that the shared PC asks every time, unless you tick *Trust this device*.
 - **Always visible:** while someone is watching, a small pill at the top says who, and a tray icon by the clock ends the session. No pill, no session.
 - **Lock it any time:** locking the shared PC or a UAC prompt pauses the picture and all input; the viewer is told why.

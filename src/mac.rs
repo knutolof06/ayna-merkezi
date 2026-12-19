@@ -315,6 +315,8 @@ struct Shared {
     /// Windows bilgisayarın izlenen monitörü ve monitör sayısı.
     pc_monitors: Mutex<(u8, u8)>,
     pc_notice: AtomicU8,
+    /// Öbür bilgisayarda yalnız izlenen monitör mü açık (0/1); bildirmediyse 255.
+    pc_only: AtomicU8,
     pc_known: AtomicBool,
     /// Yalnız `Kind::Pc`: ses, pano, dosyalar.
     pc: pc::Pc,
@@ -471,6 +473,7 @@ impl Mac {
                 pc_screen: AtomicU8::new(0),
                 pc_monitors: Mutex::new((0, 1)),
                 pc_notice: AtomicU8::new(0),
+                pc_only: AtomicU8::new(u8::MAX),
                 pc_known: AtomicBool::new(false),
                 pc: Default::default(),
             }),
@@ -917,6 +920,22 @@ impl Mac {
         // Yanıt beklenmeden: art arda basılınca ilerlesin (sunucu gerçekte izlenene göre düzeltir).
         *self.shared.pc_monitors.lock().unwrap() = (next, count);
         Some((next, count))
+    }
+
+    /// Windows bilgisayarda yalnız izlenen monitör mü açık; değiştirilemiyorsa (tek monitör ya da eski sürüm) `None`.
+    pub fn pc_only(&self) -> Option<bool> {
+        match self.shared.pc_only.load(Ordering::SeqCst) {
+            0 => (self.pc_monitors().1 > 1).then_some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Öteki monitörleri devre dışı bıraktırır ya da geri getirtir; sonucu öbür bilgisayar bildirir.
+    pub fn pc_toggle_only(&self) {
+        if let Some(on) = self.pc_only() {
+            self.send(vec![crate::pcshare::MSG_PC_ONLY, u8::from(!on)]);
+        }
     }
 
     /// Windows bilgisayardan gelen, gösterilmemiş ipucu (`pchost::NOTICE_*`).
@@ -1426,6 +1445,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
         shared.pc_screen.store(0, Ordering::SeqCst);
         *shared.pc_monitors.lock().unwrap() = (0, 1);
         shared.pc_notice.store(0, Ordering::SeqCst);
+        shared.pc_only.store(u8::MAX, Ordering::SeqCst);
     }
     let proof = match &key {
         Some(k) => hex(&crypto::hmac(k, format!("hello|{t}").as_bytes()).ok_or(i18n::t("İmza hesaplanamadı.", "Could not compute the signature."))?),
@@ -1734,6 +1754,7 @@ fn run_session(
                 match plain[1..] {
                     [crate::pchost::PC_SCREEN, v, ..] => shared.pc_screen.store(v, Ordering::SeqCst),
                     [crate::pchost::PC_MONITORS, on, count, ..] => *shared.pc_monitors.lock().unwrap() = (on, count),
+                    [crate::pchost::PC_ONLY, v, ..] => shared.pc_only.store(v.min(1), Ordering::SeqCst),
                     [crate::pchost::PC_NOTICE, v, ..] => shared.pc_notice.store(v, Ordering::SeqCst),
                     [crate::pcshare::PC_CAPS, v, ..] => pc::set_caps(shared, v),
                     // Daha yeni bir sürümün iletisi.

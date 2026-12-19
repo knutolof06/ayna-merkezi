@@ -51,6 +51,7 @@
 <details open>
 <summary><b>Görmek ve yönetmek</b></summary>
 
+- Yalnız **Bağlan**'a bastığınızda bağlanır. Açılışta ve pencereyi her açtığınızda bağlansın isterseniz Özellikler'den *Mac'e kendiliğinden bağlan*'ı açın.
 - **Monitörün alt ortasında**, görev çubuğunun hemen üstünde açılır; boyut kaydırıcısını sürükleyin (Mac simgesine sağ tıklayın), pencere yukarı ve iki yana doğru büyür ve **%100'de ekranı doldurur**.
 - **Tam ekran** (Ctrl+Alt+F) ve hep üstte duran bir **mini pencere** (Ctrl+Alt+K).
 - **Görüntü kalitesi:** Normal (1080p), 2K, 4K ve isteğe bağlı **120 FPS** modu. 4K'da, bu bilgisayar çözebiliyorsa Mac kendiliğinden HEVC'ye geçer (Apple M4, 4K'da saniyede yaklaşık 100 kareye çıkar).
@@ -115,7 +116,7 @@ Hedef bilgisayarda Uzak Masaüstü açık olmalıdır (Windows Pro, Enterprise y
 Aynı ağdaki başka bir Windows bilgisayarı Mac'i açtığınız gibi açın. Windows Home da olur; baktığınız bilgisayarın ekranı açık kalır.
 
 - **Paylaşın:** o bilgisayarda *Ayarlar → Bu bilgisayarı paylaş*'ı açın (varsayılan kapalı) ve 9 haneli kodu okuyun.
-- **Bağlanın:** burada *Ayarlar → Windows bilgisayarlar*'a ekleyin. Kendi görev çubuğu simgesi, penceresi, boyutu ve mini penceresi olur. Birden çok monitörü varsa pencerenin üstündeki numaralı ekran düğmesi sıradakine geçer. Paylaşan bilgisayarın takılı ama kapalı monitörleri siz bağlıyken devre dışı kalır, hiçbir pencere göremediğiniz bir ekranda kaybolmaz; sonra eski düzen geri gelir (Ayarlar'dan kapatılabilir).
+- **Bağlanın:** burada *Ayarlar → Windows bilgisayarlar*'a ekleyin. Kendi görev çubuğu simgesi, penceresi, boyutu ve mini penceresi olur. Birden çok monitörü varsa pencerenin üstündeki numaralı ekran düğmesi sıradakine geçer. Paylaşan bilgisayarın takılı ama kapalı monitörleri siz bağlıyken devre dışı kalır, hiçbir pencere göremediğiniz bir ekranda kaybolmaz; sonra eski düzen geri gelir (Ayarlar'dan kapatılabilir). Bazı monitörler kapalıyken de açık olduğunu bildirir: numaralı düğmenin yanındaki düğme yalnız baktığınız ekranı bırakır, bir daha basınca ötekileri geri getirir.
 - **Karar sizde:** yeni cihazda iki ekranda aynı 6 haneli kod görünür. Sonrasında paylaşılan bilgisayar her seferinde sorar; *Bu cihaza güven*'i işaretlerseniz sormaz.
 - **Her zaman görünür:** biri izlerken üstte kim olduğunu yazan küçük bir gösterge, saatin yanında da bağlantıyı bitiren bir simge durur. Gösterge yoksa bağlantı da yok.
 - **İstediğiniz an kilitleyin:** paylaşılan bilgisayar kilitlenince ya da yönetici izni penceresi açılınca görüntü ve girdi durur; izleyene nedeni yazılır.

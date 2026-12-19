@@ -44,6 +44,8 @@ const CHECK_EVERY: Duration = Duration::from_millis(400);
 const RETRY: Duration = Duration::from_secs(5);
 /// Oturum bitince bu kadar beklenir: kısa kopmada düzen gidip gelmesin.
 const LINGER: Duration = Duration::from_secs(30);
+/// İzleyenin istekleri arası: art arda gelen istekler düzeni durmadan değiştirmesin, yerel kullanım da görülsün.
+const ASK_EVERY: Duration = Duration::from_secs(1);
 const LEARN_FIRST: Duration = Duration::from_secs(20);
 const LEARN_EVERY: Duration = Duration::from_secs(30 * 60);
 /// Girdinin buradan olduğu, gönderdiğimiz son girdiden bu kadar sonraysa anlaşılır (ms).
@@ -62,9 +64,13 @@ struct State {
     running: bool,
     /// Ayna kapanıyor: düzen hemen geri gelsin.
     quit: bool,
+    /// İzleyenin isteği: yalnız izlenen monitör kalsın ya da hepsi geri gelsin.
+    ask: Option<bool>,
+    /// Monitörler şu an çıkarılmış.
+    small: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { live: 0, session: 0, link: Weak::new(), running: false, quit: false });
+static STATE: Mutex<State> = Mutex::new(State { live: 0, session: 0, link: Weak::new(), running: false, quit: false, ask: None, small: false });
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -157,10 +163,11 @@ struct Screen {
     primary: bool,
     /// Monitörün kalıcı aygıt yolu.
     id: String,
+    /// Okunmadıysa da yok.
     reply: Option<u32>,
 }
 
-fn screens() -> Vec<Screen> {
+fn screens(read: bool) -> Vec<Screen> {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
         (*(lp.0 as *mut Vec<HMONITOR>)).push(m);
         BOOL::from(true)
@@ -169,10 +176,10 @@ fn screens() -> Vec<Screen> {
     unsafe {
         let _ = EnumDisplayMonitors(HDC::default(), None, Some(each), LPARAM(&mut all as *mut _ as isize));
     }
-    all.into_iter().filter_map(|m| unsafe { screen(m) }).collect()
+    all.into_iter().filter_map(|m| unsafe { screen(m, read) }).collect()
 }
 
-unsafe fn screen(m: HMONITOR) -> Option<Screen> {
+unsafe fn screen(m: HMONITOR, read: bool) -> Option<Screen> {
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
     GetMonitorInfoW(m, &mut info as *mut _ as *mut MONITORINFO).as_bool().then_some(())?;
@@ -184,7 +191,7 @@ unsafe fn screen(m: HMONITOR) -> Option<Screen> {
         name: info.szDevice,
         primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
         id: if found { String::from_utf16_lossy(&device.DeviceID[..end]) } else { String::new() },
-        reply: power(m),
+        reply: if read { power(m) } else { None },
     })
 }
 
@@ -325,7 +332,7 @@ pub fn start() {
         std::thread::sleep(LEARN_FIRST);
         loop {
             if pchost::enabled() && enabled() {
-                learn(&screens());
+                learn(&screens(true));
             }
             std::thread::sleep(LEARN_EVERY);
         }
@@ -354,7 +361,22 @@ pub fn follow(link: &Arc<Link>) {
     s.live += 1;
     s.session += 1;
     s.link = Arc::downgrade(link);
+    s.ask = None;
+    let _ = link.tx.send(vec![MSG_PC_STATE, pchost::PC_ONLY, u8::from(s.small)]);
     if !cfg!(test) && !s.running && !s.quit && enabled() {
+        s.running = true;
+        std::thread::spawn(keeper);
+    }
+}
+
+/// İzleyen yalnız izlediği monitör kalsın ya da hepsi geri gelsin istedi (`SETTING` kapalıyken de). Sonuç bildirilir.
+pub fn only(link: &Arc<Link>, on: bool) {
+    let mut s = state();
+    if !std::ptr::eq(s.link.as_ptr(), Arc::as_ptr(link)) {
+        return;
+    }
+    s.ask = Some(on);
+    if !cfg!(test) && !s.running && !s.quit {
         s.running = true;
         std::thread::spawn(keeper);
     }
@@ -371,6 +393,8 @@ struct Reduced {
     /// Yalnız sustuğu için kapalı sayılanların aygıt yolları.
     silent: Vec<String>,
     since: u32,
+    /// İzleyen istedi: kapalı monitör ayarına bağlı değil.
+    asked: bool,
 }
 
 /// Düzenin tek sahibi: oturum açılınca kapalı monitörleri çıkarır, gerekince geri getirir. Oturum kalmayınca biter.
@@ -379,14 +403,18 @@ fn keeper() {
     // Bakılan son oturum: her oturumda bir kez denenir.
     let mut seen = 0;
     let mut idle: Option<Instant> = None;
+    let mut asked_at: Option<Instant> = None;
     loop {
-        let (live, session, link, quit) = {
+        let (live, session, link, quit, ask) = {
             let mut s = state();
-            if reduced.is_none() && (s.live == 0 || s.quit || !enabled()) {
+            if reduced.is_none() && (s.live == 0 || s.quit || (!enabled() && s.ask.is_none())) {
                 s.running = false;
                 return;
             }
-            (s.live, s.session, s.link.upgrade(), s.quit)
+            // Yeni oturumun isteğine, oturumun kendisine bakıldıktan sonra bakılır.
+            let ready = s.session == seen && !s.quit && asked_at.map_or(true, |t| t.elapsed() >= ASK_EVERY);
+            let ask = if ready { s.ask.take() } else { None };
+            (s.live, s.session, s.link.upgrade(), s.quit, ask)
         };
         if session != seen {
             seen = session;
@@ -394,11 +422,27 @@ fn keeper() {
                 // Önceki oturumdan kalan düzen bu oturumda da sürer.
                 (Some(r), Some(link)) => {
                     r.since = unsafe { GetTickCount() };
-                    changed(link);
+                    changed(link, r.asked);
                 }
-                (none, Some(link)) => *none = reduce(link),
+                (none, Some(link)) if enabled() => *none = reduce(link),
                 _ => {}
             }
+            continue;
+        }
+        if let (Some(on), Some(link)) = (ask, &link) {
+            let looking = shown(link);
+            let done = if on {
+                keep_one(link, &mut reduced)
+            } else {
+                reduced.as_ref().map_or(true, |r| put_back(&r.before, "izleyen istedi"))
+            };
+            if !done {
+                let _ = link.tx.send(vec![MSG_PC_STATE, pchost::PC_NOTICE, pchost::NOTICE_ONLY_FAILED]);
+            } else if !on {
+                reduced = None;
+                restored(link, looking);
+            }
+            asked_at = Some(Instant::now());
             continue;
         }
         idle = if live == 0 { idle.or_else(|| Some(Instant::now())) } else { None };
@@ -406,7 +450,7 @@ fn keeper() {
             let here = used_here(r.since);
             let why = if quit {
                 "Ayna kapanıyor"
-            } else if !enabled() {
+            } else if !enabled() && !r.asked {
                 "ayar kapatıldı"
             } else if here {
                 // Biri bilgisayarın başına geçti: monitörlerini açabilir.
@@ -420,11 +464,12 @@ fn keeper() {
                 if here {
                     unlearn(&r.silent);
                 }
+                let looking = link.as_ref().and_then(|l| shown(l));
                 if put_back(&r.before, why) {
                     reduced = None;
+                    state().small = false;
                     if let Some(link) = &link {
-                        link.monitor_index.store(0, Ordering::SeqCst);
-                        link.remake.store(true, Ordering::SeqCst);
+                        restored(link, looking);
                     }
                 } else if quit {
                     // Bir sonraki açılış düzeltir (`start`).
@@ -441,18 +486,70 @@ fn keeper() {
 }
 
 /// Yakalama yeni düzene geçer, izleyene haber verilir.
-fn changed(link: &Link) {
-    link.monitor_index.store(0, Ordering::SeqCst);
+fn changed(link: &Link, asked: bool) {
+    tell(link, true, 0, if asked { pchost::NOTICE_ONLY } else { pchost::NOTICE_DISPLAYS });
+}
+
+/// `looking`: izlenen monitör; hepsi geri gelince yine o izlenir.
+fn restored(link: &Link, looking: Option<String>) {
+    let at = looking.and_then(|name| pccapture::monitors().ok()?.iter().position(|m| m.name == name));
+    tell(link, false, at.unwrap_or(0), pchost::NOTICE_ALL);
+}
+
+/// İzleyenin şu an gördüğü monitörün adı: istediğine henüz geçilmemiş olabilir.
+fn shown(link: &Link) -> Option<String> {
+    let seen = *link.monitor.lock().unwrap_or_else(|e| e.into_inner());
+    let all = pccapture::monitors().ok()?;
+    all.iter().find(|m| m.rect == seen).or(all.get(link.monitor_index.load(Ordering::SeqCst))).map(|m| m.name.clone())
+}
+
+fn tell(link: &Link, small: bool, at: usize, notice: u8) {
+    state().small = small;
+    link.monitor_index.store(at, Ordering::SeqCst);
     link.remake.store(true, Ordering::SeqCst);
-    let _ = link.tx.send(vec![MSG_PC_STATE, pchost::PC_NOTICE, pchost::NOTICE_DISPLAYS]);
+    let _ = link.tx.send(vec![MSG_PC_STATE, pchost::PC_ONLY, u8::from(small)]);
+    let _ = link.tx.send(vec![MSG_PC_STATE, pchost::PC_NOTICE, notice]);
+}
+
+/// Yalnız izlenen monitör kalır; önceden çıkarılmış olanlar varsa ilk düzen saklı kalır. Olmadıysa false.
+fn keep_one(link: &Link, reduced_now: &mut Option<Reduced>) -> bool {
+    let kept = || -> Option<Config> {
+        // Kilit ekranında ve güvenli masaüstünde Windows düzen değiştirtmez.
+        (!link.blocked()).then_some(())?;
+        let all = screens(false);
+        let name = shown(link)?;
+        let keep: Vec<bool> = all.iter().map(|s| String::from_utf16_lossy(&s.name).trim_end_matches('\0') == name).collect();
+        let before = current()?;
+        let paths = keep_paths(&before.0, &all, &keep)?;
+        (paths.contains(&true) && paths.contains(&false)).then_some(())?;
+        store::set_flag(CHANGED, true);
+        let code = set(&reduced(&before, &paths), APPLY);
+        let off = paths.iter().filter(|k| !**k).count();
+        util::log(&format!("PC paylaşımı: izleyen istedi, {off} monitör devre dışı, {name} kaldı (sonuç {code})."));
+        if code != 0 {
+            store::set_flag(CHANGED, reduced_now.is_some());
+            return None;
+        }
+        Some(before)
+    };
+    let Some(now) = kept() else {
+        // Zaten tek monitör kalmıştı.
+        return reduced_now.is_some() && pccapture::monitors().is_ok_and(|m| m.len() == 1);
+    };
+    let (before, silent) = reduced_now.take().map_or((now, Vec::new()), |r| (r.before, r.silent));
+    *reduced_now = Some(Reduced { before, silent, since: unsafe { GetTickCount() }, asked: true });
+    changed(link, true);
+    true
 }
 
 fn wait(link: &Link, time: Duration) -> bool {
     let until = Instant::now() + time;
-    while link.alive() && Instant::now() < until {
+    while link.alive() && Instant::now() < until && state().ask.is_none() {
         std::thread::sleep(Duration::from_millis(50));
     }
-    link.alive() && enabled() && !state().quit
+    let s = state();
+    // İzleyenin kendi isteği beklemez.
+    link.alive() && enabled() && !s.quit && s.ask.is_none()
 }
 
 /// Kapalı monitörleri çıkarır; gerek yoksa ya da emin olunamıyorsa yok.
@@ -465,7 +562,7 @@ fn reduce(link: &Link) -> Option<Reduced> {
     // Ekranlar uykudaysa önce uyansın: uyuyan kapalı sanılmasın.
     pccapture::nudge();
     wait(link, WAKE).then_some(())?;
-    let all = screens();
+    let all = screens(true);
     learn(&all);
     let mut powers_now = powers(&all);
     let mut silent = vec![false; all.len()];
@@ -477,7 +574,7 @@ fn reduce(link: &Link) -> Option<Reduced> {
         }
         wait(link, AGAIN).then_some(())?;
         round += 1;
-        let again = screens();
+        let again = screens(true);
         (again.len() == all.len() && again.iter().zip(&all).all(|(a, b)| a.name == b.name)).then_some(())?;
         for (i, p) in powers(&again).into_iter().enumerate() {
             // Her bakışta kapalı olmalı.
@@ -504,9 +601,9 @@ fn reduce(link: &Link) -> Option<Reduced> {
         store::set_flag(CHANGED, false);
         return None;
     }
-    changed(link);
+    changed(link, false);
     let gone = |i: usize| !keep[i] && (silent[i] || all[i].reply.is_none());
-    Some(Reduced { before, silent: (0..all.len()).filter(|i| gone(*i)).map(|i| all[i].id.clone()).collect(), since: unsafe { GetTickCount() } })
+    Some(Reduced { before, silent: (0..all.len()).filter(|i| gone(*i)).map(|i| all[i].id.clone()).collect(), since: unsafe { GetTickCount() }, asked: false })
 }
 
 #[cfg(test)]
@@ -569,7 +666,7 @@ mod tests {
     #[test]
     #[ignore]
     fn displays_can_be_reduced() {
-        let all = screens();
+        let all = screens(true);
         let before = current().expect("düzen okunamadı");
         println!("{} monitör, {} yol", all.len(), before.0.len());
         for s in &all {

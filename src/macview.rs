@@ -944,7 +944,7 @@ pub fn create() -> Option<HWND> {
             drop: |_, x, y, paths| drop_files(x, y, paths),
         };
         dragout::register_target(hwnd, sink);
-        frame::attach(hwnd, frame::Hooks { allowed: |_| !locked() && !auto::game(), other: frame::no_other, full: |_| Some(look() == Look::Full), screen: |_| None, act: corner_act });
+        frame::attach(hwnd, frame::Hooks { allowed: |_| !locked() && !auto::game(), other: frame::no_other, full: |_| Some(look() == Look::Full), screen: |_| None, only: |_| None, act: corner_act });
         taskbar::set_target(Device::Mac, hwnd);
         taskbar::set_view(Device::Mac, hwnd);
         taskbar::set_enabled(Device::Mac, enabled());
@@ -954,8 +954,8 @@ pub fn create() -> Option<HWND> {
         // Bu bilgisayar kilitlenince haber gelsin (Birlikte kilitle).
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
 
-        // Eşleşilmiş Mac'e açılışta arka planda bağlanılır: ikona tıklayınca ekran hemen gelsin.
-        if enabled() {
+        // İstenirse eşleşilmiş Mac'e açılışta arka planda bağlanılır: ikona tıklayınca ekran hemen gelsin.
+        if enabled() && Feature::AutoConnect.on() {
             if let Some(code) = saved_code().filter(|c| Mac::paired(c)) {
                 with(|v| v.mac.connect(&code));
             }
@@ -991,11 +991,12 @@ fn refresh(hwnd: HWND) {
     }
 }
 
-/// Pencere açılmadan: eşleşilmiş bir Mac varsa ve bağlı değilse hemen bağlanılır, görüntü başlar.
+/// Pencere açılmadan: bağlıysa görüntü başlar. Bağlı değilse ancak ayar açıksa ya da kopan bağlantı zaten yeniden
+/// deneniyorsa hemen bağlanılır; yoksa Bağlan düğmesi beklenir.
 unsafe fn prepare() {
     panel::hide();
     with(|v| {
-        if matches!(v.mac.state(), State::Idle | State::Failed(_)) {
+        if matches!(v.mac.state(), State::Idle | State::Failed(_)) && (Feature::AutoConnect.on() || v.reconnect_at.is_some()) {
             v.start_connecting(Feature::AutoWake.on());
         }
         v.mac.pause(false);
@@ -1019,7 +1020,7 @@ unsafe fn show(hwnd: HWND) {
 /// Köşe düğmeleri (`frame`): alta al, tam ekran, kapat (bağlantıyı da keser).
 unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
     match b {
-        frame::Btn::Screen => {}
+        frame::Btn::Screen | frame::Btn::Only => {}
         frame::Btn::Hide => hide(hwnd),
         frame::Btn::Full => toggle_look(Look::Full),
         frame::Btn::Close => {
@@ -1707,6 +1708,11 @@ impl View {
                     self.mac.fail(t("Mac'teki Ayna menüsündeki kodu yazın.", "Enter the code shown in the Ayna menu on the Mac."));
                     return;
                 }
+                if Mac::paired(&code) && saved_code().as_deref() == Some(code.as_str()) {
+                    // Uyuyorsa uyandırılır.
+                    self.start_connecting(Feature::AutoWake.on());
+                    return;
+                }
                 self.user_closed = false;
                 self.backoff = Duration::from_secs(3);
                 self.mac.connect(&code);
@@ -2085,6 +2091,12 @@ impl View {
             c.fill_background(p.bg, 1.0);
             draw_mac(&mut c, f.glyph.0, f.glyph.1, s * 2.6, p.secondary);
 
+            // Eşleşilmişse kod hazırdır: yalnız düğme yeter.
+            let (ask_title, ask) = if saved_code().is_some_and(|c| Mac::paired(&c)) {
+                (t("Mac bağlı değil", "The Mac is not connected"), t("Bağlanmak için Bağlan'a basın.", "Press Connect to connect."))
+            } else {
+                (t("Mac'e bağlan", "Connect to Mac"), t("Mac'teki Ayna menüsündeki kodu yazın.", "Enter the code shown in the Ayna menu on the Mac."))
+            };
             let (title, subtitle, button, note, note_color) = match &state {
                 State::Waiting { name, .. } => (
                     t("Doğrulama kodu", "Verification code").to_string(),
@@ -2120,15 +2132,15 @@ impl View {
                     p.secondary,
                 ),
                 State::Failed(why) => (
-                    t("Mac'e bağlan", "Connect to Mac").to_string(),
-                    t("Mac'teki Ayna menüsündeki kodu yazın.", "Enter the code shown in the Ayna menu on the Mac.").to_string(),
+                    ask_title.to_string(),
+                    ask.to_string(),
                     t("Bağlan", "Connect"),
                     why.clone(),
                     p.danger,
                 ),
                 _ => (
-                    t("Mac'e bağlan", "Connect to Mac").to_string(),
-                    t("Mac'teki Ayna menüsündeki kodu yazın.", "Enter the code shown in the Ayna menu on the Mac.").to_string(),
+                    ask_title.to_string(),
+                    ask.to_string(),
                     t("Bağlan", "Connect"),
                     if gst::available() { String::new() } else { t("Görüntü çözücü yok (bin\\uxplay): GitHub'daki AynaMerkezi-Windows.zip'i kullanın.", "Video decoder missing (bin\\uxplay): use AynaMerkezi-Windows.zip from GitHub.").into() },
                     p.danger,

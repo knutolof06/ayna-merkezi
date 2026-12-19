@@ -59,6 +59,8 @@ const WARM: [f32; 3] = [1.0, 0.95, 0.84];
 pub enum Btn {
     /// Uzaktaki sıradaki monitör.
     Screen,
+    /// Uzakta yalnız izlenen monitör kalsın ya da hepsi geri gelsin.
+    Only,
     Hide,
     Full,
     Close,
@@ -75,6 +77,8 @@ pub struct Hooks {
     pub full: fn(HWND) -> Option<bool>,
     /// Uzakta izlenen monitörün sırası (1'den); tek monitör varsa `None` (düğme çıkmaz).
     pub screen: fn(HWND) -> Option<u8>,
+    /// Uzakta yalnız izlenen monitör mü açık; değiştirilemiyorsa `None` (düğme çıkmaz).
+    pub only: fn(HWND) -> Option<bool>,
     pub act: unsafe fn(HWND, Btn),
 }
 
@@ -83,6 +87,7 @@ pub struct Hooks {
 struct Set {
     full: Option<bool>,
     screen: Option<u8>,
+    only: Option<bool>,
 }
 
 /// Ayrı bir tam ekran penceresi olmayanlar için.
@@ -141,7 +146,7 @@ fn with<R>(hwnd: HWND, f: impl FnOnce(&mut Corner) -> R) -> Option<R> {
 // Saf hesaplar.
 
 fn buttons(set: Set) -> Vec<Btn> {
-    let all = [(Btn::Screen, set.screen.is_some()), (Btn::Hide, true), (Btn::Full, set.full.is_some()), (Btn::Close, true)];
+    let all = [(Btn::Screen, set.screen.is_some()), (Btn::Only, set.only.is_some()), (Btn::Hide, true), (Btn::Full, set.full.is_some()), (Btn::Close, true)];
     all.into_iter().filter(|b| b.1).map(|b| b.0).collect()
 }
 
@@ -417,7 +422,7 @@ unsafe fn tick(hwnd: HWND) {
     let allowed = (shown || wanted(&p)) && (hooks.allowed)(frame);
     if allowed {
         // Düğme sayısı yalnız gerekince sorulur: Uzak Masaüstü'nde denetime bir çağrı demek.
-        set = Set { full: (hooks.full)(frame), screen: (hooks.screen)(frame) };
+        set = Set { full: (hooks.full)(frame), screen: (hooks.screen)(frame), only: (hooks.only)(frame) };
         p = place(&r, &room, set, s, own);
     }
     let near = distance(&p.bar, pt.x, pt.y);
@@ -547,6 +552,13 @@ fn render(d: &Drawn, w: i32, h: i32) -> Vec<u32> {
                 let foot = segment_sdf(x, y, (cx - 3.4 * s, cy + 7.8 * s), (cx + 3.4 * s, cy + 7.8 * s)) - line * 0.4;
                 fill(case.min(foot).min(digit_sdf(d.set.screen.unwrap_or(0), x - cx, y - cy + 1.2 * s, 1.7 * s, 3.1 * s) - line * 0.36))
             }
+            Btn::Only => {
+                // Ortada izlenen monitör; yanlardaki çizgiler ötekiler, kapalılarsa yoklar ve ortadaki dolu.
+                let alone = d.set.only == Some(true);
+                let case = round_rect_sdf(x, y, cx, cy, 5.0 * s, 4.4 * s, 1.4 * s);
+                let side = |at: f32| segment_sdf(x, y, (cx + at, cy - 3.0 * s), (cx + at, cy + 3.0 * s)) - line * 0.45;
+                fill(if alone { case } else { (case.abs() - line * 0.4).min(side(-8.4 * s)).min(side(8.4 * s)) })
+            }
             Btn::Hide => fill(segment_sdf(x, y, (cx - 5.0 * s, cy), (cx + 5.0 * s, cy)) - line / 2.0),
             Btn::Close => {
                 let (p, q) = (segment_sdf(x, y, (cx - k, cy - k), (cx + k, cy + k)), segment_sdf(x, y, (cx - k, cy + k), (cx + k, cy - k)));
@@ -630,7 +642,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 mod tests {
     use super::*;
 
-    const THREE: Set = Set { full: Some(false), screen: None };
+    const THREE: Set = Set { full: Some(false), screen: None, only: None };
     const MONITOR: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
 
     fn apart(a: &RECT, b: &RECT) -> bool {
@@ -656,7 +668,7 @@ mod tests {
     #[test]
     fn a_screen_that_fills_the_monitor_keeps_them_inside() {
         for s in [1.0f32, 1.5, 2.0] {
-            let p = place(&MONITOR, &MONITOR, Set { full: Some(true), screen: Some(2) }, s, true);
+            let p = place(&MONITOR, &MONITOR, Set { full: Some(true), screen: Some(2), only: Some(false) }, s, true);
             assert!(p.inside && !apart(&p.bar, &MONITOR));
             // Uzaktaki tam ekran pencerenin başlık düğmeleri (32 birim) örtülmez.
             assert!(p.bar.top >= (32.0 * s) as i32);
@@ -767,9 +779,9 @@ mod tests {
     #[test]
     fn hits_the_drawn_buttons() {
         for vertical in [false, true] {
-            for set in [Set::default(), THREE, Set { full: Some(true), screen: Some(3) }] {
+            for set in [Set::default(), THREE, Set { full: Some(true), screen: Some(3), only: None }, Set { full: Some(true), screen: None, only: Some(true) }] {
                 let (w, h, list) = layout(set, 1.5, vertical);
-                assert_eq!(list.len(), 2 + usize::from(set.full.is_some()) + usize::from(set.screen.is_some()));
+                assert_eq!(list.len(), 2 + usize::from(set.full.is_some()) + usize::from(set.screen.is_some()) + usize::from(set.only.is_some()));
                 for (b, cx, cy) in list {
                     assert_eq!(button_at(set, 1.5, vertical, cx, cy), Some(b));
                     assert!(cx > 0.0 && cy > 0.0 && cx < w as f32 && cy < h as f32);
@@ -787,7 +799,9 @@ mod tests {
         let dir = std::path::PathBuf::from(std::env::var("AYNA_ONIZLEME").expect("AYNA_ONIZLEME"));
         let s = 2.0;
         let halo = (HALO * s) as i32;
-        let set = Set { full: Some(false), screen: Some(2) };
+        // AYNA_YALNIZ varsa öteki monitörler kapalıyken.
+        let alone = std::env::var("AYNA_YALNIZ").is_ok();
+        let set = Set { full: Some(false), screen: (!alone).then_some(2), only: Some(alone) };
         let (bw, bh, at) = layout(set, s, false);
         let (w, h) = (bw + 2 * halo, bh + 2 * halo);
         let bar = RECT { left: halo, top: halo, right: halo + bw, bottom: halo + bh };

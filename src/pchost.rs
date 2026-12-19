@@ -1658,12 +1658,18 @@ pub const PC_SCREEN: u8 = 0;
 pub const PC_NOTICE: u8 = 1;
 /// `MSG_PC_STATE` [3][izlenen monitör][monitör sayısı]: değişince ve izleyen başka monitöre geçince.
 pub const PC_MONITORS: u8 = 3;
+/// `MSG_PC_STATE` [4][1 ise öteki monitörler devre dışı]: oturum açılınca ve değişince. Göndermeyen sunucu eskidir.
+pub const PC_ONLY: u8 = 4;
 /// Öndeki pencere yönetici izniyle çalışıyor: girdi ulaşmaz.
 pub const NOTICE_ELEVATED: u8 = 1;
 /// İstemcinin kopyaladığı dosyalar geldi ama Ctrl+V'nin yeri değişmişti: yeniden basılmalı.
 pub const NOTICE_PASTE_READY: u8 = 2;
 /// Kapalı monitörler devre dışı bırakıldı (`pcdisplay`).
 pub const NOTICE_DISPLAYS: u8 = 3;
+/// İzleyenin isteğiyle: yalnız bu monitör kaldı, hepsi geri geldi, değiştirilemedi.
+pub const NOTICE_ONLY: u8 = 4;
+pub const NOTICE_ALL: u8 = 5;
+pub const NOTICE_ONLY_FAILED: u8 = 6;
 
 /// Yakalanan ekranın durumu; sayılar protokolde.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
