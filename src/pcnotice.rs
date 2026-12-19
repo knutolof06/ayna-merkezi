@@ -161,6 +161,11 @@ pub fn create() {
     }
 }
 
+/// Gösterge penceresi kuruldu mu (kurulamadıysa hiçbir oturum açılmaz).
+pub fn ready() -> bool {
+    CONTROL.load(Ordering::SeqCst) != 0
+}
+
 /// Göstergeyi arayüz iş parçacığına gösterttirir ve gerçekten göründüğünü bekler. Pencere yoksa, arayüz yanıt
 /// vermiyorsa ya da gösteremediyse false: oturum açılmaz.
 pub fn confirmed(serial: u64) -> bool {
@@ -197,8 +202,9 @@ pub fn ended() {
     post(HIDE);
 }
 
-/// Çıkışta simge kaldırılır (Windows'ta artık simge kalmasın).
+/// Çıkışta simge kaldırılır (Windows'ta artık simge kalmasın), bağlı cihaz için susturulan hoparlör açılır.
 pub fn remove() {
+    crate::pcaudio::restore(true);
     let h = CONTROL.swap(0, Ordering::SeqCst);
     if h != 0 {
         unsafe { hide(HWND(h as _)) };

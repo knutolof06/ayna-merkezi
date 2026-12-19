@@ -102,12 +102,25 @@ L'icône **Bureau à distance** ouvre la liste de vos machines RDP.
 - **État en direct :** un point vert quand une machine répond, gris quand elle ne répond pas.
 - **La réveiller :** dès qu'Ayna a vu une machine en ligne, il retient son adresse réseau et peut la réveiller par Wake-on-LAN.
 - **Connectez-vous :** la session s'ouvre dans la fenêtre d'Ayna, en bas au milieu de l'écran comme la fenêtre du Mac, et suit le même réglage de taille. Amenez le pointeur dans le coin supérieur droit : trois boutons ronds apparaissent (masquer, plein écran, fermer). Un clic droit sur l'icône du compte ouvre le même panneau que celui du Mac : taille, son, plein écran, mini-fenêtre. La fenêtre Bureau à distance de Windows reste là en secours.
+- **L'image comme vous voulez :** le même panneau propose *Affichage et fonctions* : adapter à la fenêtre ou une résolution fixe jusqu'à la 4K, échelle, profondeur de couleur, vitesse de connexion, sortie du son, micro et presse-papiers.
+- **Fichiers :** déposez des fichiers sur la fenêtre, ils arrivent dans le presse-papiers distant ; appuyez sur Ctrl+V dans le dossier voulu.
+- **Capture, enregistrement et 30 dernières secondes**, plein écran et mini-fenêtre avec les mêmes raccourcis Ctrl+Alt que le Mac : ils agissent sur l'écran au premier plan.
+- **Touche de bascule :** donnez une touche à chaque écran Bureau à distance ou Windows. La souris reste sur ce PC tant que vous n'appuyez pas, et la même touche vous ramène.
 
 Le PC cible doit avoir le Bureau à distance activé (Windows Professionnel, Entreprise ou Server).
 
-## De Windows à Windows, du Mac à Windows
+## De Windows à Windows
 
-Prochainement : un second PC Windows du même réseau, et le Mac lui-même, pourront ouvrir *ce* PC dans une fenêtre, comme Windows ouvre le Mac aujourd'hui (Windows Famille compris, sans verrouiller l'écran du PC affiché). Le partage restera désactivé tant que vous ne l'activerez pas, et chaque nouvel appareil devra être approuvé à l'écran.
+Ouvrez un autre PC Windows du même réseau comme vous ouvrez le Mac. Windows Famille convient aussi, et l'écran du PC que vous regardez reste allumé.
+
+- **Partagez :** sur ce PC, activez *Paramètres → Partager ce PC* (désactivé par défaut) et lisez son code à 9 chiffres.
+- **Connectez-vous :** ici, ajoutez-le dans *Paramètres → PC Windows*. Il a sa propre icône dans la barre des tâches, sa fenêtre, sa taille et sa mini-fenêtre.
+- **Vous gardez la main :** un nouvel appareil affiche le même code à 6 chiffres sur les deux écrans. Ensuite, le PC partagé demande à chaque fois, sauf si vous cochez que vous faites confiance à l'appareil.
+- **Toujours visible :** quand quelqu'un regarde, une petite pastille en haut indique qui, et une icône près de l'horloge met fin à la session. Pas de pastille, pas de session.
+- **Verrouillez quand vous voulez :** verrouiller le PC partagé ou une demande UAC suspend l'image et toute saisie ; la raison est indiquée à l'observateur.
+- **Son, presse-papiers et fichiers :** le son de ce PC est lu ici, le texte et les images se copient dans les deux sens, et les fichiers déposés vont dans le dossier de l'Explorateur sous le pointeur (sinon sur le bureau ou dans Téléchargements). Pour rapporter des fichiers, Ctrl+C là-bas puis Ctrl+V ici. Les fichiers reçus ne sont jamais ouverts et n'écrasent rien ; le PC partagé peut désactiver cette fonction.
+
+Ouvrir un PC Windows depuis le Mac est prévu.
 
 ## Sécurité
 

@@ -17,6 +17,8 @@ const CLASS: PCWSTR = w!("iPhoneAyna.Gosterge");
 
 struct Shown {
     hwnd: HWND,
+    /// Hangi ekranın göstergesi: başka bir ekranın boş metni bunu gizlemez.
+    over: HWND,
     /// Metin, kayıt noktası ve yer; değişmedikçe yeniden çizilmez.
     key: Option<(String, bool, i32, i32)>,
 }
@@ -49,7 +51,7 @@ pub fn update(over: HWND, text: &str, recording: bool) {
         let Ok(mut state) = c.try_borrow_mut() else { return };
         if text.is_empty() {
             if let Some(s) = state.as_mut() {
-                if s.key.take().is_some() {
+                if s.over == over && s.key.take().is_some() {
                     let _ = ShowWindow(s.hwnd, SW_HIDE);
                 }
             }
@@ -57,7 +59,7 @@ pub fn update(over: HWND, text: &str, recording: bool) {
         }
         if state.is_none() {
             let Some(hwnd) = create() else { return };
-            *state = Some(Shown { hwnd, key: None });
+            *state = Some(Shown { hwnd, over, key: None });
         }
         let Some(s) = state.as_mut() else { return };
         let scale = util::scale(over);
@@ -66,9 +68,10 @@ pub fn update(over: HWND, text: &str, recording: bool) {
         let m = (10.0 * scale) as i32;
         let (x, y) = (r.left + m, r.top + m);
         let key = (text.to_string(), recording, x, y);
-        if s.key.as_ref() == Some(&key) {
+        if s.over == over && s.key.as_ref() == Some(&key) {
             return;
         }
+        s.over = over;
         let fresh = s.key.is_none();
         s.key = Some(key);
         let (w, h, pixels) = render(text, recording, scale);

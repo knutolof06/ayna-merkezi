@@ -39,7 +39,7 @@ use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, se
 use crate::i18n::{t, tf};
 use crate::taskbar::{self, fill, hex, Canvas, WM_APP_SHOW, WM_APP_TOGGLE};
 use crate::util::{self, height, width};
-use crate::{macview, menu, panel, rdpopts, rdpview, wol};
+use crate::{macview, panel, rdpopts, rdpview, screens, wol};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakMasaustu");
 const LIST_SETTING: PCWSTR = w!("RdpListesi");
@@ -1737,10 +1737,11 @@ pub fn icon_click(account: &str, moved: bool) {
 }
 
 /// Hesabın görüntü ve özellik menüsü.
-fn options_menu(owner: HWND, key: &str) {
+fn options_menu(key: &str) {
     let options = rdpopts::load(key);
     let (items, changes) = rdpopts::items(&options, 1);
-    let Some(change) = menu::popup(owner, &items).and_then(|id| changes.get(id - 1).copied()) else { return };
+    let device = taskbar::Device::Rdp(key.to_string());
+    let Some(change) = screens::open_menu(&device, items).and_then(|id| changes.get(id - 1).copied()) else { return };
     let next = options.with(change);
     if next == options {
         return;
@@ -1794,7 +1795,7 @@ pub fn panel_act(key: &str, a: panel::Act) {
             open();
             rdpview::toggle_mini(key);
         }
-        panel::Act::Extra(0) => options_menu(panel::window(), key),
+        panel::Act::Extra(0) => options_menu(key),
         panel::Act::Extra(_) => open_setup(None),
     }
 }

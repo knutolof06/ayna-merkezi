@@ -142,7 +142,10 @@ pub(super) fn effective_quality() -> u8 {
     }
 }
 
-fn shares_files() -> bool {
+fn shares_files(shared: &Shared) -> bool {
+    if shared.kind == Kind::Pc {
+        return pc::shares(shared);
+    }
     features::Feature::ClipFiles.on() && crate::clipboard::enabled()
 }
 
@@ -158,7 +161,7 @@ pub(super) fn session_opened(shared: &Shared, tx: &Sender<Vec<u8>>) {
     m.pasting.store(0, Ordering::SeqCst);
     m.paste_wanted.store(false, Ordering::SeqCst);
     m.pasted.store(0, Ordering::SeqCst);
-    if !m.offer.lock().unwrap().is_empty() && shares_files() {
+    if !m.offer.lock().unwrap().is_empty() && shares_files(shared) {
         let _ = tx.send(vec![MSG_OFFER, 1]);
     }
     if let Some(path) = m.app.lock().unwrap().clone() {
@@ -168,6 +171,22 @@ pub(super) fn session_opened(shared: &Shared, tx: &Sender<Vec<u8>>) {
             let _ = tx.send(app_size_message(w, h));
         }
         let _ = tx.send(vec![MSG_APPWIN_PAUSE, u8::from(m.app_paused.load(Ordering::SeqCst))]);
+    }
+}
+
+/// Paylaşım açıldı ya da kapandı: karşı taraftaki teklif buna göre yenilenir.
+pub(super) fn refresh_offer(shared: &Shared) {
+    let m = &shared.more;
+    let any = !m.offer.lock().unwrap().is_empty();
+    if any {
+        m.offer_serial.fetch_add(1, Ordering::SeqCst);
+    }
+    let shares = shares_files(shared);
+    if let Some(tx) = &shared.inner.lock().unwrap().tx {
+        let _ = tx.send(vec![MSG_OFFER, u8::from(any && shares)]);
+    }
+    if !shares {
+        *m.copied.lock().unwrap() = None;
     }
 }
 
@@ -200,7 +219,7 @@ fn paste(shared: &Arc<Shared>, notify: isize, only_small: bool) {
     let m = &shared.more;
     let serial = m.offer_serial.load(Ordering::SeqCst);
     let paths = m.offer.lock().unwrap().clone();
-    if paths.is_empty() || !shares_files() || m.pasted.load(Ordering::SeqCst) == serial {
+    if paths.is_empty() || !shares_files(shared) || m.pasted.load(Ordering::SeqCst) == serial {
         return;
     }
     let Some(tx) = shared.inner.lock().unwrap().tx.clone() else { return };
@@ -228,7 +247,7 @@ fn paste(shared: &Arc<Shared>, notify: isize, only_small: bool) {
             *shared.note.lock().unwrap() = Some(text);
             post_files(notify, FILES_NOTE);
         };
-        if bytes > SMALL_COPY {
+        if bytes > SMALL_COPY && shared.kind == Kind::Mac {
             say(tf("{} dosya Mac'e gönderiliyor…", "Sending {} files to the Mac…", &[&files.len()]));
         }
         let empty = files.is_empty();
@@ -240,13 +259,16 @@ fn paste(shared: &Arc<Shared>, notify: isize, only_small: bool) {
             msg.extend_from_slice(&batch.to_be_bytes());
             msg
         };
-        let current = || m.offer_serial.load(Ordering::SeqCst) == serial;
+        let cancel = pc::ticket(&shared);
+        let current = || m.offer_serial.load(Ordering::SeqCst) == serial && pc::ticket(&shared) == cancel;
+        let wanted = || pc::step(&shared, cancel) && current();
+        pc::start(&shared, bytes);
         let _ = tx.send(tagged(MSG_PASTE_BATCH));
         shared.batches.lock().unwrap().insert(batch, Batch { expected: files.len(), quiet: true, ..Default::default() });
         let mut whole = !files.is_empty();
         for (path, rel) in &files {
             let id = NEXT_FILE_ID.fetch_add(1, Ordering::SeqCst);
-            match send_file(&tx, &queued, batch, id, path, rel, 0, 0, &current) {
+            match send_file(&tx, &queued, batch, id, path, rel, 0, 0, &wanted) {
                 Sent::Done => {}
                 Sent::Skipped => whole = false,
                 Sent::Broken => {
@@ -263,6 +285,7 @@ fn paste(shared: &Arc<Shared>, notify: isize, only_small: bool) {
                 break;
             }
         }
+        pc::finish(&shared);
         let mut end = tagged(MSG_PASTE_END);
         end.push(u8::from(whole));
         let _ = tx.send(end);
@@ -277,6 +300,8 @@ fn paste(shared: &Arc<Shared>, notify: isize, only_small: bool) {
             Some(tf("En çok {} dosya yapıştırılır; kalanlar kopyalanmadı.", "At most {} files are pasted; the rest were not copied.", &[&MAX_ITEMS]))
         } else if empty {
             Some(i18n::t("Kopyalanan klasör boş.", "The copied folder is empty.").to_string())
+        } else if !whole && shared.kind == Kind::Pc {
+            Some(pc::paste_failed().to_string())
         } else if !whole {
             Some(i18n::t("Kopyalanan dosyalar Mac'e gönderilemedi.", "The copied files could not be sent to the Mac.").to_string())
         } else {
@@ -311,7 +336,7 @@ pub(super) fn receive(shared: &Arc<Shared>, m: &[u8], notify: isize) -> bool {
         MSG_COPIED if m.len() >= 11 => {
             let count = u16::from_be_bytes([m[1], m[2]]);
             let bytes = be64(m, 3).unwrap_or(0);
-            *more.copied.lock().unwrap() = (count > 0 && shares_files()).then_some((count, bytes));
+            *more.copied.lock().unwrap() = (count > 0 && shares_files(shared)).then_some((count, bytes));
             post_files(notify, FILES_COPIED);
         }
         MSG_FOUND => {
@@ -378,19 +403,12 @@ impl Mac {
         let any = !paths.is_empty();
         *offer = paths;
         drop(offer);
-        self.send(vec![MSG_OFFER, u8::from(any && shares_files())]);
+        self.send(vec![MSG_OFFER, u8::from(any && shares_files(&self.shared))]);
     }
 
     /// Özellik açıldı ya da kapandı: Mac'teki teklif buna göre yenilenir.
     pub fn refresh_offer(&self) {
-        let any = !self.shared.more.offer.lock().unwrap().is_empty();
-        if any {
-            self.shared.more.offer_serial.fetch_add(1, Ordering::SeqCst);
-        }
-        self.send(vec![MSG_OFFER, u8::from(any && shares_files())]);
-        if !shares_files() {
-            self.forget_copied();
-        }
+        refresh_offer(&self.shared);
     }
 
     /// Mac penceresi öne geldi: küçük kopyalar şimdiden gider (Mac'te sağ tık › Yapıştır da çalışsın).

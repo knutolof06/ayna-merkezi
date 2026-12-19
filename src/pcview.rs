@@ -7,7 +7,8 @@
 //! şeklini alır. Köşe düğmeleri ortak (`frame`).
 //!
 //! Liste kayıt defterinde (`PcListesi`, satır başına `ad\tkod`); görev çubuğunda gizlenenler ayrı
-//! (`PcGizliIkonlar`), ikonların ana anahtarı `PcIkonlar`. Bu pencere Mac penceresi değildir: Mac'e geçiş
+//! (`PcGizliIkonlar`), ikonların ana anahtarı `PcIkonlar`, bilgisayar başına seçenekler (ses, pano ve dosyalar, uzak
+//! hoparlör, 120 FPS) `PcSecenekler`. Bu pencere Mac penceresi değildir: Mac'e geçiş
 //! tuşu (`control`) onu Mac penceresi listesine almaz.
 
 use std::cell::{Cell, RefCell};
@@ -18,6 +19,8 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::DataExchange::{AddClipboardFormatListener, GetClipboardSequenceNumber};
+use windows::Win32::System::Ole::RevokeDragDrop;
 use windows::Win32::UI::Controls::EM_LIMITTEXT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_SHIFT,
@@ -26,27 +29,40 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::account;
 use crate::badge;
+use crate::clipboard;
+use crate::dragout;
+use crate::features::Feature;
 use crate::frame;
 use crate::gst::{self, Player};
+use crate::history;
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, text, to_rect, Fonts, WM_MOUSELEAVE};
 use crate::i18n::{t, tf};
-use crate::mac::{self, Kind, Mac, State};
+use crate::mac::{self, Kind, Mac, PcOptions, State};
 use crate::macview::{self, Look};
+use crate::overlay;
 use crate::panel;
 use crate::pchost::{self, Screen};
+use crate::pcshare::{CAP_AUDIO, CAP_FAST, CAP_MUTE};
 use crate::rdp::{self, Row};
 use crate::taskbar::{self, draw_pc, Canvas, Device};
+use crate::toast;
 use crate::util::{self, height, width};
+use crate::{keyswitch, menu, screens, wincap};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.PcPencere");
 const LIST_SETTING: PCWSTR = w!("PcListesi");
 const HIDDEN_SETTING: PCWSTR = w!("PcGizliIkonlar");
 /// Windows bilgisayar ikonlarının ana anahtarı: kapalıyken hiçbiri (ekleme ikonu da) görünmez.
 const ICONS_SETTING: PCWSTR = w!("PcIkonlar");
+const OPTIONS_SETTING: PCWSTR = w!("PcSecenekler");
 const MAX_PCS: usize = 32;
 
 const TIMER_TICK: usize = 1;
 const TICK_MS: u32 = 250;
+/// Pano başka bir uygulamada açıktı: az sonra yeniden okunur.
+const TIMER_CLIP: usize = 2;
+/// Aktarım ilerlemesi bu arayla gösterilir.
+const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
 
 // ---------------------------------------------------------------------------------------------
@@ -147,6 +163,84 @@ fn write_hidden(keys: Vec<String>) {
         util::log("Windows bilgisayar ikon ayarı kaydedilemedi.");
     }
     HIDDEN.with(|h| *h.borrow_mut() = Some(keys));
+}
+
+/// Seçenekler (satır başına `kod\tbitler`): ses 1, uzak hoparlörü sustur 2, pano ve dosyalar 4, 120 FPS 8. Kaydı
+/// olmayan bilgisayarda ses ile pano ve dosyalar açıktır.
+fn parse_options(text: &str) -> Vec<(String, PcOptions)> {
+    text.lines()
+        .filter_map(|l| {
+            let (code, bits) = l.trim_end_matches('\r').split_once('\t')?;
+            let bits: u32 = bits.parse().ok()?;
+            let on = |b: u32| bits & b != 0;
+            valid_code(code).then(|| (code.to_string(), PcOptions { sound: on(1), mute: on(2), share: on(4), fast: on(8) }))
+        })
+        .collect()
+}
+
+fn format_options(list: &[(String, PcOptions)]) -> String {
+    let bits = |o: &PcOptions| u32::from(o.sound) | u32::from(o.mute) << 1 | u32::from(o.share) << 2 | u32::from(o.fast) << 3;
+    list.iter().map(|(code, o)| format!("{code}\t{}", bits(o))).collect::<Vec<_>>().join("\n")
+}
+
+const DEFAULT_OPTIONS: PcOptions = PcOptions { sound: true, mute: false, share: true, fast: false };
+
+fn options(code: &str) -> PcOptions {
+    let all = util::read_text_setting(OPTIONS_SETTING).map(|t| parse_options(&t)).unwrap_or_default();
+    all.into_iter().find(|o| o.0 == code).map_or(DEFAULT_OPTIONS, |o| o.1)
+}
+
+/// `None`: kayıt silinir (bilgisayar listeden çıktı ya da kodu değişti).
+fn set_options(code: &str, o: Option<PcOptions>) {
+    let mut all = util::read_text_setting(OPTIONS_SETTING).map(|t| parse_options(&t)).unwrap_or_default();
+    all.retain(|x| x.0 != code);
+    all.extend(o.map(|o| (code.to_string(), o)));
+    util::write_text_setting(OPTIONS_SETTING, &format_options(&all));
+    if let (Some(h), Some(o)) = (find(code), o) {
+        with(h, |v| v.mac.set_pc_options(o));
+    }
+}
+
+const FEATURE_SHARE: usize = 1;
+const FEATURE_MUTE: usize = 2;
+const FEATURE_FAST: usize = 3;
+const FEATURE_CANCEL: usize = 4;
+
+/// Bilgisayarın menüdeki anahtarları: (ad, kimlik, açık mı). Bağlıyken karşı tarafta olmayanlar çıkmaz; aktarım
+/// sürerken iptal satırı da vardır. Ses panelin hoparlör düğmesindedir.
+pub fn features(code: &str) -> Vec<(String, usize, bool)> {
+    let o = options(code);
+    let (caps, busy) = find(code).and_then(|h| with(h, |v| (v.connected().then(|| v.mac.pc_caps()), v.mac.pc_progress().is_some()))).unwrap_or_default();
+    let has = |cap: u8| caps.map_or(true, |c| c & cap != 0);
+    let mut out = vec![(t("Pano ve dosya paylaşımı", "Clipboard and file sharing").to_string(), FEATURE_SHARE, o.share)];
+    if has(CAP_MUTE) {
+        out.push((t("Uzak hoparlörü sustur", "Mute the remote speaker").to_string(), FEATURE_MUTE, o.mute));
+    }
+    if has(CAP_FAST) {
+        out.push((t("120 FPS (deneysel)", "120 FPS (experimental)").to_string(), FEATURE_FAST, o.fast));
+    }
+    if busy {
+        out.push((t("Dosya aktarımını iptal et", "Cancel the file transfer").to_string(), FEATURE_CANCEL, false));
+    }
+    out
+}
+
+pub fn toggle_feature(code: &str, id: usize) {
+    let mut o = options(code);
+    match id {
+        FEATURE_SHARE => o.share = !o.share,
+        FEATURE_MUTE => o.mute = !o.mute,
+        FEATURE_FAST => o.fast = !o.fast,
+        FEATURE_CANCEL => {
+            if let Some(h) = find(code) {
+                with(h, |v| v.mac.pc_cancel());
+                say(h, t("Aktarım iptal edildi.", "The transfer was cancelled."));
+            }
+            return;
+        }
+        _ => return,
+    }
+    set_options(code, Some(o));
 }
 
 pub fn enabled() -> bool {
@@ -256,6 +350,13 @@ struct View {
     error: String,
     /// Görüntü duraklatıldı (pencere gizli): görünür olunca sürer.
     paused: bool,
+    /// Pano: karşıdan en son alınan içeriğin özeti, onu yazdığımız değişikliğin sıra numarası ve meşgul panoda kalan
+    /// deneme sayısı (Mac penceresindeki gibi).
+    clip_digest: u64,
+    clip_written: u32,
+    clip_retries: u8,
+    /// Aktarım ilerlemesi en son ne zaman gösterildi.
+    progress_at: Option<Instant>,
 }
 
 fn with<R>(hwnd: HWND, f: impl FnOnce(&mut View) -> R) -> Option<R> {
@@ -366,7 +467,10 @@ unsafe fn start(h: HWND) {
     })
     .flatten();
     if let Some(code) = code {
-        with(h, |v| v.mac.connect(&code));
+        with(h, |v| {
+            v.mac.set_pc_options(options(&code));
+            v.mac.connect(&code);
+        });
         refresh(h);
     }
 }
@@ -504,8 +608,14 @@ unsafe fn create(code: Option<String>) -> Option<HWND> {
             look: Look::Normal,
             error: String::new(),
             paused: false,
+            clip_digest: 0,
+            clip_written: 0,
+            clip_retries: 0,
+            progress_at: None,
         })
     });
+    let _ = AddClipboardFormatListener(hwnd);
+    dragout::register_target(hwnd, dragout::Sink { hover: drop_hover, leave: |_| {}, drop: drop_files });
     frame::attach(hwnd, frame::Hooks { allowed: |_| true, other: frame::no_other, full: corner_full, act: corner_act });
     SetTimer(hwnd, TIMER_TICK, TICK_MS, None);
     show(hwnd);
@@ -715,6 +825,8 @@ unsafe fn resume(hwnd: HWND) {
         }
     });
     update_mode(hwnd);
+    keyswitch::refresh();
+    capture(hwnd);
     taskbar::refresh();
 }
 
@@ -728,6 +840,7 @@ unsafe fn hide(hwnd: HWND) {
         }
     });
     let _ = ShowWindow(hwnd, SW_HIDE);
+    overlay::update(hwnd, "", false);
     // Yeniden açılınca olağan pencere olarak açılır (Mac penceresindeki gibi).
     set_look(hwnd, Look::Normal);
     taskbar::refresh();
@@ -742,6 +855,9 @@ unsafe fn destroy(hwnd: HWND) {
         return;
     };
     let _ = KillTimer(hwnd, TIMER_TICK);
+    let _ = RevokeDragDrop(hwnd);
+    wincap::stop(hwnd);
+    overlay::update(hwnd, "", false);
     v.mac.disconnect();
     v.mac.set_player(None);
     v.fonts.delete();
@@ -803,6 +919,7 @@ unsafe fn go(hwnd: HWND) {
             if e.code != code {
                 // Kod başka bir bilgisayarın: eski eşleşme ve gizli ikon kaydı yeni koda geçmez/taşınır.
                 Mac::forget_as(Kind::Pc, &e.code);
+                set_options(&e.code, None);
                 let keys = hidden();
                 if keys.contains(&e.code) {
                     write_hidden(rdp::rekey_hidden(&keys, &e.code, &code));
@@ -830,6 +947,7 @@ unsafe fn go(hwnd: HWND) {
         v.user_closed = false;
         v.backoff = Duration::from_secs(3);
         v.decided = false;
+        v.mac.set_pc_options(options(&code));
         v.mac.connect(&code);
     });
     refresh(hwnd);
@@ -1214,21 +1332,48 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             SetBkColor(dc, colorref(p.field));
             LRESULT(EDIT_BRUSH.with(|b| b.get()))
         }
+        WM_TIMER if wp.0 == TIMER_CLIP => {
+            let _ = KillTimer(hwnd, TIMER_CLIP);
+            clipboard_changed(hwnd);
+            LRESULT(0)
+        }
         WM_TIMER => {
             if with(hwnd, |v| v.tick()) == Some(true) {
                 after_state(hwnd);
             }
+            show_progress(hwnd);
+            fetch_copied(hwnd);
+            update_overlay(hwnd);
+            LRESULT(0)
+        }
+        WM_CLIPBOARDUPDATE => {
+            with(hwnd, |v| v.clip_retries = 10);
+            clipboard_changed(hwnd);
+            LRESULT(0)
+        }
+        mac::WM_APP_CLIP => {
+            clipboard_received(hwnd);
+            LRESULT(0)
+        }
+        mac::WM_APP_FILES => {
+            files_event(hwnd, wp.0);
+            LRESULT(0)
+        }
+        wincap::WM_APP_CAPTURED => {
+            wincap::tell(hwnd);
             LRESULT(0)
         }
         mac::WM_APP_MAC => {
             with(hwnd, |v| v.tick());
             after_state(hwnd);
-            let notice = with(hwnd, |v| v.mac.take_pc_notice()).flatten();
-            if notice == Some(pchost::NOTICE_ELEVATED) && visible(hwnd) {
-                crate::toast::show(
-                    hwnd,
-                    t("Bu pencere yönetici izniyle çalışıyor; buradan kontrol edilemez.", "This window runs as administrator; it cannot be controlled from here."),
-                );
+            match with(hwnd, |v| v.mac.take_pc_notice()).flatten() {
+                Some(pchost::NOTICE_ELEVATED) => {
+                    say(hwnd, t("Bu pencere yönetici izniyle çalışıyor; buradan kontrol edilemez.", "This window runs as administrator; it cannot be controlled from here."));
+                }
+                Some(pchost::NOTICE_PASTE_READY) => {
+                    say(hwnd, t("Dosyalar öbür bilgisayarda hazır: yeniden Ctrl+V'ye basın.", "The files are ready on the other computer: press Ctrl+V again."));
+                }
+                _ => {}
             }
             LRESULT(0)
         }
@@ -1270,6 +1415,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             if wp.0 & 0xFFFF == 0 {
                 with(hwnd, |v| v.release_input());
             } else {
+                // Küçük kopyalar şimdiden gider: karşıda sağ tık › Yapıştır da çalışsın.
+                with(hwnd, |v| v.mac.prepare_paste());
                 let focus = with(hwnd, |v| (matches!(v.mac.state(), State::Idle | State::Failed(_)), v.code_edit));
                 match focus {
                     Some((true, edit)) => {
@@ -1391,6 +1538,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
+            // Geçiş tuşu bekleniyor: yazılanlar karşıya gitmez, karşıda basılı kalan bırakılır.
+            if keyswitch::blocked(hwnd) {
+                with(hwnd, |v| v.release_input());
+                return LRESULT(0);
+            }
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let scan = ((lp.0 >> 16) & 0xFF) as u16 | if (lp.0 >> 24) & 1 == 1 { 0xE000 } else { 0 };
             if with(hwnd, |v| v.key(scan, down)).unwrap_or(false) {
@@ -1429,6 +1581,10 @@ unsafe fn after_state(hwnd: HWND) {
             }
         }
     });
+    if shown {
+        keyswitch::refresh();
+        capture(hwnd);
+    }
     taskbar::refresh();
 }
 
@@ -1470,11 +1626,21 @@ pub fn panel_info(code: &str) -> Option<panel::Info> {
     Some(panel::Info {
         title: tf("{} ekran boyutu", "{} screen size", &[&entry.label()]),
         size: account::size(&account::pc_id(code)),
-        sound: panel::Sound { muted: None, note: t("Bu ekranda ses henüz yok", "No sound on this screen yet") },
+        sound: sound(code),
         connected: live(code).is_some(),
         open: t("Bağlan", "Connect"),
-        extras: Vec::new(),
+        extras: vec![panel::Extra { label: t("Görüntü ve özellikler…", "Display and features…"), menu: true }],
     })
+}
+
+/// Hoparlör düğmesi: bu bilgisayarın sesi burada çalsın mı. Karşıdaki Ayna sesi bilmiyorsa soluk.
+fn sound(code: &str) -> panel::Sound {
+    let old = find(code).and_then(|h| with(h, |v| v.connected() && v.mac.pc_caps() & CAP_AUDIO == 0)).unwrap_or(false);
+    if old {
+        return panel::Sound { muted: None, note: t("Ses için öbür bilgisayardaki Ayna'yı güncelleyin", "Update Ayna on the other computer for sound") };
+    }
+    let on = options(code).sound;
+    panel::Sound { muted: Some(!on), note: if on { t("Ses açık", "Sound is on") } else { t("Ses kapalı", "Sound is off") } }
 }
 
 pub fn panel_act(code: &str, a: panel::Act) {
@@ -1514,8 +1680,28 @@ pub fn panel_act(code: &str, a: panel::Act) {
                     toggle_look(h, if a == panel::Act::Full { Look::Full } else { Look::Mini });
                 }
             }
-            panel::Act::Sound | panel::Act::Extra(_) => {}
+            panel::Act::Sound => {
+                let mut o = options(code);
+                o.sound = !o.sound;
+                set_options(code, Some(o));
+            }
+            panel::Act::Extra(_) => features_menu(code),
         }
+    }
+}
+
+/// Ekranın özellikler menüsü: ortak satırlar ve bu bilgisayarın anahtarları.
+fn features_menu(code: &str) {
+    let own = features(code).into_iter().map(|(label, id, on)| menu::check(label, id, on)).collect();
+    if let Some(id) = screens::open_menu(&Device::Pc(code.to_string()), own) {
+        toggle_feature(code, id);
+    }
+}
+
+/// Son 30 saniye isteniyorsa yakalama başlar.
+fn capture(hwnd: HWND) {
+    if let Some(s) = screens::visible().into_iter().find(|s| s.frame == hwnd) {
+        screens::apply_replay(&s);
     }
 }
 
@@ -1528,6 +1714,211 @@ unsafe fn disconnect(hwnd: HWND) {
         v.mac.disconnect();
     });
     refresh(hwnd);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pano, dosyalar, kare hızı göstergesi.
+
+fn say(hwnd: HWND, text: &str) {
+    if visible(hwnd) {
+        toast::show(hwnd, text);
+    }
+}
+
+/// Bu bilgisayarda bir şey kopyalandı: paylaşan bağlı bilgisayara gider (dosyaların yalnız haberi). Pano okumak ileti
+/// pompalayabilir: durum ödünç alınmadan yapılır.
+fn clipboard_changed(hwnd: HWND) {
+    let Some((shares, written)) = with(hwnd, |v| (v.mac.pc_shares(), v.clip_written)) else { return };
+    if !shares {
+        // Paylaşım sonra açılınca eski dosyalar önerilmesin.
+        with(hwnd, |v| v.mac.offer_files(Vec::new()));
+        return;
+    }
+    if unsafe { GetClipboardSequenceNumber() } == written {
+        return;
+    }
+    let read = clipboard::read();
+    if matches!(read, clipboard::Read::Busy) {
+        let again = with(hwnd, |v| {
+            v.clip_retries = v.clip_retries.saturating_sub(1);
+            v.clip_retries > 0
+        });
+        if again == Some(true) {
+            unsafe { SetTimer(hwnd, TIMER_CLIP, 150, None) };
+        }
+        return;
+    }
+    let front = unsafe { GetForegroundWindow() } == hwnd;
+    with(hwnd, |v| {
+        // Daha yeni bir kopya var: karşıda kopyalanan dosyalar artık beklenmez.
+        v.mac.forget_copied();
+        let (files, clip) = match read {
+            clipboard::Read::Files(files) => (files, None),
+            clipboard::Read::Clip(clip) => (Vec::new(), Some(clip)),
+            _ => (Vec::new(), None),
+        };
+        v.mac.offer_files(files);
+        if front {
+            v.mac.prepare_paste();
+        }
+        // Karşıdan geleni bir pano yöneticisi yeniden yazdıysa geri gitmez.
+        let echo = v.clip_digest;
+        v.clip_digest = 0;
+        if let Some(clip) = clip.filter(|c| c.digest() != echo) {
+            let kind = clip.kind();
+            let data = match clip {
+                clipboard::Clip::Text(s) => s.into_bytes(),
+                clipboard::Clip::Image(b) => b,
+            };
+            v.mac.send_clipboard(kind, data);
+        }
+    });
+}
+
+/// Karşıda bir şey kopyalandı: bu bilgisayarın panosuna yazılır.
+fn clipboard_received(hwnd: HWND) {
+    let Some(clip) = with(hwnd, |v| v.mac.take_pc_clip().filter(|_| v.mac.pc_shares())).flatten() else { return };
+    if let Some(seq) = clipboard::write(hwnd, &clip) {
+        with(hwnd, |v| {
+            v.clip_written = seq;
+            v.clip_digest = clip.digest();
+            v.mac.offer_files(Vec::new());
+        });
+        history::add(history::Entry::Clip(clip), true);
+    }
+}
+
+/// Karşıda kopyalanan dosyalar: küçükler hemen, büyükler kullanıcı bu pencereden çıkınca alınır (orada kopyalanıp orada
+/// yapıştırılan büyük dosya boşuna inmesin).
+fn fetch_copied(hwnd: HWND) {
+    let Some((count, bytes)) = with(hwnd, |v| v.mac.copied().filter(|_| v.connected() && v.mac.incoming_purpose().is_none())).flatten() else {
+        return;
+    };
+    let away = unsafe { GetForegroundWindow() } != hwnd;
+    if bytes <= mac::SMALL_COPY {
+        with(hwnd, |v| v.mac.request_copied());
+    } else if away && bytes > mac::LARGE_COPY {
+        with(hwnd, |v| v.mac.forget_copied());
+        say(hwnd, t("Orada kopyalanan dosyalar 2 GB'tan büyük: alınmadı.", "The files copied there are over 2 GB: not received."));
+    } else if away && with(hwnd, |v| v.mac.request_copied()) == Some(true) {
+        say(hwnd, &tf("Orada kopyalanan {} dosya alınıyor…", "Receiving {} files copied there…", &[&count]));
+    }
+}
+
+fn files_event(hwnd: HWND, what: usize) {
+    match what {
+        mac::FILES_COPIED => fetch_copied(hwnd),
+        mac::FILES_LISTED => {
+            with(hwnd, |v| v.mac.request_dragged());
+        }
+        // Gezgin'de kopyalanmış gibi panoya girer.
+        mac::FILES_READY => {
+            let Some((files, wanted)) = with(hwnd, |v| {
+                let wanted = v.mac.copied();
+                v.mac.forget_copied();
+                v.mac.pc_received();
+                (v.mac.take_dragged(), wanted)
+            }) else {
+                return;
+            };
+            // Bu arada burada daha yeni bir şey kopyalandı ya da vazgeçildi.
+            let Some((_, bytes)) = wanted else { return };
+            if files.is_empty() {
+                say(hwnd, t("Öbür bilgisayardan dosyalar alınamadı.", "Could not receive files from the other computer."));
+                return;
+            }
+            if let Some(seq) = clipboard::write_files(hwnd, &files) {
+                mac::keep_for_clipboard(files[0].parent().map(|p| p.to_path_buf()));
+                with(hwnd, |v| {
+                    v.clip_written = seq;
+                    v.clip_digest = 0;
+                    v.mac.offer_files(Vec::new());
+                });
+                if bytes > mac::SMALL_COPY {
+                    say(hwnd, &tf("{} öğe hazır: Ctrl+V ile yapıştırın.", "{} items are ready: press Ctrl+V.", &[&files.len()]));
+                }
+            }
+        }
+        mac::FILES_NOTE => {
+            if let Some(note) = with(hwnd, |v| v.mac.take_note()).flatten() {
+                say(hwnd, &note);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Dosya pencerenin üstünde sürükleniyor: bırakılabilir mi.
+fn drop_hover(hwnd: HWND, _x: i32, _y: i32, _count: usize, _folder: bool, _name: &str, enter: bool) -> bool {
+    let Some((connected, shares, covered)) = with(hwnd, |v| (v.connected(), v.mac.pc_shares(), v.covered())) else { return false };
+    if enter && connected && !shares {
+        say(
+            hwnd,
+            t(
+                "Dosya paylaşımı kapalı: ikonun menüsünden ve öbür bilgisayardaki Ayna ayarlarından açılır.",
+                "File sharing is off: turn it on in the icon's menu and in Ayna's settings on the other computer.",
+            ),
+        );
+    }
+    shares && !covered
+}
+
+/// Bırakıldı: karşıda o noktadaki klasöre (Gezgin penceresi, masaüstü) ya da İndirilenler'e gider.
+fn drop_files(hwnd: HWND, x: i32, y: i32, paths: Vec<std::path::PathBuf>) -> bool {
+    let mut pt = POINT { x, y };
+    unsafe {
+        let _ = ScreenToClient(hwnd, &mut pt);
+    }
+    let sent = with(hwnd, |v| {
+        let (nx, ny) = v.normalized((pt.x, pt.y));
+        v.mac.pc_shares() && v.mac.send_files(paths, nx, ny)
+    })
+    .unwrap_or(false);
+    if sent {
+        say(hwnd, t("Öbür bilgisayara gönderiliyor…", "Sending to the other computer…"));
+    }
+    sent
+}
+
+/// Uzun süren aktarımda yüzde.
+fn show_progress(hwnd: HWND) {
+    let text = with(hwnd, |v| {
+        let Some((sending, done, total)) = v.mac.pc_progress() else {
+            v.progress_at = None;
+            return None;
+        };
+        // İlk anda gösterilmez: küçük dosyalar zaten biter.
+        if v.progress_at.get_or_insert_with(Instant::now).elapsed() < PROGRESS_EVERY {
+            return None;
+        }
+        v.progress_at = Some(Instant::now());
+        let percent = if total == 0 { 100 } else { (done as f64 * 100.0 / total as f64) as u32 };
+        let (done, total) = (done >> 20, total >> 20);
+        Some(if sending {
+            tf("Gönderiliyor: %{} ({} / {} MB). İptal: ikonun menüsü.", "Sending: {}% ({} / {} MB). To cancel, use the icon's menu.", &[&percent, &done, &total])
+        } else {
+            tf("Alınıyor: %{} ({} / {} MB). İptal: ikonun menüsü.", "Receiving: {}% ({} / {} MB). To cancel, use the icon's menu.", &[&percent, &done, &total])
+        })
+    })
+    .flatten();
+    if let Some(text) = text {
+        say(hwnd, &text);
+    }
+}
+
+/// Tam ekranda köşedeki kare hızı ve gecikme (Mac penceresindeki gibi).
+fn update_overlay(hwnd: HWND) {
+    let front = visible(hwnd) && unsafe { GetForegroundWindow() } == hwnd;
+    let text = with(hwnd, |v| {
+        if !front || v.look != Look::Full || !v.connected() || v.covered() || !Feature::Overlay.on() {
+            return String::new();
+        }
+        use std::sync::atomic::Ordering::Relaxed;
+        let extra = v.mac.extra();
+        format!("{} FPS  ·  {} ms", extra.fps.load(Relaxed), extra.rtt.load(Relaxed))
+    })
+    .unwrap_or_default();
+    overlay::update(hwnd, &text, false);
 }
 
 // Köşe düğmeleri (`frame`).
@@ -1611,6 +2002,7 @@ unsafe fn delete(owner: HWND, code: &str) {
     }
     Mac::forget_as(Kind::Pc, code);
     account::forget(&account::pc_id(code));
+    set_options(code, None);
     let mut keys = hidden();
     if keys.iter().any(|k| k == code) {
         keys.retain(|k| k != code);
@@ -1622,6 +2014,14 @@ unsafe fn delete(owner: HWND, code: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_round_trip() {
+        let list = vec![("123456789".to_string(), DEFAULT_OPTIONS), ("987654321".to_string(), PcOptions { sound: false, mute: true, share: false, fast: true })];
+        assert_eq!(format_options(&list), "123456789\t5\n987654321\t10");
+        assert_eq!(parse_options(&format_options(&list)), list);
+        assert!(parse_options("bozuk\n123\t5\n123456789\tx\n").is_empty());
+    }
 
     #[test]
     fn computer_list_parses() {

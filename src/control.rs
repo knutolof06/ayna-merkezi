@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::features::Feature;
 use crate::i18n::{t, tf};
-use crate::{actions, appview, countdown, macscreens, macview, util};
+use crate::{actions, appview, countdown, keyswitch, macscreens, macview, util};
 
 /// Kancadan Mac penceresine: wParam olay (`EV_*`), lParam tarama kodu ve basış (bit 16).
 pub const WM_APP_CONTROL: u32 = WM_APP + 60;
@@ -327,7 +327,7 @@ pub fn assignable(vk: u32) -> bool {
 }
 
 pub fn set_key(vk: u32) -> bool {
-    if !assignable(vk) {
+    if !assignable(vk) || keyswitch::taken(vk) {
         return false;
     }
     util::write_setting(KEY_SETTING, vk);
@@ -463,6 +463,8 @@ fn enter() {
     if !windows_side() || list.is_empty() || !macview::connected() || button_down() {
         return;
     }
+    // Başka bir ekrana geçilmişse oradan dönülür: imleci iki ekran birden tutmasın.
+    keyswitch::leave(false);
     let pos = cursor();
     let (under, front) = unsafe { (GetAncestor(WindowFromPoint(POINT { x: pos.0, y: pos.1 }), GA_ROOT), GetForegroundWindow()) };
     let (last, spot) = ui(|u| (HWND(u.current as _), u.spot));
@@ -549,7 +551,7 @@ fn release_all() {
 
 /// Pencereyi öne alır. Windows bunu arka plandaki uygulamalara izin vermez: gerekirse öndeki uygulamanın
 /// girdi kuyruğuna geçici olarak bağlanılır.
-unsafe fn take_front(hwnd: HWND) {
+pub(crate) unsafe fn take_front(hwnd: HWND) {
     let _ = SetForegroundWindow(hwnd);
     let front = GetForegroundWindow();
     if front == hwnd {

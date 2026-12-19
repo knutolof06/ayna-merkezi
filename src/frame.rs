@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::hub::{point, WM_MOUSELEAVE};
 use crate::taskbar::{fill, hex, present, round_rect_sdf, segment_sdf, stroke, Canvas};
-use crate::util;
+use crate::{keyswitch, util};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.Kose");
 const TIMER: usize = 1;
@@ -254,6 +254,9 @@ unsafe fn tick(hwnd: HWND) {
     // İmlecin altındaki: bu düğmeler, ekran penceresi, denetimin tam ekranı ya da başka bir şey.
     let over = if root == hwnd && shown {
         Some(surface)
+    } else if let Some((_, under)) = keyswitch::guarded(root).filter(|g| g.0 == frame) {
+        // Geçiş tuşunun perdesi ekranı örtüyor: altındaki sayılır.
+        Some(under)
     } else if root == frame || (!root.is_invalid() && (hooks.other)(frame, root)) {
         Some(root)
     } else {

@@ -18,7 +18,8 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_D
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{IDispatch, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
-use windows::Win32::System::Ole::DISPID_PROPERTYPUT;
+use windows::Win32::System::Ole::{RevokeDragDrop, DISPID_PROPERTYPUT};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::VT_DISPATCH;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -33,6 +34,7 @@ use crate::rdpopts::{self, Link, Options, Sound};
 use crate::rdp::{self, Pc, Secret};
 use crate::taskbar::{self, Canvas};
 use crate::toast;
+use crate::{clipboard, dragout, keyswitch, screens, wincap};
 use crate::util::{self, height, width};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakOturum");
@@ -45,9 +47,8 @@ const TIMER_RESIZE: usize = 3;
 const STATUS_MS: u32 = 500;
 /// Boyut değişikliği uzak oturuma bu kadar durulunca bildirilir (kaydırıcı sürüklenirken her adımda değil).
 const RESIZE_MS: u32 = 700;
-/// Reddedilen boyut bildirimi bu aralıkla, en çok bu kadar yinelenir.
+/// Reddedilen boyut bildirimi giderek seyrekleşerek yinelenir: ilki bu kadar sonra, en seyrek 32 sn'de bir.
 const RETRY_MS: u32 = 2000;
-const RETRIES: u32 = 5;
 /// Bağlan çağrısından hemen sonra okunan "kopuk" sayılmaz: denetim durumu bir an geç güncelleyebilir.
 const GRACE: Duration = Duration::from_millis(1500);
 /// "Bağlantıyı kes"ten sonra denetimin oturumu kapatması en çok bu kadar beklenir.
@@ -349,6 +350,59 @@ pub fn is_live(key: &str) -> bool {
     find(key).and_then(|h| with(h, |s| s.conn != Conn::Down)).unwrap_or(false)
 }
 
+/// Görünür oturumlar: (hesap, ad, pencere, bağlı mı).
+pub fn visible() -> Vec<(String, String, HWND, bool)> {
+    let all: Vec<_> = SESSIONS
+        .with(|c| c.try_borrow().map(|v| v.iter().filter(|s| s.closing.is_none()).map(|s| (s.key.clone(), s.title.clone(), s.hwnd, s.conn == Conn::Connected)).collect()))
+        .unwrap_or_default();
+    all.into_iter().filter(|s: &(String, String, HWND, bool)| unsafe { IsWindowVisible(s.2).as_bool() }).collect()
+}
+
+/// Görüntünün bulunduğu pencere: denetimin tam ekranı ya da çerçevenin kendisi.
+pub unsafe fn surface(hwnd: HWND) -> HWND {
+    if !control_full(hwnd) {
+        return hwnd;
+    }
+    unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
+        if IsWindowVisible(h).as_bool() {
+            (*(lp.0 as *mut Vec<HWND>)).push(h);
+        }
+        BOOL::from(true)
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    let _ = EnumThreadWindows(GetCurrentThreadId(), Some(collect), LPARAM(&mut all as *mut _ as isize));
+    // Geçiş tuşunun perdesi de monitörü kaplar: o değil.
+    all.into_iter().find(|h| *h != hwnd && keyswitch::guarded(*h).is_none() && is_full_window(hwnd, *h)).unwrap_or(hwnd)
+}
+
+/// Son 30 saniye isteniyorsa yakalama başlar; süren yakalama görüntünün bulunduğu pencereyi izler.
+unsafe fn capture(hwnd: HWND) {
+    if let Some(s) = screens::visible().into_iter().find(|s| s.frame == hwnd) {
+        screens::apply_replay(&s);
+        if wincap::active(hwnd) {
+            wincap::retarget(hwnd, s.surface());
+        }
+    }
+}
+
+// Pencereye bırakılan dosyalar: uzak ekranda hangi klasörün açık olduğu bilinemez, dosyalar uzak panoya konur.
+
+fn can_drop(hwnd: HWND) -> bool {
+    with(hwnd, |s| s.conn == Conn::Connected && rdpopts::load(&s.key).clipboard).unwrap_or(false)
+}
+
+fn drop_files(hwnd: HWND, _x: i32, _y: i32, files: Vec<std::path::PathBuf>) -> bool {
+    // Denetim yerel panoyu uzak oturumla paylaşır; Ctrl+V kendiliğinden gönderilmez (yanlış uygulamaya yapışabilir).
+    let ok = can_drop(hwnd) && clipboard::write_files(hwnd, &files).is_some();
+    let note = if ok {
+        t("Dosyalar uzak panoda: istediğiniz klasörde Ctrl+V'ye basın.", "The files are on the remote clipboard: press Ctrl+V in the folder you want.")
+    } else {
+        t("Dosyalar panoya konamadı.", "Could not put the files on the clipboard.")
+    };
+    toast::show(hwnd, note);
+    ok
+}
+
 /// Görüntü seçenekleri değişti. Çözünürlük ve ölçek hemen uygulanır; öbürleri bağlanırken verilir.
 pub fn options_changed(key: &str, reconnect: bool) {
     let Some(h) = find(key) else { return };
@@ -595,6 +649,7 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
         })
     });
     frame::attach(hwnd, frame::Hooks { allowed: corner_allowed, other: is_full_window, full: corner_full, act: corner_act });
+    dragout::register_target(hwnd, dragout::Sink { hover: |h, _, _, _, _, _, _| can_drop(h), leave: |_| {}, drop: drop_files });
     show(hwnd);
     connect(hwnd);
     rdp::sessions_changed();
@@ -647,7 +702,9 @@ unsafe fn show(hwnd: HWND) {
     place(hwnd);
     let _ = ShowWindow(hwnd, SW_SHOW);
     util::bring_front(hwnd);
+    keyswitch::refresh();
     focus(hwnd);
+    capture(hwnd);
     taskbar::refresh();
 }
 
@@ -662,7 +719,7 @@ unsafe fn hide(hwnd: HWND) {
 /// Klavye denetime: pencere öndeyken ve bağlantı sürerken.
 unsafe fn focus(hwnd: HWND) {
     let Some((ax, conn)) = with(hwnd, |s| (s.ax, s.conn)) else { return };
-    if conn != Conn::Down && GetForegroundWindow() == hwnd {
+    if conn != Conn::Down && GetForegroundWindow() == hwnd && !keyswitch::blocked(hwnd) {
         let _ = SetFocus(ax);
     }
 }
@@ -799,9 +856,11 @@ unsafe fn poll(hwnd: HWND) {
             let _ = ShowWindow(ax, SW_SHOW);
             // Bu bilgisayarın ölçeği (DPI) uzak oturuma da verilir; yazılar küçük kalmasın.
             resize_session(hwnd);
+            keyswitch::refresh();
             focus(hwnd);
             hub::invalidate(hwnd);
             apply_sound();
+            capture(hwnd);
             if with(hwnd, |s| std::mem::take(&mut s.want_full)) == Some(true) && IsWindowVisible(hwnd).as_bool() {
                 full_screen(hwnd);
             }
@@ -828,6 +887,7 @@ unsafe fn poll(hwnd: HWND) {
             let _ = ShowWindow(ax, SW_HIDE);
             hub::invalidate(hwnd);
         }
+        1 if wincap::active(hwnd) => capture(hwnd),
         _ => {}
     }
 }
@@ -865,13 +925,12 @@ unsafe fn resize_session(hwnd: HWND) {
                 s.aspect = steady_aspect(s.aspect, w, h);
             }
         });
-    } else if with(hwnd, |s| {
+    } else if let Some(n) = with(hwnd, |s| {
         s.failed += 1;
-        s.failed <= RETRIES
-    }) == Some(true)
-    {
-        // Oturum daha açılıyor olabilir: birkaç kez yeniden denenir. Eski sunucu hiç kabul etmezse SmartSizing ölçekler.
-        SetTimer(hwnd, TIMER_RESIZE, RETRY_MS, None);
+        s.failed
+    }) {
+        // Oturum daha açılıyor ya da uzak ekran kilitli olabilir. Eski sunucu hiç kabul etmezse SmartSizing ölçekler.
+        SetTimer(hwnd, TIMER_RESIZE, RETRY_MS << (n - 1).min(4), None);
     }
 }
 
@@ -923,6 +982,8 @@ unsafe fn destroy(hwnd: HWND) {
     }) else {
         return;
     };
+    wincap::stop(hwnd);
+    let _ = RevokeDragDrop(hwnd);
     for id in [TIMER_STATUS, TIMER_RESIZE] {
         let _ = KillTimer(hwnd, id);
     }
@@ -1026,6 +1087,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        wincap::WM_APP_CAPTURED => {
+            wincap::tell(hwnd);
+            LRESULT(0)
+        }
         WM_SIZE => {
             let (w, h) = ((lp.0 & 0xFFFF) as i32, ((lp.0 >> 16) & 0xFFFF) as i32);
             if let Some((ax, conn)) = with(hwnd, |s| (s.ax, s.conn)) {
@@ -1056,6 +1121,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             r
         }
         WM_SETFOCUS => {
+            // Geçiş tuşu bekleniyorsa odak çerçevede kalır: yazılanlar uzağa gitmez.
+            if keyswitch::blocked(hwnd) {
+                return LRESULT(0);
+            }
             if let Some((ax, Conn::Connecting | Conn::Connected)) = with(hwnd, |s| (s.ax, s.conn)) {
                 let _ = SetFocus(ax);
             }

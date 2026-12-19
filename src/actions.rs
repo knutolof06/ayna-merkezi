@@ -7,7 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::i18n::t;
 use crate::macextra::Power;
 use crate::macview::{self, Look};
-use crate::{auto, featview, launcher, ocr, util};
+use crate::{auto, featview, launcher, ocr, screens, util};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -120,6 +120,10 @@ fn ask(text: &str) -> bool {
 
 /// Arayüz iş parçacığında ve pencere durumu ödünç alınmadan çağrılır (soru kutusu ileti pompalar).
 pub fn run(action: Action) {
+    // Uzak Masaüstü ya da Windows ekranı öndeyse eylem onundur.
+    if screens::run(action) {
+        return;
+    }
     // Bağlantı kopsa da oyun kipinden çıkılabilir.
     let leaving = action == Action::Game && auto::game();
     if action.needs_mac() && !leaving && !macview::connected() {

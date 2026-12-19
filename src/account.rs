@@ -24,9 +24,13 @@ pub enum Setting {
     Size,
     /// Uzak Masaüstü seçenekleri (`rdpopts`).
     Options,
+    /// Ekrana geçiş tuşu (`keyswitch`): sanal tuş kodu.
+    Key,
+    /// Son 30 saniye bellekte tutulsun (`screens`).
+    Replay,
 }
 
-const ALL: [Setting; 3] = [Setting::Label, Setting::Size, Setting::Options];
+const ALL: [Setting; 5] = [Setting::Label, Setting::Size, Setting::Options, Setting::Key, Setting::Replay];
 
 impl Setting {
     /// Kayıt: satır başına "kimlik\tdeğer".
@@ -35,6 +39,8 @@ impl Setting {
             Setting::Label => w!("IkonEtiketleri"),
             Setting::Size => w!("EkranBoyutlari"),
             Setting::Options => w!("RdpSecenekleri"),
+            Setting::Key => w!("EkranGecisTuslari"),
+            Setting::Replay => w!("EkranSon30"),
         }
     }
 }
@@ -68,7 +74,7 @@ fn put(list: &mut Pairs, id: &str, value: &str) -> bool {
 }
 
 thread_local! {
-    static CACHE: RefCell<[Option<Pairs>; ALL.len()]> = const { RefCell::new([None, None, None]) };
+    static CACHE: RefCell<[Option<Pairs>; ALL.len()]> = const { RefCell::new([None, None, None, None, None]) };
 }
 
 pub fn all(s: Setting) -> Pairs {

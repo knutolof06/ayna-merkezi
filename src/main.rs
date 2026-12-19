@@ -18,6 +18,7 @@ mod ghost;
 mod history;
 mod i18n;
 mod install;
+mod keyswitch;
 mod launcher;
 mod gst;
 mod hub;
@@ -30,13 +31,17 @@ mod ocr;
 mod overlay;
 mod pccapture;
 mod pchost;
+mod pcaudio;
+mod pcfiles;
 mod pcnotice;
+mod pcshare;
 mod pcview;
 mod panel;
 mod rdp;
 mod rdpopts;
 mod rdpview;
 mod record;
+mod screens;
 mod shortcut;
 mod taskbar;
 mod toast;
@@ -110,6 +115,7 @@ fn main() {
         pchost::start();
         // Çoklu ekran kipi: Mac'e bildirilecek düzen hazırlanır (bağlanınca gider).
         macscreens::apply();
+        keyswitch::start();
         update::start(hub);
         tray::create();
         if update::just_updated() {
@@ -130,6 +136,7 @@ fn main() {
         }
         // Mac penceresi fareyi hapsetmişse çıkışta kesin bırakılır; bildirim simgesi kalkar.
         control::stop();
+        keyswitch::stop();
         let _ = ClipCursor(None);
         tray::remove();
         pcnotice::remove();

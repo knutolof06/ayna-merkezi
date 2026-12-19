@@ -90,8 +90,19 @@ pub fn drag(hwnd: HWND, items: &[PathBuf]) -> bool {
 // Windows'tan Mac penceresine bırakma (OLE hedefi): sürüklenirken Mac'te dosyanın simgesi ve adı
 // gösterilir; Windows kendi sürükleme görüntüsünü çizmez (aynı şey iki kez görünmesin).
 
+/// Bırakma hedefinin sahibi: ekranın modülü. Konumlar ekran koordinatıdır.
+#[derive(Clone, Copy)]
+pub struct Sink {
+    /// (pencere, x, y, öğe sayısı, ilki klasör mü, ilkinin adı, yeni mi girdi) → buraya bırakılabilir mi.
+    pub hover: fn(HWND, i32, i32, usize, bool, &str, bool) -> bool,
+    pub leave: fn(HWND),
+    pub drop: fn(HWND, i32, i32, Vec<PathBuf>) -> bool,
+}
+
 #[implement(IDropTarget)]
 struct Target {
+    hwnd: HWND,
+    sink: Sink,
     paths: RefCell<Vec<PathBuf>>,
     /// İlk öğenin adı ve klasör olup olmadığı: girişte bir kez okunur (her fare hareketinde dosya
     /// sistemine sorulmaz; ağ paylaşımında arayüz takılmasın).
@@ -106,7 +117,7 @@ impl IDropTarget_Impl for Target_Impl {
             (p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), p.is_dir())
         });
         let ok = match &first {
-            Some((name, folder)) => crate::macview::drop_hover(pt.x, pt.y, paths.len(), *folder, name, true),
+            Some((name, folder)) => (self.sink.hover)(self.hwnd, pt.x, pt.y, paths.len(), *folder, name, true),
             None => false,
         };
         *self.first.borrow_mut() = first.unwrap_or_default();
@@ -118,14 +129,14 @@ impl IDropTarget_Impl for Target_Impl {
     fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         let count = self.paths.borrow().len();
         let (name, folder) = self.first.borrow().clone();
-        let ok = count > 0 && copy_allowed(effect) && crate::macview::drop_hover(pt.x, pt.y, count, folder, &name, false);
+        let ok = count > 0 && copy_allowed(effect) && (self.sink.hover)(self.hwnd, pt.x, pt.y, count, folder, &name, false);
         set_effect(effect, ok);
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
         if !std::mem::take(&mut *self.paths.borrow_mut()).is_empty() {
-            crate::macview::drop_leave();
+            (self.sink.leave)(self.hwnd);
         }
         Ok(())
     }
@@ -136,8 +147,8 @@ impl IDropTarget_Impl for Target_Impl {
             set_effect(effect, false);
             return Ok(());
         }
-        crate::macview::drop_leave();
-        let ok = crate::macview::drop_files(pt.x, pt.y, paths);
+        (self.sink.leave)(self.hwnd);
+        let ok = (self.sink.drop)(self.hwnd, pt.x, pt.y, paths);
         set_effect(effect, ok);
         Ok(())
     }
@@ -179,10 +190,10 @@ fn dropped_files(data: &IDataObject) -> Vec<PathBuf> {
     }
 }
 
-/// Mac penceresini OLE bırakma hedefi yapar.
-pub fn register_target(hwnd: HWND) {
-    let target: IDropTarget = Target { paths: RefCell::new(Vec::new()), first: RefCell::new((String::new(), false)) }.into();
+/// Pencereyi OLE bırakma hedefi yapar.
+pub fn register_target(hwnd: HWND, sink: Sink) {
+    let target: IDropTarget = Target { hwnd, sink, paths: RefCell::new(Vec::new()), first: RefCell::new((String::new(), false)) }.into();
     if let Err(e) = unsafe { RegisterDragDrop(hwnd, &target) } {
-        util::log(&format!("Mac penceresi bırakma hedefi olamadı: {e}"));
+        util::log(&format!("Pencere bırakma hedefi olamadı: {e}"));
     }
 }

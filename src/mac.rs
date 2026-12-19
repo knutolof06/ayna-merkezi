@@ -44,6 +44,8 @@ use crate::macextra::{self, Extra};
 use crate::{features, util};
 
 mod more;
+mod pc;
+pub use pc::PcOptions;
 pub use more::{Found as FoundFile, Purpose, LARGE_COPY, SMALL_COPY, TARGET_APP, TARGET_MAC};
 
 /// Durum değişti (iş parçacığı → Mac penceresi).
@@ -312,6 +314,8 @@ struct Shared {
     pc_screen: AtomicU8,
     pc_notice: AtomicU8,
     pc_known: AtomicBool,
+    /// Yalnız `Kind::Pc`: ses, pano, dosyalar.
+    pc: pc::Pc,
 }
 
 /// Mac'e gönderilen toplu iş: beklenen, Mac'in bitirdiği ve yarıda okunamayan dosya sayısı.
@@ -465,6 +469,7 @@ impl Mac {
                 pc_screen: AtomicU8::new(0),
                 pc_notice: AtomicU8::new(0),
                 pc_known: AtomicBool::new(false),
+                pc: Default::default(),
             }),
         }
     }
@@ -563,6 +568,10 @@ impl Mac {
         let Some(tx) = self.shared.inner.lock().unwrap().tx.clone() else { return false };
         let queued = self.shared.queued.lock().unwrap().clone();
         let (shared, notify) = (self.shared.clone(), self.notify.0 as isize);
+        if shared.kind == Kind::Pc {
+            std::thread::spawn(move || pc::send_files(shared, tx, queued, notify, paths, x, y));
+            return true;
+        }
         std::thread::spawn(move || {
             let mut files = list_files(&paths);
             if files.len() > MAX_ITEMS {
@@ -1382,6 +1391,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     let t = format!("AYNA2|{nonce}|{mac_pub}|{win_pub}|{id}|{name}");
     let key = mac_key(kind, code);
     if pc {
+        pc::session_opened(shared);
         shared.pc_known.store(key.is_some(), Ordering::SeqCst);
         shared.pc_screen.store(0, Ordering::SeqCst);
         shared.pc_notice.store(0, Ordering::SeqCst);
@@ -1469,7 +1479,8 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     }
     let _ = tx.send(vec![MSG_LOCAL_CURSOR]);
     if pc {
-        // Windows'a yalnız görüntü, imleç ve girdi: pano, kalite, ek ekran, özellik ve uygulama iletileri gitmez.
+        // Ses, pano ve dosyalar karşı taraf yeteneklerini bildirince açılır; ek ekran ve uygulama iletileri hiç gitmez.
+        more::session_opened(shared, &tx);
         return run_session(shared, attempt, notify, &peer, tx, out, writer, reader, rx_aead, tx_aead, kind, &alive);
     }
     let _ = tx.send(vec![MSG_CLIP_ENABLE, u8::from(crate::clipboard::enabled())]);
@@ -1687,18 +1698,18 @@ fn run_session(
                     post_files(notify, FILES_NOTE);
                 }
             }
-            MSG_DRAG_LIST..=MSG_PUT_DONE if mac => receive_file_message(shared, &plain, notify),
+            MSG_DRAG_LIST..=MSG_PUT_DONE if mac || plain[0] != MSG_DRAG_LIST => receive_file_message(shared, &plain, notify),
             MSG_PC_STATE if !mac => {
                 match plain[1..] {
                     [crate::pchost::PC_SCREEN, v, ..] => shared.pc_screen.store(v, Ordering::SeqCst),
                     [crate::pchost::PC_NOTICE, v, ..] => shared.pc_notice.store(v, Ordering::SeqCst),
+                    [crate::pcshare::PC_CAPS, v, ..] => pc::set_caps(shared, v),
                     // Daha yeni bir sürümün iletisi.
                     _ => {}
                 }
                 post(notify);
             }
-            // Windows'tan beklenmeyen ileti yok sayılır (Mac'e özgü ek özellikler yok).
-            _ if !mac => {}
+            _ if !mac => pc::receive(shared, &plain, notify),
             _ => {
                 if !more::receive(shared, &plain, notify) {
                     shared.extra.receive(&plain, notify);
@@ -1728,9 +1739,10 @@ fn apply_features(shared: &Arc<Shared>) {
 /// Açık oturum bitti: ses, kayıt ve yarım kalan dosyalar toplanır.
 fn session_ended(shared: &Arc<Shared>, notify: isize) {
     if shared.kind == Kind::Pc {
-        return;
+        pc::session_ended(shared);
+    } else {
+        shared.extra.session_ended(notify);
     }
-    shared.extra.session_ended(notify);
     more::session_ended(shared);
     shared.batches.lock().unwrap().clear();
     shared.drag_asked.store(false, Ordering::SeqCst);
@@ -1781,7 +1793,7 @@ fn wait_for_decision(
 // Dosyalar
 
 /// Seçilen öğelerin içindeki bütün dosyalar; sınırı aşarsa `MAX_ITEMS`'ten bir fazla döner.
-fn list_files(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+pub(crate) fn list_files(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
     for p in paths {
         let base = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -1884,6 +1896,17 @@ fn finish_batch(shared: &Shared, batches: &mut HashMap<u32, Batch>, batch: u32, 
     }
     let Some(Batch { done, broken, refused, quiet, .. }) = batches.remove(&batch) else { return };
     if quiet {
+        return;
+    }
+    if shared.kind == Kind::Pc {
+        let folder = dest.filter(|d| !d.is_empty());
+        *shared.note.lock().unwrap() = Some(match folder {
+            _ if refused > 0 => pc::refused_note(refused),
+            _ if broken > 0 => pc::broken_note(done.saturating_sub(broken), broken),
+            Some(f) if done > 0 => pc::done_note(done, f),
+            _ => return,
+        });
+        post_files(notify, FILES_NOTE);
         return;
     }
     if refused > 0 {
@@ -2008,6 +2031,7 @@ fn mark_program(path: &Path) {
 }
 
 fn receive_list(shared: &Shared, m: &[u8], purpose: Purpose, notify: isize) {
+    let from_pc = shared.kind == Kind::Pc;
     let count = m.get(0..2).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as usize);
     let mut names = Vec::new();
     let mut left = Vec::new();
@@ -2018,9 +2042,13 @@ fn receive_list(shared: &Shared, m: &[u8], purpose: Purpose, notify: isize) {
         let len = u16::from_be_bytes([len[0], len[1]]) as usize;
         let Some(name) = m.get(at + 10..at + 10 + len) else { break };
         // Uygunsuz bir ad (mutlak yol, "..") varsa liste bütünüyle reddedilir.
-        let Some(rel) = std::str::from_utf8(name).ok().and_then(safe_relative) else {
+        let clean = |n: &str| if from_pc { crate::pcfiles::clean_relative(n).map(|parts| parts.iter().collect()) } else { safe_relative(n) };
+        let Some(rel) = std::str::from_utf8(name).ok().and_then(clean) else {
             util::log("Mac'ten gelen dosya listesinde uygunsuz ad: reddedildi.");
-            *shared.note.lock().unwrap() = Some(i18n::t("Mac'ten dosyalar alınamadı.", "Could not receive files from the Mac.").into());
+            *shared.note.lock().unwrap() = Some(
+                if from_pc { pc::receive_failed() } else { i18n::t("Mac'ten dosyalar alınamadı.", "Could not receive files from the Mac.") }.into(),
+            );
+            shared.more.nothing_listed(purpose);
             post_files(notify, FILES_NOTE);
             return;
         };
@@ -2052,6 +2080,17 @@ fn receive_list(shared: &Shared, m: &[u8], purpose: Purpose, notify: isize) {
     let n = NEXT_DRAG_DIR.fetch_add(1, Ordering::SeqCst);
     let dir = root.join(format!("{}-{n}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
+    if from_pc {
+        let total = left.iter().fold(0u64, |sum, n| sum.saturating_add(*n));
+        if !crate::pcfiles::has_room(&dir, total) {
+            let _ = std::fs::remove_dir_all(&dir);
+            *shared.note.lock().unwrap() = Some(pc::receive_failed().into());
+            shared.more.nothing_listed(purpose);
+            post_files(notify, FILES_NOTE);
+            return;
+        }
+        pc::listed(shared, total);
+    }
     let keep = dir.clone();
     std::thread::spawn(move || clean_old_drags(&root, &keep));
     let files = names.iter().map(|_| None).collect();
@@ -2107,6 +2146,8 @@ fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
                     if m[0] == MSG_GET_ERROR || !opened || d.left[index] > 0 {
                         d.failed += 1;
                         let _ = std::fs::remove_file(d.dir.join(&d.names[index]));
+                    } else if shared.kind == Kind::Pc {
+                        crate::pcfiles::mark(&d.dir.join(&d.names[index]));
                     } else {
                         mark_program(&d.dir.join(&d.names[index]));
                     }
@@ -2116,7 +2157,11 @@ fn receive_file_message(shared: &Shared, m: &[u8], notify: isize) {
                         drop(guard);
                         post_files(notify, FILES_READY);
                         if failed > 0 && !all {
-                            *shared.note.lock().unwrap() = Some(tf("Mac'ten alınamayan dosya: {}", "Files that could not be received from the Mac: {}", &[&failed]));
+                            *shared.note.lock().unwrap() = Some(if shared.kind == Kind::Pc {
+                                pc::receive_partial(failed)
+                            } else {
+                                tf("Mac'ten alınamayan dosya: {}", "Files that could not be received from the Mac: {}", &[&failed])
+                            });
                             post_files(notify, FILES_NOTE);
                         }
                     }
@@ -2691,6 +2736,189 @@ mod tests {
         seen
     }
 
+    /// Uçtan uca testler aynı sunucuyu ve adresi paylaşır: sırayla.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < Duration::from_secs(10), "olmadı: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!("  {what} ({} ms)", began.elapsed().as_millis());
+    }
+
+    /// Elle: `cargo test --release --locked pc_client_shares -- --ignored --nocapture`. Ses, pano ve dosyalar gerçek
+    /// istemci ile sunucu arasında, 127.0.0.1'de. Hoparlör dinlenmez (üretilen örnekler), iki taraftaki pano bellektedir,
+    /// dosyalar geçici klasörlere gider; fare/klavye GÖNDERİLMEZ. Sunucu ekranı yakalar.
+    #[test]
+    #[ignore]
+    fn pc_client_shares_sound_clipboard_and_files() {
+        use crate::clipboard::Clip;
+        use crate::pcfiles::TestDir;
+        use crate::pcshare::board::{self, Item};
+        use crate::pcshare::{CAP_AUDIO, CAP_SHARE};
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        let (source, target) = (TestDir::new(), TestDir::new());
+        crate::pcaudio::tests::FAKE.store(true, Ordering::SeqCst);
+        *crate::pcshare::tests::DROP.lock().unwrap() = Some(target.0.clone());
+        crate::pchost::forget_limits_for_tests();
+        *DIRECT.lock().unwrap() = Some(crate::pchost::loopback_for_tests());
+        let mut m = Mac::new_pc(HWND::default());
+        m.set_pc_options(PcOptions { sound: true, share: true, ..Default::default() });
+        m.connect(&crate::pchost::code());
+        wait_connected(&m, Duration::from_secs(30));
+        assert!(m.connected(), "{:?}", m.state());
+        until("yetenekler bildirildi", || m.pc_caps() & (CAP_AUDIO | CAP_SHARE) == CAP_AUDIO | CAP_SHARE);
+        assert!(m.pc_shares());
+
+        until("ses geldi", || m.pc_heard() >= 5 * 1920);
+        m.set_pc_options(PcOptions { share: true, ..Default::default() });
+        std::thread::sleep(Duration::from_millis(200));
+        let quiet = m.pc_heard();
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(m.pc_heard(), quiet, "ses kapalıyken yakalanmamalı");
+
+        println!("pano:");
+        std::thread::sleep(Duration::from_millis(200));
+        let text = Clip::Text("merhaba\nçay ☕".into());
+        m.send_clipboard(text.kind(), text.bytes().to_vec());
+        until("metin gitti", || board::content() == Item::Clip(text.clone()));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(m.take_pc_clip().is_none(), "aynı metin geri yansıdı");
+        board::copy(Item::Clip(text.clone()));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(m.take_pc_clip().is_none(), "pano yöneticisinin yeniden yazdığı içerik geri gitmemeli");
+        let reply = Clip::Text("oradan".into());
+        board::copy(Item::Clip(reply.clone()));
+        let mut got = None;
+        until("metin geldi", || {
+            got = got.take().or_else(|| m.take_pc_clip());
+            got.is_some()
+        });
+        assert_eq!(got, Some(reply));
+        let pixels: Vec<u8> = (0..500 * 300 * 4).map(|i| (i % 251) as u8).collect();
+        let image = Clip::image(500, 300, &pixels).unwrap();
+        m.send_clipboard(image.kind(), image.bytes().to_vec());
+        until("resim gitti (parçalı)", || board::content() == Item::Clip(image.clone()));
+        let other = Clip::image(400, 300, &pixels[..400 * 300 * 4]).unwrap();
+        board::copy(Item::Clip(other.clone()));
+        until("resim geldi (parçalı)", || m.take_pc_clip().as_ref() == Some(&other));
+
+        println!("bırakılan dosyalar:");
+        let big: Vec<u8> = (0..300_000u32).flat_map(|i| i.to_le_bytes()).collect();
+        std::fs::create_dir_all(source.0.join("Klasör/alt")).unwrap();
+        std::fs::write(source.0.join("Klasör/alt/büyük.bin"), &big).unwrap();
+        std::fs::write(source.0.join("Klasör/boş.txt"), "").unwrap();
+        std::fs::write(source.0.join("not.txt"), "not").unwrap();
+        std::fs::write(target.0.join("not.txt"), "eski").unwrap();
+        assert!(m.send_files(vec![source.0.join("Klasör"), source.0.join("not.txt")], 0, 0));
+        let all = ["Klasör", "Klasör/alt", "Klasör/alt/büyük.bin", "Klasör/boş.txt", "not (2).txt", "not.txt"];
+        until("dosyalar gitti", || target.tree() == all && !m.transferring());
+        assert_eq!(std::fs::read(target.0.join("Klasör/alt/büyük.bin")).unwrap(), big);
+        assert_eq!(std::fs::read(target.0.join("not.txt")).unwrap(), b"eski", "üstüne yazıldı");
+        let note = m.take_note().unwrap_or_default();
+        assert!(note.contains(&target.0.file_name().unwrap().to_string_lossy().to_string()), "{note}");
+
+        println!("kötü adlar ve yarım dosya:");
+        let put = |batch: u32, id: u32, size: u64, name: &str| {
+            let mut b = vec![MSG_PUT_BEGIN];
+            b.extend_from_slice(&[batch.to_be_bytes(), id.to_be_bytes()].concat());
+            b.extend_from_slice(&size.to_be_bytes());
+            b.extend_from_slice(&[0; 4]);
+            b.extend_from_slice(&(name.len() as u16).to_be_bytes());
+            b.extend_from_slice(name.as_bytes());
+            m.send(b);
+        };
+        let data = |id: u32, d: &[u8]| m.send([&[MSG_PUT_DATA][..], &id.to_be_bytes(), d].concat());
+        for (i, bad) in ["../kaçak.txt", "..\\kaçak.txt", "C:\\kaçak.txt", "/kaçak.txt", "a/../../kaçak.txt", "not.txt:kaçak", "a\0b"].iter().enumerate() {
+            let id = 9000 + i as u32;
+            put(77, id, 1, bad);
+            data(id, b"x");
+            m.send(put_end(id));
+        }
+        // Bildirilenden az ve çok gelen.
+        put(77, 9100, 10, "az.bin");
+        data(9100, b"123");
+        m.send(put_end(9100));
+        put(77, 9101, 2, "çok.bin");
+        data(9101, b"123");
+        m.send(put_end(9101));
+        // Sırada en son sağlam bir dosya: öncekiler işlenmiş olur.
+        put(77, 9102, 2, "con.txt");
+        data(9102, b"ok");
+        m.send(put_end(9102));
+        until("kötü adlar reddedildi", || target.tree().contains(&"_con.txt".to_string()));
+        std::fs::remove_file(target.0.join("_con.txt")).unwrap();
+        assert_eq!(target.tree(), all);
+        assert!(!target.0.parent().unwrap().join("kaçak.txt").exists());
+
+        println!("vazgeçme:");
+        std::fs::File::create(source.0.join("dev.bin")).unwrap().set_len(2 << 30).unwrap();
+        assert!(m.send_files(vec![source.0.join("dev.bin")], 0, 0));
+        until("aktarım başladı", || target.tree().iter().any(|f| f.contains(".part")) && m.pc_progress().is_some_and(|p| p.0 && p.1 > 0));
+        m.pc_cancel();
+        until("yarım dosya silindi", || target.tree() == all && m.pc_progress().is_none() && !m.transferring());
+
+        println!("kopyalanan dosyalar (buradan oraya):");
+        m.offer_files(vec![source.0.join("Klasör")]);
+        m.prepare_paste();
+        let staged = |item: Item| if let Item::Files(f) = item { f } else { Vec::new() };
+        until("karşı panoya girdi", || !staged(board::content()).is_empty());
+        let there = staged(board::content());
+        assert_eq!((there.len(), there[0].file_name().unwrap().to_str()), (1, Some("Klasör")));
+        assert_eq!(std::fs::read(there[0].join("alt/büyük.bin")).unwrap(), big);
+        std::fs::remove_dir_all(there[0].parent().unwrap()).unwrap();
+
+        println!("kopyalanan dosyalar (oradan buraya):");
+        // İstemci yol isteyemez: verilmemiş listeden dosya gelmez.
+        m.send([&[MSG_GET][..], &0u32.to_be_bytes()].concat());
+        board::copy(Item::Files(vec![source.0.join("Klasör"), source.0.join("not.txt")]));
+        until("haber geldi", || m.copied() == Some((3, big.len() as u64 + 3)));
+        assert!(m.request_copied());
+        until("liste geldi", || m.incoming_purpose() == Some(Purpose::Clip));
+        m.request_dragged();
+        until("dosyalar geldi", || m.shared.incoming.lock().unwrap().as_ref().is_some_and(|d| d.done == d.names.len()));
+        let here = m.take_dragged();
+        assert_eq!(here.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["Klasör", "not.txt"]);
+        assert_eq!(std::fs::read(here[0].join("alt/büyük.bin")).unwrap(), big);
+        assert!(std::fs::read_to_string(format!("{}:Zone.Identifier", here[1].display())).unwrap().contains("ZoneId=3"));
+        std::fs::remove_dir_all(here[0].parent().unwrap()).unwrap();
+        m.pc_received();
+
+        println!("izin kapalı:");
+        crate::pchost::set_sharing_allowed(false);
+        until("izin bildirildi", || !m.pc_shares());
+        let before = board::content();
+        m.send_clipboard(text.kind(), text.bytes().to_vec());
+        put(78, 9200, 2, "izinsiz.txt");
+        data(9200, b"ok");
+        m.send(put_end(9200));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(board::content() == before && target.tree() == all, "izin kapalıyken alındı");
+        board::copy(Item::Clip(Clip::Text("gizli".into())));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(m.take_pc_clip().is_none());
+        crate::pchost::set_sharing_allowed(true);
+        until("izin geri geldi", || m.pc_shares());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(m.take_pc_clip().is_none(), "izin yokken kopyalanan sonradan gitti");
+
+        println!("kopan bağlantı:");
+        put(79, 9300, 100, "kopan.bin");
+        data(9300, b"yarim");
+        until("yarım dosya açıldı", || target.tree().iter().any(|f| f.contains(".part")));
+        m.disconnect();
+        until("yarım dosya silindi", || target.tree() == all);
+        until("oturum bitti", || crate::pchost::active_name().is_none());
+        *DIRECT.lock().unwrap() = None;
+        crate::pcaudio::tests::FAKE.store(false, Ordering::SeqCst);
+        *crate::pcshare::tests::DROP.lock().unwrap() = None;
+    }
+
     /// Elle: `cargo test --release --locked pc_client_reaches_the_windows_server -- --ignored --nocapture`.
     /// Gerçek `Mac::new_pc` istemcisi 127.0.0.1'deki `pchost` sunucusuna bağlanır (bulma atlanır): yeni cihaz
     /// akışında doğrulama kodunu test onaylar, OK NEW, ekran boyutu ve ilk anahtar kare (SPS); ikinci bağlantıda
@@ -2700,12 +2928,15 @@ mod tests {
     #[test]
     #[ignore]
     fn pc_client_reaches_the_windows_server() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
         let port = crate::pchost::loopback_for_tests();
         *DIRECT.lock().unwrap() = Some(port);
         let code = crate::pchost::code();
+        Mac::forget_as(Kind::Pc, &code);
+        crate::pchost::forget_limits_for_tests();
         println!("sunucu 127.0.0.1:{port}, kod {code}");
         assert!(!Mac::paired_as(Kind::Pc, &code));
         // Bildirimler sahipsiz (HWND 0): pencere gerekmez, iletiler yok sayılır.

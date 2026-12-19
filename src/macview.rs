@@ -929,7 +929,12 @@ pub fn create() -> Option<HWND> {
 
         // Windows'tan sürüklenen dosyalar bu pencereye bırakılınca Mac'e gider (OLE hedefi: sürüklerken
         // Mac'te dosyanın simgesi görünür).
-        dragout::register_target(hwnd);
+        let sink = dragout::Sink {
+            hover: |_, x, y, count, folder, name, enter| drop_hover(x, y, count, folder, name, enter),
+            leave: |_| drop_leave(),
+            drop: |_, x, y, paths| drop_files(x, y, paths),
+        };
+        dragout::register_target(hwnd, sink);
         frame::attach(hwnd, frame::Hooks { allowed: |_| !locked() && !auto::game(), other: frame::no_other, full: |_| Some(look() == Look::Full), act: corner_act });
         taskbar::set_target(Device::Mac, hwnd);
         taskbar::set_view(Device::Mac, hwnd);

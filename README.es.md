@@ -102,12 +102,25 @@ El icono de **Escritorio remoto** abre una lista de sus equipos RDP.
 - **Estado en directo:** un punto verde cuando un equipo responde, gris cuando no.
 - **Despertarlo:** en cuanto Ayna ha visto un equipo en línea, recuerda su dirección de red y puede despertarlo con Wake-on-LAN.
 - **Conéctese:** la sesión se abre en la propia ventana de Ayna, en la parte inferior central de la pantalla como la ventana del Mac, y sigue el mismo ajuste de tamaño. Al llevar el puntero a la esquina superior derecha aparecen tres botones redondos: ocultar, pantalla completa y cerrar. Con clic derecho en el icono de la cuenta se abre el mismo panel que el del Mac: tamaño, sonido, pantalla completa y miniventana. La ventana de Escritorio remoto de Windows sigue ahí como respaldo.
+- **La imagen a su gusto:** el mismo panel incluye *Pantalla y funciones*: ajustar a la ventana o una resolución fija de hasta 4K, escala, profundidad de color, velocidad de conexión, dónde suena el audio, micrófono y portapapeles.
+- **Archivos:** suelte archivos en la ventana y quedarán en el portapapeles remoto; pulse Ctrl+V en la carpeta que quiera.
+- **Captura, grabación y los últimos 30 segundos**, pantalla completa y miniventana con los mismos atajos Ctrl+Alt que el Mac: actúan sobre la pantalla que está delante.
+- **Tecla de cambio:** asigne una tecla a cada pantalla de Escritorio remoto o de Windows. El ratón se queda en este PC hasta que la pulse, y la misma tecla le trae de vuelta.
 
 El PC de destino necesita tener activado Escritorio remoto (Windows Pro, Enterprise o Server).
 
-## De Windows a Windows, de Mac a Windows
+## De Windows a Windows
 
-Lo siguiente: un segundo PC con Windows de la misma red, y el propio Mac, podrán abrir *este* PC en una ventana, igual que hoy Windows abre el Mac (también con Windows Home, y sin bloquear la pantalla del PC que se está viendo). Compartir estará desactivado hasta que usted lo active, y cada dispositivo nuevo tendrá que aprobarse en pantalla.
+Abra otro PC con Windows de la misma red igual que abre el Mac. También sirve Windows Home, y la pantalla del PC que está viendo sigue encendida.
+
+- **Comparta:** en ese PC active *Configuración → Compartir este PC* (desactivado de serie) y lea su código de 9 cifras.
+- **Conéctese:** aquí, añádalo en *Configuración → PC con Windows*. Tendrá su propio icono en la barra de tareas, ventana, tamaño y miniventana.
+- **Usted decide:** un dispositivo nuevo muestra el mismo código de 6 cifras en ambas pantallas. Después, el PC compartido pregunta cada vez, salvo que marque que confía en ese dispositivo.
+- **Siempre a la vista:** mientras alguien mira, un pequeño indicador arriba dice quién es y un icono junto al reloj termina la sesión. Sin indicador no hay sesión.
+- **Bloquéelo cuando quiera:** al bloquear el PC compartido o al aparecer un aviso de UAC se detienen la imagen y la entrada, y se explica el motivo a quien mira.
+- **Sonido, portapapeles y archivos:** el sonido de ese PC suena aquí, el texto y las imágenes se copian en ambos sentidos y los archivos que suelte van a la carpeta del Explorador bajo el puntero (o al escritorio, o a Descargas). Para traer archivos, pulse Ctrl+C allí y Ctrl+V aquí. Los archivos recibidos nunca se abren ni sobrescriben otros, y el PC compartido puede desactivarlo.
+
+Abrir un PC con Windows desde el Mac está previsto.
 
 ## Seguridad
 

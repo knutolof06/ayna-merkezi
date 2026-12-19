@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW, WM_APP};
 use crate::i18n::t;
 use crate::macextra::{capture_path, saved_text};
 use crate::pccapture::{Encoder, Scaler};
-use crate::record::{Recorder, Replay};
+use crate::record::{Cut, Recorder, Replay};
 use crate::{clipboard, features, toast, util};
 
 /// İş bitti, söylenecek metin var: pencere `tell` çağırır.
@@ -108,10 +108,7 @@ fn ensure(owner: HWND, surface: HWND) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        if let Err(e) = run(id, &rx, &target, &recording) {
-            util::log(&format!("Pencere yakalama durdu: {e}"));
-            say(id, t("Bu ekran kaydedilemiyor.", "This screen can't be recorded.").into());
-        }
+        run(id, &rx, &target, &recording);
         *recording.lock().unwrap() = None;
         alive.store(false, SeqCst);
     });
@@ -197,7 +194,7 @@ pub fn stop(owner: HWND) {
 
 /// Kayıt ya da dosya tamamlama sürüyor: uygulama kendini güncellemek için kapanmasın.
 pub fn busy() -> bool {
-    FINISHING.load(SeqCst) > 0 || JOBS.with(|j| j.try_borrow().is_ok_and(|v| v.iter().any(|x| x.recording.lock().unwrap().is_some())))
+    FINISHING.load(SeqCst) > 0 || JOBS.with(|j| j.try_borrow().is_ok_and(|v| v.iter().any(|x| x.alive.load(SeqCst) && x.recording.lock().unwrap().is_some())))
 }
 
 /// Uygulama kapanıyor: dosyalar tamamlanmadan çıkılmaz (en çok 5 sn).
@@ -208,7 +205,7 @@ pub fn shutdown() {
                 let _ = job.tx.send(Cmd::Quit);
                 // İş parçacığı kaydı bitirmeye başlayana dek beklenir.
                 let start = Instant::now();
-                while job.alive.load(SeqCst) && start.elapsed() < Duration::from_secs(1) {
+                while job.alive.load(SeqCst) && start.elapsed() < Duration::from_secs(3) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
             }
@@ -282,22 +279,62 @@ fn bitrate(w: u32, h: u32) -> u32 {
     ((w as u64 * h as u64 * 6) as u32).clamp(4_000_000, 40_000_000)
 }
 
-/// İş parçacığı: komutları uygular, gerektikçe kare alıp sıkıştırır. İş kalmayınca biter.
-fn run(owner: isize, rx: &mpsc::Receiver<Cmd>, target: &AtomicIsize, recording: &Mutex<Option<Instant>>) -> Result<()> {
-    let mut scaler = Scaler::new(Some(MAX_EDGE))?;
-    let mut session: Option<Session> = None;
-    let mut encoder: Option<Encoder> = None;
+/// Yakalama hattı: pencere → ölçek → H.264. Kayıt başlarken ve hatadan sonra yeniden kurulur.
+struct Line {
+    scaler: Scaler,
+    session: Option<Session>,
+    encoder: Option<Encoder>,
+}
+
+impl Line {
+    /// Pencerenin yeni karesini sıkıştırır; yeni kare yoksa `None`.
+    fn step(&mut self, window: isize, key: bool) -> Result<Option<((u16, u16), Vec<(Vec<u8>, bool)>)>> {
+        if self.session.as_ref().is_some_and(|s| s.window != window) {
+            self.session = None;
+        }
+        let session = match &mut self.session {
+            Some(s) => s,
+            none => none.insert(Session::open(self.scaler.device(), window, true)?),
+        };
+        let Some(texture) = session.next()? else { return Ok(None) };
+        // Dosya tek boyutludur: ilk karenin boyutu kalır, pencere büyüyüp küçülse de görüntü ona ölçeklenir.
+        let frame = self.scaler.scale(&texture)?;
+        let (w, h) = frame.size();
+        let encoder = match &mut self.encoder {
+            Some(e) => e,
+            none => none.insert(Encoder::new(self.scaler.device(), w, h, FPS, bitrate(w, h))?),
+        };
+        Ok(Some(((w as u16, h as u16), encoder.encode(&frame, key)?)))
+    }
+}
+
+/// Görüntü bu kadar süre alınamazsa (pencere yok, ekran kartı hatası) kayıt olduğu yerde bitirilir.
+const GIVE_UP: Duration = Duration::from_secs(5);
+
+/// İş parçacığı: komutları uygular, gerektikçe kare alıp sıkıştırır. İş yokken ekran kartı kaynağı tutmadan bekler;
+/// `Quit` gelince ya da ekran kapanınca biter.
+fn run(owner: isize, rx: &mpsc::Receiver<Cmd>, target: &AtomicIsize, recording: &Mutex<Option<Instant>>) {
+    let mut line: Option<Line> = None;
     let mut recorder: Option<(Recorder, PathBuf)> = None;
     let mut replay: Option<Replay> = None;
     let mut waiting: Option<PathBuf> = None;
-    let (mut want_key, mut last_key) = (true, Instant::now());
-    let mut tick = Instant::now();
+    let (mut want_key, mut last_key, mut tick, mut last_frame) = (true, Instant::now(), Instant::now(), Instant::now());
+    // Görüntünün alınamamaya başladığı an.
+    let mut broken: Option<Instant> = None;
     loop {
-        while let Ok(cmd) = rx.try_recv() {
+        let idle = waiting.is_none() && recorder.is_none() && replay.is_none();
+        if idle {
+            line = None;
+            broken = None;
+        }
+        let mut next = if idle { rx.recv().ok().or(Some(Cmd::Quit)) } else { poll(rx) };
+        while let Some(cmd) = next {
             match cmd {
                 Cmd::Record(path) => {
+                    // Hat yeniden kurulur: dosyanın boyutu pencerenin şimdiki boyutu olsun.
+                    line = None;
                     waiting = Some(path);
-                    want_key = true;
+                    broken = None;
                 }
                 Cmd::StopRecord => {
                     waiting = None;
@@ -307,28 +344,16 @@ fn run(owner: isize, rx: &mpsc::Receiver<Cmd>, target: &AtomicIsize, recording: 
                     replay = on.then(Replay::default);
                     want_key = true;
                 }
-                Cmd::SaveReplay(path) => match replay.as_ref().and_then(|r| r.cut(Instant::now())) {
-                    Some(cut) => {
-                        FINISHING.fetch_add(1, SeqCst);
-                        std::thread::spawn(move || {
-                            let saved = cut.write(&path);
-                            if saved.is_err() {
-                                let _ = std::fs::remove_file(&path);
-                            }
-                            say(owner, saved_text(saved.is_ok(), &path, true));
-                            FINISHING.fetch_sub(1, SeqCst);
-                        });
-                    }
-                    None => say(owner, t("Kaydedilecek görüntü yok.", "Nothing to save yet.").into()),
-                },
+                Cmd::SaveReplay(path) => save(owner, replay.as_ref().and_then(|r| r.cut(Instant::now())), path),
                 Cmd::Quit => {
                     finish(owner, recorder.take());
-                    return Ok(());
+                    return;
                 }
             }
+            next = poll(rx);
         }
         if waiting.is_none() && recorder.is_none() && replay.is_none() {
-            return Ok(());
+            continue;
         }
         if recorder.as_ref().is_some_and(|r| !r.0.alive()) {
             // Disk doldu ya da dosya açılamadı.
@@ -336,40 +361,59 @@ fn run(owner: isize, rx: &mpsc::Receiver<Cmd>, target: &AtomicIsize, recording: 
             *recording.lock().unwrap() = None;
         }
         let window = target.load(SeqCst);
-        if session.as_ref().is_some_and(|s| s.window != window) {
-            session = None;
-        }
-        if session.is_none() {
-            if !unsafe { IsWindow(HWND(window as _)) }.as_bool() {
-                std::thread::sleep(Duration::from_millis(100));
+        let key = want_key || line.is_none() || (replay.is_some() && last_key.elapsed() > KEY_EVERY);
+        let got = if unsafe { IsWindow(HWND(window as _)) }.as_bool() {
+            let made = match line.take() {
+                Some(l) => Ok(l),
+                None => Scaler::new(Some(MAX_EDGE)).map(|scaler| Line { scaler, session: None, encoder: None }),
+            };
+            made.and_then(|mut l| {
+                let got = l.step(window, key);
+                line = Some(l);
+                got
+            })
+        } else {
+            Err(windows::core::Error::new(windows::Win32::Foundation::E_HANDLE, "pencere yok"))
+        };
+        let (size, packets) = match got {
+            Ok(Some(got)) => got,
+            Ok(None) => {
+                broken = None;
+                // Pencere gizliyken ya da görüntü dururken boşuna uyanılmaz.
+                std::thread::sleep(Duration::from_millis(if last_frame.elapsed() > Duration::from_secs(1) { 40 } else { 4 }));
                 continue;
             }
-            session = Some(Session::open(scaler.device(), window, true)?);
-        }
-        let Some(texture) = session.as_mut().map_or(Ok(None), |s| s.next())? else {
-            std::thread::sleep(Duration::from_millis(4));
-            continue;
+            Err(e) => {
+                // Pencere değişiyor (tam ekrana geçiş) ya da ekran kartı sıfırlandı: hat yeniden kurulur.
+                line = None;
+                if broken.get_or_insert_with(Instant::now).elapsed() > GIVE_UP && (waiting.is_some() || recorder.is_some()) {
+                    util::log(&format!("Pencere yakalama durdu: {e}"));
+                    if recorder.is_none() {
+                        say(owner, t("Bu ekran kaydedilemiyor.", "This screen can't be recorded.").into());
+                    }
+                    waiting = None;
+                    finish(owner, recorder.take());
+                    *recording.lock().unwrap() = None;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
         };
-        // Dosya tek boyutludur: ilk karenin boyutu kalır, pencere büyüyüp küçülse de görüntü ona ölçeklenir.
-        let frame = scaler.scale(&texture)?;
-        let size = frame.size();
-        let enc = match &mut encoder {
-            Some(e) => e,
-            none => none.insert(Encoder::new(scaler.device(), size.0, size.1, FPS, bitrate(size.0, size.1))?),
-        };
-        let key = std::mem::take(&mut want_key) || (replay.is_some() && last_key.elapsed() > KEY_EVERY);
-        for (data, key) in enc.encode(&frame, key)? {
+        broken = None;
+        want_key = false;
+        last_frame = Instant::now();
+        for (data, key) in packets {
             if key {
                 last_key = Instant::now();
                 if let Some(path) = waiting.take() {
-                    recorder = Some((Recorder::start(path.clone(), (size.0 as u16, size.1 as u16)), path));
+                    recorder = Some((Recorder::start(path.clone(), size), path));
                 }
             }
             if let Some((r, _)) = &recorder {
                 r.video(key, false, &data);
             }
             if let Some(r) = &mut replay {
-                r.resize((size.0 as u16, size.1 as u16));
+                r.resize(size);
                 r.video(Instant::now(), key, false, &data);
             }
         }
@@ -380,6 +424,31 @@ fn run(owner: isize, rx: &mpsc::Receiver<Cmd>, target: &AtomicIsize, recording: 
         }
         tick = Instant::now();
     }
+}
+
+/// Bekleyen komut; ekran kapandıysa (gönderen kalmadı) `Quit`.
+fn poll(rx: &mpsc::Receiver<Cmd>) -> Option<Cmd> {
+    match rx.try_recv() {
+        Ok(c) => Some(c),
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(Cmd::Quit),
+    }
+}
+
+fn save(owner: isize, cut: Option<Cut>, path: PathBuf) {
+    let Some(cut) = cut else {
+        say(owner, t("Kaydedilecek görüntü yok.", "Nothing to save yet.").into());
+        return;
+    };
+    FINISHING.fetch_add(1, SeqCst);
+    std::thread::spawn(move || {
+        let saved = cut.write(&path);
+        if saved.is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        say(owner, saved_text(saved.is_ok(), &path, true));
+        FINISHING.fetch_sub(1, SeqCst);
+    });
 }
 
 fn finish(owner: isize, recorder: Option<(Recorder, PathBuf)>) {
@@ -549,14 +618,40 @@ mod tests {
             tx.send(Cmd::StopRecord).unwrap();
             std::thread::sleep(Duration::from_millis(50));
             tx.send(Cmd::Quit).unwrap();
-            t.join().unwrap().expect("yakalama");
+            t.join().unwrap();
             while FINISHING.load(SeqCst) > 0 {
                 std::thread::sleep(Duration::from_millis(20));
             }
             let size = |p: &PathBuf| std::fs::metadata(p).map_or(0, |m| m.len());
             println!("png {} B, mp4 {} B, son 30 sn {} B: {}", size(&png), size(&mp4), size(&last), mp4.display());
             assert!(size(&png) > 100 && size(&mp4) > 2000 && size(&last) > 2000);
+            // Pencere kayıt sürerken yok olur: kayıt kendiliğinden biter, iş parçacığı takılmaz.
+            let (tx, rx) = mpsc::channel();
+            let last = dir.join("ayna-deneme-kapanan.mp4");
+            let flag = Arc::new(Mutex::new(Some(Instant::now())));
+            let seen = flag.clone();
+            let t = std::thread::spawn(move || {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                run(0, &rx, &target, &seen)
+            });
+            tx.send(Cmd::Record(last.clone())).unwrap();
+            for n in 0..40u32 {
+                paint(n);
+                std::thread::sleep(Duration::from_millis(16));
+            }
             let _ = DestroyWindow(h);
+            let gone = Instant::now();
+            while flag.lock().unwrap().is_some() && gone.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            println!("pencere kapandı, kayıt {:?} sonra bitti", gone.elapsed());
+            assert!(flag.lock().unwrap().is_none());
+            drop(tx);
+            t.join().unwrap();
+            while FINISHING.load(SeqCst) > 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(size(&last) > 2000);
         }
     }
 }
