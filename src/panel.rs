@@ -41,8 +41,14 @@ pub struct Info {
     pub connected: bool,
     /// Bağlı değilken bağlantı düğmesinin metni.
     pub open: &'static str,
-    /// Ekrana özgü ek satır (Mac: ek monitör; Uzak Masaüstü: hesap ekle).
-    pub extra: Option<&'static str>,
+    /// Ekrana özgü ek satırlar (Mac: ek monitör; Uzak Masaüstü: seçenekler, hesap ekle).
+    pub extras: Vec<Extra>,
+}
+
+pub struct Extra {
+    pub label: &'static str,
+    /// Menü açar: panel menü kapanana dek durur.
+    pub menu: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,7 +58,8 @@ pub enum Act {
     Connection,
     Full,
     Mini,
-    Extra,
+    /// Kaçıncı ek satır.
+    Extra(usize),
 }
 
 fn info(device: &Device) -> Option<Info> {
@@ -80,7 +87,7 @@ enum Button {
     Connection,
     Full,
     Mini,
-    Extra,
+    Extra(usize),
     Settings,
     Exit,
 }
@@ -88,8 +95,8 @@ enum Button {
 struct Panel {
     hwnd: HWND,
     device: Device,
-    /// Ek satır var mı: panel açılırken okunur (boyu açıkken değişmez).
-    extra: bool,
+    /// Ek satır sayısı: panel açılırken okunur (boyu açıkken değişmez).
+    extra: usize,
     scale: f32,
     fonts: Fonts,
     /// Hoparlör simgesi.
@@ -111,12 +118,12 @@ fn with<R>(f: impl FnOnce(&mut Panel) -> R) -> Option<R> {
 // ---------------------------------------------------------------------------------------------
 // Yerleşim.
 
-fn panel_height(extra: bool) -> f32 {
-    H + if extra { ROW } else { 0.0 }
+fn panel_height(extra: usize) -> f32 {
+    H + ROW * extra as f32
 }
 
-/// Kaydırıcı ve düğmeler: hoparlör simgesi, bağlantı, tam | mini, (ek satır), ayarlar | çık.
-fn layout(s: f32, extra: bool) -> ([f32; 4], Vec<(Button, [f32; 4])>) {
+/// Kaydırıcı ve düğmeler: hoparlör simgesi, bağlantı, tam | mini, (ek satırlar), ayarlar | çık.
+fn layout(s: f32, extra: usize) -> ([f32; 4], Vec<(Button, [f32; 4])>) {
     let slider = [20.0 * s, 64.0 * s, (W - 20.0) * s, 84.0 * s];
     let mid = W / 2.0;
     let row = |top: f32| [16.0 * s, top * s, (W - 16.0) * s, (top + 34.0) * s];
@@ -126,8 +133,8 @@ fn layout(s: f32, extra: bool) -> ([f32; 4], Vec<(Button, [f32; 4])>) {
     let mut y = 146.0;
     let mut buttons = vec![(Button::Speaker, speaker), (Button::Connection, row(102.0)), (Button::Full, left(y)), (Button::Mini, right(y))];
     y += ROW;
-    if extra {
-        buttons.push((Button::Extra, row(y)));
+    for n in 0..extra {
+        buttons.push((Button::Extra(n), row(y)));
         y += ROW;
     }
     buttons.push((Button::Settings, left(y)));
@@ -135,12 +142,12 @@ fn layout(s: f32, extra: bool) -> ([f32; 4], Vec<(Button, [f32; 4])>) {
     (slider, buttons)
 }
 
-fn button_at(s: f32, extra: bool, x: i32, y: i32) -> Option<Button> {
+fn button_at(s: f32, extra: usize, x: i32, y: i32) -> Option<Button> {
     layout(s, extra).1.into_iter().find(|(_, b)| hit(b, x, y)).map(|(k, _)| k)
 }
 
 fn value_at(s: f32, x: i32) -> u32 {
-    let (sl, _) = layout(s, false);
+    let (sl, _) = layout(s, 0);
     let t = ((x as f32 - sl[0]) / (sl[2] - sl[0])).clamp(0.0, 1.0);
     let v = SIZE_MIN as f32 + t * (SIZE_MAX - SIZE_MIN) as f32;
     ((v / 5.0).round() as u32 * 5).clamp(SIZE_MIN, SIZE_MAX)
@@ -155,6 +162,11 @@ fn icon_font(scale: f32) -> HFONT {
         *dst = src;
     }
     unsafe { CreateFontIndirectW(&lf) }
+}
+
+/// Panelin penceresi (açtığı menünün sahibi).
+pub fn window() -> HWND {
+    with(|p| p.hwnd).unwrap_or_default()
 }
 
 pub fn hide() {
@@ -197,7 +209,7 @@ unsafe fn create(device: &Device) -> Option<HWND> {
     let dark = BOOL::from(true);
     let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
     let scale = util::scale(h);
-    let panel = Panel { hwnd: h, device: device.clone(), extra: false, scale, fonts: Fonts::new(scale), icons: icon_font(scale), dragging: false, size: 0, hover: None };
+    let panel = Panel { hwnd: h, device: device.clone(), extra: 0, scale, fonts: Fonts::new(scale), icons: icon_font(scale), dragging: false, size: 0, hover: None };
     PANEL.with(|c| *c.borrow_mut() = Some(panel));
     Some(h)
 }
@@ -216,7 +228,7 @@ pub fn show(device: &Device) {
         // Önce ikonun monitörüne: ölçek oradan okunur.
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, anchor.left, work.bottom - 200, 100, 100, SWP_NOACTIVATE);
         let s = util::scale(hwnd);
-        let extra = info.extra.is_some();
+        let extra = info.extras.len();
         with(|p| {
             p.device = device.clone();
             p.extra = extra;
@@ -286,13 +298,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 hub::invalidate(hwnd);
                 return LRESULT(0);
             }
+            // Menü açan satırda panel menünün sahibidir; seçimden sonra gizlenir.
+            if let Button::Extra(n) = button {
+                if info(&device).is_some_and(|i| i.extras.get(n).is_some_and(|e| e.menu)) {
+                    act(&device, Act::Extra(n));
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    return LRESULT(0);
+                }
+            }
             let _ = ShowWindow(hwnd, SW_HIDE);
             match button {
                 Button::Speaker => {}
                 Button::Connection => act(&device, Act::Connection),
                 Button::Full => act(&device, Act::Full),
                 Button::Mini => act(&device, Act::Mini),
-                Button::Extra => act(&device, Act::Extra),
+                Button::Extra(n) => act(&device, Act::Extra(n)),
                 Button::Settings => taskbar::open_hub(),
                 Button::Exit => taskbar::quit(),
             }
@@ -354,7 +374,7 @@ unsafe fn paint(hwnd: HWND) {
             Button::Connection => (p.accent, i.open, white),
             Button::Full => (p.field, Action::Full.title(), p.text),
             Button::Mini => (p.field, Action::Mini.title(), p.text),
-            Button::Extra => (p.field, i.extra.unwrap_or_default(), p.text),
+            Button::Extra(n) => (p.field, i.extras.get(n).map_or("", |e| e.label), p.text),
             Button::Settings => (p.field, t("Ayarları aç", "Settings"), p.text),
             Button::Exit => (p.field, t("Çık", "Quit"), p.text),
         };
@@ -391,9 +411,9 @@ mod tests {
     #[test]
     fn every_button_is_reachable_and_inside() {
         for s in [1.0f32, 1.25, 1.5, 2.0] {
-            for extra in [false, true] {
+            for extra in 0..4 {
                 let (_, buttons) = layout(s, extra);
-                assert_eq!(buttons.len(), if extra { 7 } else { 6 });
+                assert_eq!(buttons.len(), 6 + extra);
                 for (k, b) in &buttons {
                     let (x, y) = (((b[0] + b[2]) / 2.0) as i32, ((b[1] + b[3]) / 2.0) as i32);
                     assert_eq!(button_at(s, extra, x, y), Some(*k));
@@ -405,7 +425,7 @@ mod tests {
 
     #[test]
     fn the_slider_steps_by_five() {
-        let (sl, _) = layout(1.0, false);
+        let (sl, _) = layout(1.0, 0);
         assert_eq!(value_at(1.0, sl[0] as i32 - 50), SIZE_MIN);
         assert_eq!(value_at(1.0, sl[2] as i32 + 50), SIZE_MAX);
         for x in 0..W as i32 {

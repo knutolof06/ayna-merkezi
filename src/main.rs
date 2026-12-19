@@ -25,13 +25,16 @@ mod mac;
 mod macextra;
 mod macscreens;
 mod macview;
+mod menu;
 mod ocr;
 mod overlay;
 mod pccapture;
 mod pchost;
+mod pcnotice;
 mod pcview;
 mod panel;
 mod rdp;
+mod rdpopts;
 mod rdpview;
 mod record;
 mod shortcut;
@@ -41,6 +44,7 @@ mod transfer;
 mod tray;
 mod util;
 mod update;
+mod wincap;
 mod wol;
 
 use windows::core::{w, PCWSTR};
@@ -102,7 +106,7 @@ fn main() {
         rdp::create();
         // Windows bilgisayar ikonları (izlenenler).
         pcview::init();
-        // Bu bilgisayarın ekranını paylaşma (ayar kapalıysa yalnız uyarı şeridi penceresi kurulur, dinlenmez).
+        // Bu bilgisayarın ekranını paylaşma (ayar kapalıysa yalnız gösterge penceresi kurulur, dinlenmez).
         pchost::start();
         // Çoklu ekran kipi: Mac'e bildirilecek düzen hazırlanır (bağlanınca gider).
         macscreens::apply();
@@ -128,7 +132,9 @@ fn main() {
         control::stop();
         let _ = ClipCursor(None);
         tray::remove();
+        pcnotice::remove();
         // Ayna penceresindeki Uzak Masaüstü oturumları düzgünce kesilir.
+        wincap::shutdown();
         rdpview::shutdown();
         pcview::shutdown();
         macview::shutdown();

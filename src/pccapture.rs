@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{Error, Interface, Result, VARIANT};
 use windows::Win32::Foundation::{BOOL, E_ACCESSDENIED, E_FAIL, E_INVALIDARG, E_NOTIMPL, HMODULE, LUID, RECT};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -147,11 +147,14 @@ pub struct Capture {
     context: ID3D11DeviceContext,
     video: ID3D11VideoDevice,
     vcontext: ID3D11VideoContext,
-    output: IDXGIOutput1,
+    /// Monitör yakalanmıyorsa (`Scaler`) yok.
+    output: Option<IDXGIOutput1>,
     rect: RECT,
     /// Monitörün fiziksel piksel boyutu (çoğaltmanın kipi; DPI'ya duyarsız süreçte `rect` ölçeklenmiş gelir).
     mode: (u32, u32),
     max_edge: Option<u32>,
+    /// Çıkış boyutu sabitse (kayıt dosyası tek boyutludur).
+    fixed: Option<(u32, u32)>,
     dup: Option<IDXGIOutputDuplication>,
     conv: Option<Converter>,
     pointer: Pointer,
@@ -177,6 +180,77 @@ fn scaled(w: u32, h: u32, max_edge: Option<u32>) -> (u32, u32) {
         _ => (w, h),
     };
     (w.max(2) & !1, h.max(2) & !1)
+}
+
+/// Monitörden bağımsız doku dönüştürücü (pencere yakalama): BGRA → ölçek → NV12, ya da belleğe okuma.
+pub struct Scaler(Capture);
+
+impl Scaler {
+    pub fn new(max_edge: Option<u32>) -> Result<Scaler> {
+        unsafe {
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+            let device = device.ok_or_else(|| Error::from_hresult(E_FAIL))?;
+            let context = context.ok_or_else(|| Error::from_hresult(E_FAIL))?;
+            let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(BOOL::from(true));
+            Ok(Scaler(Capture {
+                video: device.cast()?,
+                vcontext: context.cast()?,
+                device,
+                context,
+                output: None,
+                rect: RECT::default(),
+                mode: (0, 0),
+                max_edge,
+                fixed: None,
+                dup: None,
+                conv: None,
+                pointer: Pointer::default(),
+                copy_input: false,
+            }))
+        }
+    }
+
+    pub fn device(&self) -> &ID3D11Device {
+        &self.0.device
+    }
+
+    /// Kodlanacak kare. İlk karenin boyutu sonrakiler için de geçerlidir.
+    pub fn scale(&mut self, texture: &ID3D11Texture2D) -> Result<Frame> {
+        let frame = unsafe { self.0.convert(texture)? };
+        self.0.fixed.get_or_insert(frame.size());
+        Ok(frame)
+    }
+
+    /// Dokunun pikselleri: en, boy, BGRA.
+    pub unsafe fn read(&self, texture: &ID3D11Texture2D) -> Result<(u32, u32, Vec<u8>)> {
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        texture.GetDesc(&mut d);
+        let staging = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, MiscFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..d };
+        let mut copy = None;
+        self.0.device.CreateTexture2D(&staging, None, Some(&mut copy))?;
+        let copy = copy.ok_or_else(|| Error::from_hresult(E_FAIL))?;
+        self.0.context.CopyResource(&copy, texture);
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        self.0.context.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+        let row = d.Width as usize * 4;
+        let mut out = Vec::with_capacity(row * d.Height as usize);
+        for y in 0..d.Height as usize {
+            out.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), row));
+        }
+        self.0.context.Unmap(&copy, 0);
+        Ok((d.Width, d.Height, out))
+    }
 }
 
 impl Capture {
@@ -211,10 +285,11 @@ impl Capture {
                 vcontext: context.cast()?,
                 device,
                 context,
-                output: found.output,
+                output: Some(found.output),
                 rect: found.info.rect,
                 mode: (0, 0),
                 max_edge,
+                fixed: None,
                 dup: None,
                 conv: None,
                 pointer: Pointer::default(),
@@ -254,9 +329,10 @@ impl Capture {
     /// Çoğaltmayı (yeniden) kurar. Geçici olarak olmuyorsa (güvenli masaüstü, kip değişimi) false.
     unsafe fn reopen(&mut self) -> Result<bool> {
         self.dup = None;
-        match self.output.DuplicateOutput(&self.device) {
+        let Some(output) = &self.output else { return Ok(false) };
+        match output.DuplicateOutput(&self.device) {
             Ok(d) => {
-                self.rect = self.output.GetDesc()?.DesktopCoordinates;
+                self.rect = output.GetDesc()?.DesktopCoordinates;
                 let m = d.GetDesc().ModeDesc;
                 self.mode = (m.Width, m.Height);
                 self.dup = Some(d);
@@ -335,7 +411,7 @@ impl Capture {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         texture.GetDesc(&mut desc);
         let input = (desc.Width, desc.Height);
-        let output = scaled(desc.Width, desc.Height, self.max_edge);
+        let output = self.fixed.unwrap_or_else(|| scaled(desc.Width, desc.Height, self.max_edge));
         if self.conv.as_ref().map_or(true, |c| c.input != input || c.output != output) {
             self.conv = None;
             self.conv = Some(self.converter(input, output)?);

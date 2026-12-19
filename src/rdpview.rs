@@ -29,8 +29,10 @@ use crate::frame;
 use crate::hub::{self, card_bg_alpha, hit, palette, point, text, Fonts, WM_MOUSELEAVE};
 use crate::i18n::t;
 use crate::macview;
+use crate::rdpopts::{self, Link, Options, Sound};
 use crate::rdp::{self, Pc, Secret};
 use crate::taskbar::{self, Canvas};
+use crate::toast;
 use crate::util::{self, height, width};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakOturum");
@@ -43,6 +45,9 @@ const TIMER_RESIZE: usize = 3;
 const STATUS_MS: u32 = 500;
 /// Boyut değişikliği uzak oturuma bu kadar durulunca bildirilir (kaydırıcı sürüklenirken her adımda değil).
 const RESIZE_MS: u32 = 700;
+/// Reddedilen boyut bildirimi bu aralıkla, en çok bu kadar yinelenir.
+const RETRY_MS: u32 = 2000;
+const RETRIES: u32 = 5;
 /// Bağlan çağrısından hemen sonra okunan "kopuk" sayılmaz: denetim durumu bir an geç güncelleyebilir.
 const GRACE: Duration = Duration::from_millis(1500);
 /// "Bağlantıyı kes"ten sonra denetimin oturumu kapatması en çok bu kadar beklenir.
@@ -302,6 +307,8 @@ struct Session {
     aspect: f32,
     /// Uzak oturuma en son bildirilen boyut ve ölçek: aynısı yeniden gönderilmez (her bildirim uzak ekranı yeniler).
     sent: Option<(i32, i32, i32, i32)>,
+    /// Boyut bildirimi kaç kez başarısız oldu (oturum açılırken ya da kilit ekranında uzak taraf kabul etmez).
+    failed: u32,
     /// Mini pencere: sağ altta küçük, hep üstte; uzak masaüstünün boyutu değişmez, görüntü küçülür.
     mini: bool,
     /// Bağlanınca tam ekrana geçilecek (panelden, bağlantı yokken istendi).
@@ -340,6 +347,27 @@ pub fn is_front(key: &str) -> bool {
 /// Oturum sürüyor ya da kuruluyor mu (kopuk pencere sayılmaz).
 pub fn is_live(key: &str) -> bool {
     find(key).and_then(|h| with(h, |s| s.conn != Conn::Down)).unwrap_or(false)
+}
+
+/// Görüntü seçenekleri değişti. Çözünürlük ve ölçek hemen uygulanır; öbürleri bağlanırken verilir.
+pub fn options_changed(key: &str, reconnect: bool) {
+    let Some(h) = find(key) else { return };
+    if reconnect {
+        toast::show(h, t("Yeniden bağlanınca geçerli olur.", "Takes effect when you reconnect."));
+        return;
+    }
+    with(h, |s| s.failed = 0);
+    unsafe {
+        if IsWindowVisible(h).as_bool() {
+            place(h);
+        }
+        SetTimer(h, TIMER_RESIZE, 50, None);
+    }
+}
+
+/// Pencerenin oranı: sabit çözünürlükte onunki.
+fn shape(s: &Session) -> f32 {
+    rdpopts::load(&s.key).size.map_or(s.aspect, |(w, h)| w as f32 / h as f32)
 }
 
 /// Boyut ayarı değişti: görünen pencere yeniden yerleşir.
@@ -556,6 +584,7 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
             closing: None,
             aspect,
             sent: None,
+            failed: 0,
             mini: false,
             want_full: false,
             scale,
@@ -589,7 +618,7 @@ unsafe fn place(hwnd: HWND) {
             s.fonts = Fonts::new(scale);
             s.scale = scale;
         }
-        (s.aspect, s.mini)
+        (shape(s), s.mini)
     }) else {
         return;
     };
@@ -638,11 +667,14 @@ unsafe fn focus(hwnd: HWND) {
     }
 }
 
-/// Uzak masaüstünün kaplayacağı alan: pencerenin içi; mini pencerede olağan pencereninki (uzaktaki pencereler
+/// Uzak masaüstünün boyutu: hesapta seçilen çözünürlük, yoksa pencerenin içi; mini pencerede olağan pencereninki (uzaktaki pencereler
 /// küçücük bir masaüstüne sıkışmasın).
 unsafe fn session_area(hwnd: HWND) -> (i32, i32) {
-    let mini = with(hwnd, |s| s.mini.then(|| (s.key.clone(), s.aspect, s.scale))).flatten();
-    if let Some((key, aspect, scale)) = mini {
+    let Some((key, mini, aspect, scale)) = with(hwnd, |s| (s.key.clone(), s.mini, s.aspect, s.scale)) else { return (800, 600) };
+    if let Some(size) = rdpopts::load(&key).size {
+        return size;
+    }
+    if mini {
         if let Some(info) = monitor_info(&key) {
             let (_, _, w, h) = macview::bottom_center(&info.rcWork, account::size(&account::rdp_id(&key)), aspect, scale);
             return (w, h);
@@ -661,6 +693,7 @@ unsafe fn connect(hwnd: HWND) {
         s.started = Instant::now();
         s.ever = false;
         s.sent = None;
+        s.failed = 0;
         (s.disp.clone(), s.ax, s.pc.clone(), s.title.clone())
     }) else {
         return;
@@ -678,7 +711,8 @@ unsafe fn connect(hwnd: HWND) {
     }
     d.set("DesktopWidth", dw);
     d.set("DesktopHeight", dh);
-    d.set("ColorDepth", 32i32);
+    let options = rdpopts::load(&pc.key());
+    d.set("ColorDepth", options.depth);
     // Denetimin kendi tam ekranında başlık ve bağlanırken gösterdiği metin.
     d.set("FullScreenTitle", title.as_str());
     d.set("ConnectingText", t("Bağlanıyor…", "Connecting…"));
@@ -689,8 +723,9 @@ unsafe fn connect(hwnd: HWND) {
         adv.set("EnableCredSspSupport", true);
         // 2: sunucu kimliği doğrulanamazsa denetim sorar (ev bilgisayarlarının kendi imzalı sertifikası).
         adv.set("AuthenticationLevel", 2i32);
-        adv.set("RedirectClipboard", true);
+        adv.set("RedirectClipboard", options.clipboard);
         adv.set("EnableAutoReconnect", true);
+        apply_options(&d, &adv, &options);
         if !pc.user.is_empty() {
             if let Some(secret) = rdp::read_password(&pc.addr, &pc.user) {
                 if let Err(e) = adv.put_secret("ClearTextPassword", &secret) {
@@ -709,6 +744,34 @@ unsafe fn connect(hwnd: HWND) {
     }
     SetTimer(hwnd, TIMER_STATUS, STATUS_MS, None);
     focus(hwnd);
+}
+
+/// Bağlanırken verilen ses, mikrofon ve bağlantı hızı. Her bağlantıda hepsi yazılır: önceki seçimden iz kalmasın.
+unsafe fn apply_options(d: &Disp, adv: &Disp, o: &Options) {
+    let mode = match o.sound {
+        Sound::Here => 0i32,
+        Sound::There => 1,
+        Sound::Off => 2,
+    };
+    if let Some(s) = d.get_disp("SecuredSettings2") {
+        s.set("AudioRedirectionMode", mode);
+    }
+    // 0x80 yazı yumuşatma, 0x100 masaüstü efektleri; 0x1 duvar kâğıdı, 0x2 pencere içeriğiyle sürükleme, 0x4 menü
+    // canlandırmaları, 0x8 temalar kapalı.
+    let (flags, kind, detect) = match o.link {
+        Link::Auto => (0i32, 0i32, true),
+        Link::Fast => (0x180, 6, false),
+        Link::Slow => (0x0F, 2, false),
+    };
+    adv.set("PerformanceFlags", flags);
+    // Yeni ayar kümeleri eski Windows'ta yok: o zaman yalnız atlanır.
+    if let Some(a) = d.get_disp("AdvancedSettings9") {
+        a.set("BandwidthDetection", detect);
+        if kind != 0 {
+            a.set("NetworkConnectionType", kind);
+        }
+        a.set("AudioCaptureRedirectionMode", o.mic);
+    }
 }
 
 /// 500 ms'de bir: `Connected` (0 kopuk, 1 bağlı, 2 bağlanıyor).
@@ -748,6 +811,7 @@ unsafe fn poll(hwnd: HWND) {
             with(hwnd, |s| {
                 s.conn = Conn::Connecting;
                 s.sent = None;
+                s.failed = 0;
             });
         }
         0 if conn != Conn::Down && started.elapsed() > GRACE => {
@@ -771,12 +835,13 @@ unsafe fn poll(hwnd: HWND) {
 /// Pencere boyutu değişti: uzak masaüstünün çözünürlüğü ve ölçeği de değişir (Windows 8.1 ve sonrası;
 /// desteklemeyen oturumda SmartSizing ölçekler).
 unsafe fn resize_session(hwnd: HWND) {
-    let Some((disp, conn, scale, sent)) = with(hwnd, |s| (s.disp.clone(), s.conn, s.scale, s.sent)) else { return };
+    let Some((disp, conn, scale, sent, options)) = with(hwnd, |s| (s.disp.clone(), s.conn, s.scale, s.sent, rdpopts::load(&s.key))) else { return };
     if conn != Conn::Connected {
         return;
     }
     let (w, h) = session_area(hwnd);
     let (w, h) = (w.clamp(200, 8192) & !1, h.clamp(200, 8192) & !1);
+    let scale = options.scale.map_or(scale, |p| p as f32 / 100.0);
     let (desktop, device) = scale_factors(scale);
     if sent == Some((w, h, desktop, device)) {
         return;
@@ -795,8 +860,18 @@ unsafe fn resize_session(hwnd: HWND) {
     if Disp(disp).call("UpdateSessionDisplaySettings", &mut args) {
         with(hwnd, |s| {
             s.sent = Some((w, h, desktop, device));
-            s.aspect = steady_aspect(s.aspect, w, h);
+            s.failed = 0;
+            if options.size.is_none() {
+                s.aspect = steady_aspect(s.aspect, w, h);
+            }
         });
+    } else if with(hwnd, |s| {
+        s.failed += 1;
+        s.failed <= RETRIES
+    }) == Some(true)
+    {
+        // Oturum daha açılıyor olabilir: birkaç kez yeniden denenir. Eski sunucu hiç kabul etmezse SmartSizing ölçekler.
+        SetTimer(hwnd, TIMER_RESIZE, RETRY_MS, None);
     }
 }
 
@@ -1205,6 +1280,14 @@ mod tests {
             for name in ["EnableCredSspSupport", "AuthenticationLevel", "RedirectClipboard", "EnableAutoReconnect", "ClearTextPassword"] {
                 println!("AdvancedSettings2.{name}: {}", if adv.id(name).is_some() { "var" } else { "YOK" });
             }
+            let adv9 = d.get_disp("AdvancedSettings9").expect("AdvancedSettings9");
+            let options = Options { link: Link::Fast, sound: Sound::There, mic: true, ..Default::default() };
+            apply_options(&d, &adv, &options);
+            assert_eq!(adv.get_i32("PerformanceFlags"), Some(0x180));
+            assert_eq!(d.get_disp("SecuredSettings2").and_then(|s| s.get_i32("AudioRedirectionMode")), Some(1));
+            assert_eq!(adv9.get_i32("NetworkConnectionType"), Some(6));
+            println!("BandwidthDetection: var={} yaz={} oku={:?}", adv9.id("BandwidthDetection").is_some(), adv9.set("BandwidthDetection", false), adv9.get("BandwidthDetection").map(|v| format!("{v:?}")));
+            assert!(matches!(adv9.get_i32("AudioCaptureRedirectionMode"), Some(v) if v != 0));
             for settings in ["SecuredSettings2"] {
                 let found = d.get_disp(settings);
                 println!("{settings}.KeyboardHookMode = {:?}", found.and_then(|s| s.get_i32("KeyboardHookMode")));

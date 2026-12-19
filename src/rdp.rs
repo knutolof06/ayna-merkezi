@@ -39,7 +39,7 @@ use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, se
 use crate::i18n::{t, tf};
 use crate::taskbar::{self, fill, hex, Canvas, WM_APP_SHOW, WM_APP_TOGGLE};
 use crate::util::{self, height, width};
-use crate::{macview, panel, rdpview, wol};
+use crate::{macview, menu, panel, rdpopts, rdpview, wol};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakMasaustu");
 const LIST_SETTING: PCWSTR = w!("RdpListesi");
@@ -1736,6 +1736,19 @@ pub fn icon_click(account: &str, moved: bool) {
     unsafe { connect_pc(&pc, false) };
 }
 
+/// Hesabın görüntü ve özellik menüsü.
+fn options_menu(owner: HWND, key: &str) {
+    let options = rdpopts::load(key);
+    let (items, changes) = rdpopts::items(&options, 1);
+    let Some(change) = menu::popup(owner, &items).and_then(|id| changes.get(id - 1).copied()) else { return };
+    let next = options.with(change);
+    if next == options {
+        return;
+    }
+    rdpopts::store(key, &next);
+    rdpview::options_changed(key, change.needs_reconnect());
+}
+
 // Görev çubuğu ikonunun sağ tık paneli (`panel`).
 
 pub fn panel_info(key: &str) -> Option<panel::Info> {
@@ -1750,7 +1763,10 @@ pub fn panel_info(key: &str) -> Option<panel::Info> {
         },
         connected: rdpview::is_live(key),
         open: t("Bağlan", "Connect"),
-        extra: Some(t("Hesap ekle", "Add account")),
+        extras: vec![
+            panel::Extra { label: t("Görüntü ve özellikler…", "Display and features…"), menu: true },
+            panel::Extra { label: t("Hesap ekle", "Add account"), menu: false },
+        ],
     })
 }
 
@@ -1778,7 +1794,8 @@ pub fn panel_act(key: &str, a: panel::Act) {
             open();
             rdpview::toggle_mini(key);
         }
-        panel::Act::Extra => open_setup(None),
+        panel::Act::Extra(0) => options_menu(panel::window(), key),
+        panel::Act::Extra(_) => open_setup(None),
     }
 }
 

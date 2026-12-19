@@ -226,7 +226,7 @@ impl Extra {
     pub fn start_recording(&self, size: (u16, u16)) {
         let mut slot = self.recorder.lock().unwrap();
         if slot.is_none() {
-            let path = capture_path(true);
+            let path = capture_path("Mac", true);
             *self.recorded_size.lock().unwrap() = Some(size);
             *slot = Some((Recorder::start(path.clone(), size), path));
         }
@@ -288,7 +288,7 @@ impl Extra {
         let busy = crate::transfer::Busy::new();
         FINISHING.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
-            let path = capture_path(true);
+            let path = capture_path("Mac", true);
             let saved = cut.write(&path);
             if let Err(e) = &saved {
                 util::log(&format!("Son 30 saniye kaydedilemedi: {e}"));
@@ -376,7 +376,7 @@ impl Extra {
                 }
                 let (me, png) = (self.clone(), m[1..].to_vec());
                 std::thread::spawn(move || {
-                    let path = capture_path(false);
+                    let path = capture_path("Mac", false);
                     if !png.starts_with(b"\x89PNG\r\n\x1a\n") || std::fs::write(&path, &png).is_err() {
                         me.say(notify, saved_text(false, &path, false));
                         return;
@@ -415,13 +415,16 @@ pub fn saved_text(ok: bool, path: &std::path::Path, video: bool) -> String {
     }
 }
 
-/// `Videolar\Ayna\Mac 2026-12-06 14.03.22.mp4` (ya da Resimler, .png).
-fn capture_path(video: bool) -> PathBuf {
+/// `Videolar\Ayna\Mac 2026-12-06 14.03.22.mp4` (ya da Resimler, .png). `who`: ekranın adı (dosya adına uymayan
+/// karakterler atılır).
+pub fn capture_path(who: &str, video: bool) -> PathBuf {
+    let who: String = who.chars().filter(|c| !c.is_control() && !r#"<>:"/\|?*"#.contains(*c)).take(40).collect();
     let dir = util::media_dir(video).join("Ayna");
     let _ = std::fs::create_dir_all(&dir);
     let n = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let name = format!(
-        "Mac {:04}-{:02}-{:02} {:02}.{:02}.{:02}.{}",
+        "{} {:04}-{:02}-{:02} {:02}.{:02}.{:02}.{}",
+        if who.trim().is_empty() { "Ayna" } else { who.trim() },
         n.wYear,
         n.wMonth,
         n.wDay,

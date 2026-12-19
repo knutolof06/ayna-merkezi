@@ -2437,13 +2437,17 @@ pub fn panel_info() -> panel::Info {
         connected: connected(),
         open: t("Mac ekranını aç", "Open Mac screen"),
         // Çoklu ekran kipinde, ek monitördeki ikondan: bu monitörü Mac'e ekle/kaldır.
-        extra: screen.map(|on| {
-            if on {
-                t("Bu monitörü Mac'ten kaldır", "Remove this monitor from the Mac")
-            } else {
-                t("Bu monitörü Mac'e ekle", "Add this monitor to the Mac")
-            }
-        }),
+        extras: screen
+            .map(|on| {
+                let label = if on {
+                    t("Bu monitörü Mac'ten kaldır", "Remove this monitor from the Mac")
+                } else {
+                    t("Bu monitörü Mac'e ekle", "Add this monitor to the Mac")
+                };
+                panel::Extra { label, menu: false }
+            })
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -2458,7 +2462,7 @@ pub fn panel_act(a: panel::Act) {
         panel::Act::Connection => open(),
         panel::Act::Full => toggle_look(Look::Full),
         panel::Act::Mini => toggle_look(Look::Mini),
-        panel::Act::Extra => {
+        panel::Act::Extra(_) => {
             if let Some((_, m)) = macscreens::anchor_screen() {
                 macscreens::set_monitor_enabled(&m.name, !macscreens::monitor_enabled(&m.name));
             }

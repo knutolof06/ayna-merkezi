@@ -11,7 +11,10 @@
 //!   Anahtarlar: istemci→sunucu `keys[0..32]`, sunucu→istemci `keys[32..64]`.
 //! - Oturum: birincil monitör (`pccapture`) H.264 ile gider; fare ve klavye bu masaüstüne verilir. Tuşlar Mac
 //!   tuş kodu olarak gelir (`mac::mac_keycode`); burada tersine çevrilir (Ctrl→Cmd çevirisi de geri döner).
-//! - Oturum sürerken ekranın üstünde "… bu bilgisayarı görüyor" şeridi ve "Bağlantıyı kes" düğmesi durur.
+//! - Oturum sürerken ekranın üst ortasında "● … görüyor" göstergesi, saat yanında simge durur (`pcnotice`).
+//! - Güven politikası: eşleşilen cihaz ya her bağlantıda sorulur (varsayılan) ya da kimliğini kanıtlayınca
+//!   sorusuz bağlanır (onay penceresindeki kutucuk ya da Ayarlar).
+//! - Kilit ekranı ve güvenli masaüstü (UAC) oturumu düşürmez: durum `MSG_PC_STATE` ile bildirilir, girdi verilmez.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,15 +29,19 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
+use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::Input::{GetCurrentInputMessageSource, IMO_INJECTED, INPUT_MESSAGE_SOURCE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE, VK_RETURN, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::crypto::{self, ct_eq, hex, unhex, Aead, EcdhKey};
 use crate::i18n::{self, tf};
-use crate::mac::{self, clean_name, MSG_KEY, MSG_MOUSE_BUTTON, MSG_MOUSE_MOVE, MSG_SCROLL};
+use crate::mac::{self, clean_name, MSG_KEY, MSG_MOUSE_BUTTON, MSG_MOUSE_MOVE, MSG_PC_STATE, MSG_SCROLL};
 use crate::pccapture::{self, Capture, Encoder, Frame, PointerShape};
+use crate::pcnotice;
 use crate::util::{self, rgb, wide};
 
 /// UDP (bulma) ve TCP (oturum) bağlantı noktası: Mac ajanınınkiyle (21130) çakışmasın.
@@ -70,6 +77,8 @@ const MAX_IN_FRAME: usize = 65_536;
 const MAX_LINE: usize = 1024;
 /// Görüntünün en uzun kenarı ve kare hızı (Mac'in varsayılanı).
 const MAX_EDGE: u32 = 1920;
+/// Yakalanan monitör (`pccapture` sırası; 0 birincil).
+const MONITOR: usize = 0;
 const FPS: u32 = 60;
 const FRAME_WAIT_MS: u32 = 16;
 /// Ekran durunca son kare bu süre sonra bir kez daha kodlanır: istemcinin çözücüsü kareyi bir sonraki
@@ -85,13 +94,11 @@ const MAX_TRUSTED: usize = 32;
 const SUSPEND_FOR: Duration = Duration::from_secs(600);
 /// Onay penceresinde "İzin ver" bu süre pasif (yazı yazan kullanıcı yanlışlıkla onaylamasın).
 const ALLOW_DELAY_MS: u32 = 1500;
-/// Şeridin gösterildiğini arayüz iş parçacığı bu sürede teyit etmezse oturum açılmaz.
-const BANNER_CONFIRM_MS: u32 = 3000;
-
-/// Arayüz iş parçacığına (şerit penceresi): WPARAM `BANNER_*`.
-const WM_APP_PCHOST: u32 = WM_APP + 80;
-const BANNER_SHOW: usize = 1;
-const BANNER_HIDE: usize = 2;
+/// Ekran bu süre yakalanamazsa (kilit ya da güvenli masaüstü de değilse) karşı tarafa söylenir.
+const LOST_AFTER: Duration = Duration::from_secs(3);
+/// Güvenli masaüstü denetimi ve yönetici penceresi denetimi bundan sık yapılmaz.
+const DESKTOP_EVERY: Duration = Duration::from_millis(200);
+const ELEVATED_EVERY: Duration = Duration::from_millis(300);
 
 // ---------------------------------------------------------------------------------------------
 // Ayarlar (testte kayıt defteri yerine bellek: testler kullanıcının ayarlarına dokunmasın)
@@ -170,7 +177,6 @@ pub fn enabled() -> bool {
 }
 
 /// Ayarı değiştirir: açılınca dinlemeye başlar, kapanınca dinleyiciler ve süren oturum biter.
-#[allow(dead_code)] // Ayarlar arayüzü sonra bağlanacak.
 pub fn set_enabled(on: bool) {
     store::set_flag(ENABLED_SETTING, on);
     ENABLED.store(if on { 2 } else { 1 }, Ordering::SeqCst);
@@ -227,7 +233,11 @@ fn is_hex(s: &str, len: usize) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Güvenilen cihazlar (`PcGuvenilir`: satır başına `<cihaz> <anahtar> <ip> <ad…>`)
+// Güvenilen cihazlar (`PcGuvenilir`: satır başına `<cihaz> <anahtar> <ip>[/sorusuz] <ad…>`)
+
+/// Adresin ekinde durur: ad karşı taraftan geldiğinden politika adla karışabilecek bir yere yazılmaz. Eki olmayan
+/// (eski) kayıt "her seferinde sor" okunur; eski sürüm ekli satırı atlar, yani cihazı yeniden sorar.
+const AUTO_SUFFIX: &str = "/sorusuz";
 
 #[derive(Clone, Debug, PartialEq)]
 struct Trusted {
@@ -235,6 +245,8 @@ struct Trusted {
     token: Vec<u8>,
     ip: Ipv4Addr,
     name: String,
+    /// Kimliğini kanıtlayınca sorusuz bağlanır; değilse her bağlantıda sorulur.
+    auto: bool,
 }
 
 /// Bozuk satırlar atlanır (elle değiştirilmiş kayıt oturumu açtırmasın, çökertmesin).
@@ -244,12 +256,14 @@ fn parse_trusted(text: &str) -> Vec<Trusted> {
             let mut p = line.splitn(4, ' ');
             let id = p.next()?;
             let token = unhex(p.next()?).filter(|t| t.len() == 32)?;
-            let ip = p.next()?.parse().ok()?;
+            let address = p.next()?;
+            let (address, auto) = address.strip_suffix(AUTO_SUFFIX).map_or((address, false), |a| (a, true));
+            let ip = address.parse().ok()?;
             if !is_hex(id, 32) {
                 return None;
             }
             let name = clean_name(p.next().unwrap_or("")).trim().to_string();
-            Some(Trusted { id: id.to_string(), token, ip, name: if name.is_empty() { "Windows".into() } else { name } })
+            Some(Trusted { id: id.to_string(), token, ip, name: if name.is_empty() { "Windows".into() } else { name }, auto })
         })
         .take(MAX_TRUSTED)
         .collect()
@@ -257,7 +271,7 @@ fn parse_trusted(text: &str) -> Vec<Trusted> {
 
 fn format_trusted(list: &[Trusted]) -> String {
     list.iter()
-        .map(|d| format!("{} {} {} {}", d.id, hex(&d.token), d.ip, clean_name(&d.name).trim()))
+        .map(|d| format!("{} {} {}{} {}", d.id, hex(&d.token), d.ip, if d.auto { AUTO_SUFFIX } else { "" }, clean_name(&d.name).trim()))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -335,13 +349,26 @@ fn save_trusted(list: &[Trusted]) {
     }
 }
 
+/// Listeyi oku-değiştir-yaz tek kilit altında: o sırada unutulan bir cihaz eski kopyayla geri gelmesin.
+fn edit_trusted(f: impl FnOnce(&mut Vec<Trusted>)) {
+    static EDIT: Mutex<()> = Mutex::new(());
+    let _one = lock(&EDIT);
+    let before = trusted();
+    let mut list = before.clone();
+    f(&mut list);
+    if list != before {
+        save_trusted(&list);
+    }
+}
+
 /// Cihazı (yeniden) güvenilenlere ekler; aynı kimliğin eski kaydı yenisiyle değişir.
 fn remember(device: Trusted) {
-    let mut list: Vec<Trusted> = trusted().into_iter().filter(|d| d.id != device.id).collect();
-    list.push(device);
-    let extra = list.len().saturating_sub(MAX_TRUSTED);
-    list.drain(..extra);
-    save_trusted(&list);
+    edit_trusted(|list| {
+        list.retain(|d| d.id != device.id);
+        list.push(device);
+        let extra = list.len().saturating_sub(MAX_TRUSTED);
+        list.drain(..extra);
+    });
 }
 
 /// Yerelde kesilen güvenilen cihazlar: süre dolana dek SAME yerine onay sorulur.
@@ -361,16 +388,39 @@ fn suspended(id: &str) -> bool {
     s.iter().any(|(i, _)| i == id)
 }
 
-/// Güvenilen cihazlar: (kimlik, ad, adres). Ayarlar arayüzü için.
-#[allow(dead_code)]
-pub fn trusted_devices() -> Vec<(String, String, String)> {
-    trusted().into_iter().map(|d| (d.id, d.name, d.ip.to_string())).collect()
+/// Ayarlar'da gösterilen güvenilen cihaz.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    /// Son bağlandığı adres.
+    pub ip: String,
+    /// Sorusuz bağlanır (değilse her seferinde sorulur).
+    pub auto: bool,
+}
+
+pub fn trusted_devices() -> Vec<Device> {
+    trusted().into_iter().map(|d| Device { id: d.id, name: d.name, ip: d.ip.to_string(), auto: d.auto }).collect()
+}
+
+/// Güvenilen cihazın politikası: sorusuz mu, her seferinde mi sorulsun. Süren oturuma dokunmaz.
+pub fn set_auto(id: &str, auto: bool) {
+    edit_trusted(|list| {
+        if let Some(d) = list.iter_mut().find(|d| d.id == id) {
+            d.auto = auto;
+        }
+    });
+}
+
+/// Soru sorulmadan açılır mı: cihaz kimliğini (256 bit anahtarla HMAC) kanıtladı, "Sorusuz" seçili ve yerelde yeni
+/// kesilmedi. Adres değişmesi sormaya yol açmaz.
+fn connects_silently(known: Option<&Trusted>, authenticated: bool, suspended: bool) -> bool {
+    authenticated && !suspended && known.is_some_and(|k| k.auto)
 }
 
 /// Cihazın güvenini kaldırır; bağlıysa oturumu da biter.
 pub fn forget(id: &str) {
-    let list: Vec<Trusted> = trusted().into_iter().filter(|d| d.id != id).collect();
-    save_trusted(&list);
+    edit_trusted(|list| list.retain(|d| d.id != id));
     if let Some(a) = lock(&ACTIVE).as_ref().filter(|a| a.id == id) {
         a.stop.store(true, Ordering::SeqCst);
     }
@@ -528,6 +578,11 @@ impl Limits {
         true
     }
 
+    /// Kullanıcı bu adresi son 10 dk içinde reddetti.
+    fn refused(&self, ip: Ipv4Addr, now: Instant) -> bool {
+        self.denied.get(&ip).is_some_and(|until| *until > now)
+    }
+
     /// Soru kapandı; kullanıcı açıkça reddettiyse adres 10 dk sorulmaz.
     fn asked(&mut self, ip: Ipv4Addr, denied: bool, now: Instant) {
         self.asking = false;
@@ -603,6 +658,16 @@ struct Active {
     id: String,
     name: String,
     stop: Arc<AtomicBool>,
+    since: Instant,
+}
+
+/// Bu bilgisayarı gören cihaz (`pcnotice` için).
+#[derive(Clone, Debug)]
+pub struct Viewer {
+    pub serial: u64,
+    pub id: String,
+    pub name: String,
+    pub since: Instant,
 }
 
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
@@ -617,7 +682,7 @@ fn may_start(id: &str, authenticated: bool) -> bool {
 }
 
 /// Oturumu kaydeder. `may_start`, ayar ve dinleyici kuşağı aynı kilit altında denetlenir (arada ayar kapanır
-/// ya da başka oturum açılırsa yarış olmasın). Ardından şerit gösterilir; arayüz iş parçacığı göstermeyi teyit
+/// ya da başka oturum açılırsa yarış olmasın). Ardından gösterge (hap) gösterilir; arayüz iş parçacığı göstermeyi teyit
 /// etmezse oturum açılmaz (uyarısız kontrol olmasın). Hata: istemciye gidecek yanıt.
 fn activate(id: &str, name: &str, authenticated: bool, gen: u32) -> Result<(u64, Arc<AtomicBool>), &'static str> {
     let stop = Arc::new(AtomicBool::new(false));
@@ -631,19 +696,33 @@ fn activate(id: &str, name: &str, authenticated: bool, gen: u32) -> Result<(u64,
             return Err("AYNA2 BUSY");
         }
         // Aynı cihaz yeniden bağlandı: eski oturum biter.
-        if let Some(old) = a.replace(Active { serial, id: id.to_string(), name: name.to_string(), stop: stop.clone() }) {
+        if let Some(old) = a.replace(Active { serial, id: id.to_string(), name: name.to_string(), stop: stop.clone(), since: Instant::now() }) {
             old.stop.store(true, Ordering::SeqCst);
         }
     }
-    if !banner_confirmed(serial) {
-        util::log("PC paylaşımı: uyarı şeridi gösterilemedi; oturum açılmadı.");
+    if !indicator_confirmed(serial) {
+        util::log("PC paylaşımı: gösterge gösterilemedi; oturum açılmadı.");
         deactivate(serial);
         return Err("AYNA2 OFF");
     }
     Ok((serial, stop))
 }
 
-/// Oturum kaydını (hâlâ bu oturumunsa) kaldırır, şeridi indirir.
+/// Göstergeyi yakalanacak monitörde gösterttirir ve göründüğünü bekler.
+fn indicator_confirmed(serial: u64) -> bool {
+    #[cfg(test)]
+    match INDICATOR.load(Ordering::SeqCst) {
+        1 => return true,
+        2 => return false,
+        _ => {}
+    }
+    if let Some(m) = pccapture::monitors().ok().and_then(|m| m.into_iter().nth(MONITOR)) {
+        pcnotice::set_monitor(m.rect);
+    }
+    pcnotice::confirmed(serial)
+}
+
+/// Oturum kaydını (hâlâ bu oturumunsa) kaldırır, göstergeyi ve simgeyi indirir.
 fn deactivate(serial: u64) {
     {
         let mut a = lock(&ACTIVE);
@@ -651,11 +730,11 @@ fn deactivate(serial: u64) {
             *a = None;
         }
     }
-    post_banner(BANNER_HIDE);
+    pcnotice::ended();
 }
 
-/// Bu bilgisayardaki kullanıcı oturumu kesti (şeritteki düğme): o cihaz 10 dk boyunca kimliğini kanıtlasa
-/// da yeniden sorulur.
+/// Bu bilgisayardaki kullanıcı oturumu kesti: o cihaz 10 dk boyunca kimliğini kanıtlasa, "Sorusuz" olsa da
+/// yeniden sorulur.
 pub fn disconnect() {
     if let Some(a) = lock(&ACTIVE).as_ref() {
         suspend(&a.id);
@@ -670,6 +749,24 @@ fn stop_active() {
     }
 }
 
+/// Göstergesi kaybolan oturum biter (hâlâ oysa).
+pub fn stop_viewer(serial: u64) {
+    if let Some(a) = lock(&ACTIVE).as_ref().filter(|a| a.serial == serial) {
+        a.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+pub fn viewer() -> Option<Viewer> {
+    lock(&ACTIVE).as_ref().map(|a| Viewer { serial: a.serial, id: a.id.clone(), name: a.name.clone(), since: a.since })
+}
+
+/// İşlenen fare iletisini bu bilgisayara bağlı olan karşı taraf mı üretti: kendi onayını ya da sorusuz bağlanmayı
+/// kendisi veremesin.
+pub fn clicked_remotely() -> bool {
+    let mut source = INPUT_MESSAGE_SOURCE::default();
+    viewer().is_some() && unsafe { GetCurrentInputMessageSource(&mut source) }.is_ok() && source.originId == IMO_INJECTED
+}
+
 /// Bağlı cihazın adı.
 pub fn active_name() -> Option<String> {
     lock(&ACTIVE).as_ref().map(|a| a.name.clone())
@@ -678,11 +775,9 @@ pub fn active_name() -> Option<String> {
 // ---------------------------------------------------------------------------------------------
 // Başlatma
 
-/// Arayüz iş parçacığında, uygulama açılırken: şerit penceresi kurulur; ayar açıksa dinlemeye başlanır.
+/// Arayüz iş parçacığında, uygulama açılırken: gösterge kurulur; ayar açıksa dinlemeye başlanır.
 pub fn start() {
-    unsafe {
-        create_banner();
-    }
+    pcnotice::create();
     if enabled() {
         launch();
     }
@@ -901,7 +996,7 @@ fn send_line(w: &mut TcpStream, s: &str) -> Result<(), String> {
     w.write_all(format!("{s}\n").as_bytes()).map_err(|e| e.to_string())
 }
 
-/// Onaylanan (ve `ACTIVE`'e kaydedilip şeridi gösterilen) oturum.
+/// Onaylanan (ve `ACTIVE`'e kaydedilip göstergesi gösterilen) oturum.
 struct Granted {
     name: String,
     ip: Ipv4Addr,
@@ -957,28 +1052,54 @@ fn handshake(reader: &mut BufReader<TcpStream>, writer: &mut TcpStream, ip: Ipv4
     if !may_start(&hello.id, authenticated) {
         return refuse(writer, "AYNA2 BUSY", "başka oturum sürüyor");
     }
+    let silent = connects_silently(known.as_ref(), authenticated, suspended(&hello.id));
     let (token, kind) = match &known {
-        // Yerelde kesilen cihaz bir süre kimliğini kanıtlasa da sorulur.
-        Some(k) if authenticated && k.ip == ip && !suspended(&hello.id) => (k.token.clone(), "SAME"),
+        Some(k) if silent => {
+            util::log(&format!("PC paylaşımı: {name} ({ip}) sorusuz bağlanıyor (güvenilen cihaz)."));
+            (k.token.clone(), "SAME")
+        }
         _ => {
             send_line(writer, "AYNA2 WAIT")?;
             let ask = Ask { name: name.clone(), ip, id: hello.id.clone(), sas, known: known.clone(), authenticated };
-            if !ask_user(&ask, writer, gen) {
-                return refuse(writer, "AYNA2 DENY", "onay verilmedi");
-            }
+            let auto = match ask_user(&ask, writer, gen) {
+                Answer::Allow { trust } => trust,
+                // Sık soruldu: kimliğini kanıtlayan cihaz (Wi-Fi kopup geldi) reddedilmiş sayılmaz, az sonra yine dener.
+                Answer::Later if authenticated => return refuse(writer, "AYNA2 BUSY", "soru sınırı; yeniden denenecek"),
+                Answer::Later | Answer::Deny => return refuse(writer, "AYNA2 DENY", "onay verilmedi"),
+            };
             let token = match (&known, authenticated) {
                 (Some(k), true) => k.token.clone(),
                 _ => derive(&shared, &t, "token", 32).ok_or("anahtar türetilemedi")?,
             };
-            remember(Trusted { id: hello.id.clone(), token: token.clone(), ip, name: name.clone() });
+            remember(Trusted { id: hello.id.clone(), token: token.clone(), ip, name: name.clone(), auto });
+            if auto {
+                // "Bir daha sorma" denildi: önceki "Bağlantıyı kes" artık beklemez.
+                lock(&SUSPENDED).retain(|(i, _)| *i != hello.id);
+            }
             (token, if authenticated { "SAME" } else { "NEW" })
         }
     };
     let ok = proof(&token, &format!("ok|{t}")).ok_or("imza hesaplanamadı")?;
     let (serial, stop) = match activate(&hello.id, &name, authenticated, gen) {
         Ok(a) => a,
-        Err(reply) => return refuse(writer, reply, "oturum açılamadı (meşgul, kapalı ya da şerit yok)"),
+        Err(reply) => return refuse(writer, reply, "oturum açılamadı (meşgul, kapalı ya da gösterge yok)"),
     };
+    // Arada unutulan (ya da sorusuzluğu kaldırılan, yerelde kesilen) cihaz içeri girmesin: `forget` önce listeyi
+    // yazar sonra etkin oturumu durdurur, burada önce oturum kaydedilir sonra listeye bakılır.
+    let now = trusted().into_iter().find(|d| d.id == hello.id);
+    if now.is_none() || (silent && !connects_silently(now.as_ref(), true, suspended(&hello.id))) {
+        deactivate(serial);
+        return refuse(writer, "AYNA2 DENY", "güven bu sırada kaldırıldı");
+    }
+    if silent {
+        // Ayarlar'da son adres ve ad görünsün.
+        edit_trusted(|list| {
+            if let Some(d) = list.iter_mut().find(|d| d.id == hello.id) {
+                d.ip = ip;
+                d.name = name.clone();
+            }
+        });
+    }
     if let Err(e) = send_line(writer, &format!("AYNA2 OK {kind} {ok}")) {
         deactivate(serial);
         return Err(e);
@@ -998,22 +1119,42 @@ struct Ask {
     authenticated: bool,
 }
 
-/// Testte soru sorulmadan onaylanır (`cfg(test)` dışında yok).
+enum Answer {
+    /// `trust`: "Bu cihaza güven, bir daha sorma" işaretlendi.
+    Allow { trust: bool },
+    Deny,
+    /// Sorulmadı: soru sınırı.
+    Later,
+}
+
+/// Testte soru sorulmadan onaylanır (`cfg(test)` dışında yok); `TRUST`: kutucuk işaretli sayılır.
 #[cfg(test)]
 static AUTO_APPROVE: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static TRUST: AtomicBool = AtomicBool::new(false);
+/// Testte göstergenin yanıtı: 0 gerçek, 1 göründü, 2 gösterilemedi.
+#[cfg(test)]
+static INDICATOR: AtomicU8 = AtomicU8::new(0);
 
-/// Yalnız testte (istemcinin uçtan uca testi, `mac.rs`): sunucu 127.0.0.1'de açılır; onay ve şerit teyidi
+/// Yalnız testte (istemcinin uçtan uca testi, `mac.rs`): sunucu 127.0.0.1'de açılır; onay ve gösterge teyidi
 /// kendiliğinden, ayarlar bellekte (`store`; kayıt defterine yazılmaz). Bağlantı noktası döner.
 #[cfg(test)]
 pub(crate) fn loopback_for_tests() -> u16 {
     store::set_flag(ENABLED_SETTING, true);
     ENABLED.store(2, Ordering::SeqCst);
     AUTO_APPROVE.store(true, Ordering::SeqCst);
+    INDICATOR.store(1, Ordering::SeqCst);
     let listener = TcpListener::bind("127.0.0.1:0").expect("127.0.0.1'de dinlenemedi");
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     let gen = GENERATION.load(Ordering::SeqCst);
     std::thread::spawn(move || serve(listener, gen));
     port
+}
+
+/// Sorular arası süre testte beklenmez.
+#[cfg(test)]
+pub(crate) fn forget_limits_for_tests() {
+    *limits() = Limits::default();
 }
 
 /// Bağlantı kapandı ya da istemci onaydan önce veri gönderdi mi (Mac: o zaman kapatır).
@@ -1030,17 +1171,22 @@ fn peer_gone(stream: &TcpStream) -> bool {
     gone
 }
 
-/// Yeni (ya da kimliğini kanıtlayamayan, ya da adresi değişen) cihaz için bu bilgisayarda sorar. Soru ayrı
-/// iş parçacığında (kendi ileti döngüsüyle) açılır; bağlantı koparsa ya da süre dolarsa kapatılır.
-fn ask_user(ask: &Ask, stream: &TcpStream, gen: u32) -> bool {
-    if !limits().may_ask(ask.ip, Instant::now()) {
-        log_peer(ask.ip, &format!("PC paylaşımı: {} için soru sınırı (reddedildi ya da sık soruldu).", ask.ip));
-        return false;
+/// Sorusuz bağlanmayan her cihaz için bu bilgisayarda sorar. Soru ayrı iş parçacığında (kendi ileti döngüsüyle)
+/// açılır; bağlantı koparsa ya da süre dolarsa kapatılır.
+fn ask_user(ask: &Ask, stream: &TcpStream, gen: u32) -> Answer {
+    {
+        let (mut l, now) = (limits(), Instant::now());
+        if !l.may_ask(ask.ip, now) {
+            let refused = l.refused(ask.ip, now);
+            drop(l);
+            log_peer(ask.ip, &format!("PC paylaşımı: {} için soru sınırı (reddedildi ya da sık soruldu).", ask.ip));
+            return if refused { Answer::Deny } else { Answer::Later };
+        }
     }
     #[cfg(test)]
     if AUTO_APPROVE.load(Ordering::SeqCst) {
         limits().asked(ask.ip, false, Instant::now());
-        return true;
+        return Answer::Allow { trust: TRUST.load(Ordering::SeqCst) };
     }
     let text = question(ask);
     let title = i18n::t("Ayna: bağlantı isteği", "Ayna: connection request").to_string();
@@ -1074,17 +1220,25 @@ fn ask_user(ask: &Ask, stream: &TcpStream, gen: u32) -> bool {
     };
     // Bağlantı yanıttan önce koptuysa yanıt geçersiz (istemci çoktan vazgeçti).
     let answer = answer.filter(|_| !peer_gone(stream));
-    limits().asked(ask.ip, answer == Some(false), Instant::now());
-    util::log(&format!("PC paylaşımı: {} ({}) için onay: {}", ask.name, ask.ip, match answer {
-        Some(true) => "verildi",
-        Some(false) => "reddedildi",
-        None => "yanıtsız",
-    }));
-    answer == Some(true)
+    limits().asked(ask.ip, matches!(answer, Some(Reply { allow: false, .. })), Instant::now());
+    let (answer, how) = match answer {
+        Some(Reply { allow: true, trust: true }) => (Answer::Allow { trust: true }, "verildi, bir daha sorulmayacak"),
+        Some(Reply { allow: true, .. }) => (Answer::Allow { trust: false }, "verildi"),
+        Some(_) => (Answer::Deny, "reddedildi"),
+        None => (Answer::Deny, "yanıtsız"),
+    };
+    util::log(&format!("PC paylaşımı: {} ({}) için onay: {how}", ask.name, ask.ip));
+    answer
 }
 
+/// Kimliğini kanıtlayan cihazda kod karşılaştırması istenmez (eşleşme zaten kurulu), yalnız izin sorulur.
 fn question(ask: &Ask) -> String {
     let head = match (&ask.known, ask.authenticated) {
+        (Some(k), true) if k.ip == ask.ip => tf(
+            "Daha önce eşleştiğiniz “{}” ({}) bu bilgisayarın ekranını görmek, fare ve klavyeyle kontrol etmek istiyor. Kimliği doğrulandı.",
+            "“{}” ({}), which you paired before, wants to see this computer's screen and control it with the mouse and keyboard. Its identity is verified.",
+            &[&ask.name, &ask.ip],
+        ),
         (Some(k), true) => tf(
             "Güvenilen “{}” yeni bir adresten bağlanıyor: {} (önceden {}).",
             "The trusted “{}” is connecting from a new address: {} (previously {}).",
@@ -1096,17 +1250,21 @@ fn question(ask: &Ask) -> String {
             &[&ask.name, &ask.ip, &k.name],
         ),
         (None, _) => tf(
-            "“{}” ({}) bu bilgisayarın ekranını görmek, fare ve klavyeyle kontrol etmek istiyor. İzin verirseniz güvenilen cihazlara eklenir.",
-            "“{}” ({}) wants to see this computer's screen and control it with the mouse and keyboard. If you allow it, it is added to the trusted devices.",
+            "“{}” ({}) bu bilgisayarın ekranını görmek, fare ve klavyeyle kontrol etmek istiyor. İzin verirseniz eşleşir; kutuyu işaretlemezseniz her bağlantıda yeniden sorulur.",
+            "“{}” ({}) wants to see this computer's screen and control it with the mouse and keyboard. If you allow it, it is paired; unless you tick the box, you are asked again for every connection.",
             &[&ask.name, &ask.ip],
         ),
     };
     let suffix: String = ask.id.chars().skip(ask.id.len().saturating_sub(6)).collect::<String>().to_uppercase();
-    let tail = tf(
-        "Diğer bilgisayarda görünen kod bununla aynı olmalı:\n{}\n\nCihaz: …{}\n\nİzin verilsin mi?",
-        "The code shown on the other computer must match:\n{}\n\nDevice: …{}\n\nAllow?",
-        &[&ask.sas, &suffix],
-    );
+    let tail = if ask.authenticated {
+        tf("Cihaz: …{}\n\nİzin verilsin mi?", "Device: …{}\n\nAllow?", &[&suffix])
+    } else {
+        tf(
+            "Diğer bilgisayarda görünen kod bununla aynı olmalı:\n{}\n\nCihaz: …{}\n\nİzin verilsin mi?",
+            "The code shown on the other computer must match:\n{}\n\nDevice: …{}\n\nAllow?",
+            &[&ask.sas, &suffix],
+        )
+    };
     format!("{head}\n\n{tail}")
 }
 
@@ -1162,11 +1320,18 @@ struct Ctx {
     cursor_dirty: AtomicBool,
     /// Yakalanan monitörün sanal masaüstündeki yeri (fare konumu için).
     monitor: Mutex<RECT>,
+    /// Karşı tarafa en son bildirilen ekran durumu (`Screen`).
+    screen: AtomicU8,
 }
 
 impl Ctx {
     fn alive(&self) -> bool {
         !self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Kilit ekranı ya da güvenli masaüstü açık: girdi verilmez.
+    fn blocked(&self) -> bool {
+        pcnotice::locked() || [Screen::Locked as u8, Screen::Secure as u8].contains(&self.screen.load(Ordering::SeqCst))
     }
 }
 
@@ -1177,7 +1342,7 @@ enum End {
     Local,
 }
 
-/// Şerit gösterilip `ACTIVE`'e kaydedildikten sonra (`activate`) çalışır.
+/// Gösterge gösterilip `ACTIVE`'e kaydedildikten sonra (`activate`) çalışır.
 fn session(mut reader: BufReader<TcpStream>, writer: TcpStream, g: Granted) {
     let (serial, stop) = (g.serial, g.stop.clone());
     let (Some(mut rx_aead), Some(tx_aead)) = (Aead::new(&g.rx), Aead::new(&g.tx)) else {
@@ -1195,6 +1360,7 @@ fn session(mut reader: BufReader<TcpStream>, writer: TcpStream, g: Granted) {
         local_cursor: AtomicBool::new(false),
         cursor_dirty: AtomicBool::new(false),
         monitor: Mutex::new(RECT::default()),
+        screen: AtomicU8::new(Screen::Open as u8),
     });
     let (tx, out) = mpsc::channel::<Vec<u8>>();
     let w_ctx = ctx.clone();
@@ -1248,6 +1414,7 @@ fn read_full(reader: &mut BufReader<TcpStream>, buf: &mut [u8], ctx: &Ctx, last_
 
 fn read_loop(reader: &mut BufReader<TcpStream>, aead: &mut Aead, ctx: &Ctx, tx: &Sender<Vec<u8>>, input: &mut Input) -> End {
     let mut last_data = Instant::now();
+    let mut elevated = ElevatedHint::default();
     loop {
         let mut len = [0u8; 4];
         if let Err(e) = read_full(reader, &mut len, ctx, &mut last_data) {
@@ -1267,6 +1434,12 @@ fn read_loop(reader: &mut BufReader<TcpStream>, aead: &mut Aead, ctx: &Ctx, tx: 
             return End::Peer;
         };
         let Some(&kind) = plain.first() else { continue };
+        // Kilitliyken (ya da UAC sorusunda) bırakılan tuş buraya ulaşmadı: dönünce basılı kalmasın. İstemci en geç
+        // 2 sn'de bir yoklar.
+        let blocked = ctx.blocked();
+        if input.stale && !blocked {
+            input.release_all();
+        }
         match kind {
             MSG_PING if plain.len() >= 9 => {
                 let mut m = vec![MSG_PONG];
@@ -1289,8 +1462,18 @@ fn read_loop(reader: &mut BufReader<TcpStream>, aead: &mut Aead, ctx: &Ctx, tx: 
             // Fare/klavye; tanınmayan iletiler (pano, dosya, ek ekran, ses …) bu sunucuda yok sayılır.
             _ => {
                 if let Some(ev) = parse_input(&plain) {
+                    if blocked {
+                        input.stale = true;
+                        continue;
+                    }
+                    let press = matches!(ev, InputEvent::Button { down: true, .. } | InputEvent::Key { down: true, .. });
                     let monitor = *lock(&ctx.monitor);
                     input.apply(ev, monitor);
+                    if press && elevated.due(Instant::now()) && input_out_of_reach() {
+                        elevated.told = true;
+                        util::log("PC paylaşımı: öndeki pencere yönetici izniyle çalışıyor; uzaktan girdi ulaşmıyor.");
+                        let _ = tx.send(vec![MSG_PC_STATE, PC_NOTICE, NOTICE_ELEVATED]);
+                    }
                 }
             }
         }
@@ -1356,8 +1539,98 @@ fn bitrate(w: u32, h: u32) -> u32 {
     (w as u64 * h as u64 * 5).clamp(2_000_000, 16_000_000) as u32
 }
 
-/// Ekranı yakalar ve kodlar. Güvenli masaüstünde (UAC, kilit ekranı) yakalama durursa oturum sürer:
-/// istemcide son kare kalır, yakalama saniyede bir yeniden denenir.
+/// `MSG_PC_STATE` [ne][değer]: `PC_SCREEN` ekran durumu (`Screen`), `PC_NOTICE` tek seferlik ipucu. Eski istemci
+/// iletiyi yok sayar; görüntüsü kilit boyunca donar.
+pub const PC_SCREEN: u8 = 0;
+pub const PC_NOTICE: u8 = 1;
+/// Öndeki pencere yönetici izniyle çalışıyor: girdi ulaşmaz.
+pub const NOTICE_ELEVATED: u8 = 1;
+
+/// Yakalanan ekranın durumu; sayılar protokolde.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Open = 0,
+    /// Windows oturumu kilitli.
+    Locked = 1,
+    /// Güvenli masaüstü: yönetici onayı (UAC), Ctrl+Alt+Del ya da oturum açma ekranı.
+    Secure = 2,
+    /// Başka bir nedenle yakalanamıyor.
+    Unavailable = 3,
+}
+
+impl Screen {
+    pub fn from_code(v: u8) -> Screen {
+        match v {
+            1 => Screen::Locked,
+            2 => Screen::Secure,
+            3 => Screen::Unavailable,
+            _ => Screen::Open,
+        }
+    }
+}
+
+/// Kilit durum makinesi: ne zaman hangi durum bildirilir. Kısa yakalama kaybı (çözünürlük değişimi) bildirilmez;
+/// kilit kalkınca durum, yakalama yeniden kurulunca "açık" olur.
+struct ScreenWatch {
+    shown: Screen,
+    lost_since: Option<Instant>,
+}
+
+impl ScreenWatch {
+    fn new() -> ScreenWatch {
+        ScreenWatch { shown: Screen::Open, lost_since: None }
+    }
+
+    /// `secure`: girdi masaüstü bizimki değil; `lost`: yakalama kurulu değil. Durum değiştiyse yenisi.
+    fn step(&mut self, locked: bool, secure: bool, lost: bool, now: Instant) -> Option<Screen> {
+        let next = if locked || secure || !lost {
+            self.lost_since = None;
+            match (locked, secure) {
+                (true, _) => Screen::Locked,
+                (_, true) => Screen::Secure,
+                _ => Screen::Open,
+            }
+        } else {
+            let since = *self.lost_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= LOST_AFTER {
+                Screen::Unavailable
+            } else {
+                self.shown
+            }
+        };
+        (std::mem::replace(&mut self.shown, next) != next).then_some(next)
+    }
+}
+
+// `windows` paketinin bu işlevleri ayrı bir özellikte; üç işlev için eklenmedi.
+#[link(name = "user32")]
+extern "system" {
+    fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> isize;
+    fn CloseDesktop(desktop: isize) -> i32;
+    fn GetUserObjectInformationW(object: isize, index: i32, info: *mut std::ffi::c_void, length: u32, needed: *mut u32) -> i32;
+}
+
+/// Klavye ve farenin bağlı olduğu masaüstü kullanıcınınki mi. Kilit ekranında ve UAC sorusunda Winlogon'unkidir:
+/// açılamaz.
+fn on_user_desktop() -> bool {
+    const DESKTOP_READOBJECTS: u32 = 1;
+    const UOI_NAME: i32 = 2;
+    unsafe {
+        let d = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if d == 0 {
+            return false;
+        }
+        let mut name = [0u16; 64];
+        let mut need = 0;
+        let ok = GetUserObjectInformationW(d, UOI_NAME, name.as_mut_ptr() as _, std::mem::size_of_val(&name) as u32, &mut need) != 0;
+        CloseDesktop(d);
+        let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        ok && String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Default")
+    }
+}
+
+/// Ekranı yakalar ve kodlar. Kilit ekranında ve güvenli masaüstünde oturum sürer: yakalama bırakılır, durum
+/// bildirilir; dönünce yakalama yeniden kurulur ve görüntü anahtar kareyle sürer.
 fn capture_loop(ctx: &Ctx, tx: &Sender<Vec<u8>>) {
     let mut cap: Option<Capture> = None;
     let mut enc: Option<Encoder> = None;
@@ -1366,39 +1639,54 @@ fn capture_loop(ctx: &Ctx, tx: &Sender<Vec<u8>>) {
     let mut need_key = true;
     let mut key_misses = 0;
     let mut retry_at = Instant::now();
-    let mut failing_since: Option<Instant> = None;
-    let mut noted = false;
+    let mut failing = false;
     let mut encoder_noted = false;
+    let mut watch = ScreenWatch::new();
+    let mut secure = false;
+    let mut desktop_at: Option<Instant> = None;
     let mut sent_cursor: Option<(u32, bool)> = None;
     let cursor_k = cursor_factor();
     while ctx.alive() {
+        let now = Instant::now();
+        if desktop_at.map_or(true, |t| now.saturating_duration_since(t) >= DESKTOP_EVERY) {
+            desktop_at = Some(now);
+            secure = !on_user_desktop();
+        }
+        let locked = pcnotice::locked();
+        if let Some(s) = watch.step(locked, secure, cap.is_none(), now) {
+            util::log(&format!("PC paylaşımı: ekran durumu: {s:?}."));
+            ctx.screen.store(s as u8, Ordering::SeqCst);
+            let _ = tx.send(vec![MSG_PC_STATE, PC_SCREEN, s as u8]);
+        }
+        if locked || secure {
+            // Kilitliyken hiçbir kare gitmez; dönünce çoğaltma ve kodlayıcı baştan kurulur.
+            if cap.take().is_some() {
+                enc = None;
+                last = None;
+            }
+            retry_at = now;
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        }
         if cap.is_none() {
-            let now = Instant::now();
             if now < retry_at {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
-            match Capture::new(0, Some(MAX_EDGE)) {
+            match Capture::new(MONITOR, Some(MAX_EDGE)) {
                 Ok(c) => {
                     *lock(&ctx.monitor) = c.monitor_rect();
+                    pcnotice::set_monitor(c.monitor_rect());
                     cap = Some(c);
                     enc = None;
                     last = None;
                     need_key = true;
-                    failing_since = None;
+                    failing = false;
                     ctx.cursor_dirty.store(true, Ordering::SeqCst);
                 }
                 Err(e) => {
-                    if failing_since.is_none() {
+                    if !std::mem::replace(&mut failing, true) {
                         util::log(&format!("PC paylaşımı: ekran yakalanamıyor ({e}); yeniden denenecek."));
-                    }
-                    let since = *failing_since.get_or_insert(now);
-                    if !noted && since.elapsed() > Duration::from_secs(3) {
-                        noted = true;
-                        let _ = tx.send(state_message(i18n::t(
-                            "Bu bilgisayarın ekranı şu an yakalanamıyor (kilit ekranı ya da yönetici onayı açık olabilir).",
-                            "This computer's screen cannot be captured right now (the lock screen or an administrator prompt may be open).",
-                        )));
                     }
                     retry_at = now + Duration::from_secs(1);
                     continue;
@@ -1417,7 +1705,9 @@ fn capture_loop(ctx: &Ctx, tx: &Sender<Vec<u8>>) {
                 continue;
             }
         };
-        *lock(&ctx.monitor) = c.monitor_rect();
+        if std::mem::replace(&mut *lock(&ctx.monitor), c.monitor_rect()) != c.monitor_rect() {
+            pcnotice::set_monitor(c.monitor_rect());
+        }
         if ctx.local_cursor.load(Ordering::SeqCst) {
             let p = c.pointer();
             let state = (p.serial, p.visible);
@@ -1650,6 +1940,8 @@ struct Input {
     keys: Vec<u16>,
     buttons: u8,
     wheel: (i32, i32),
+    /// Kilitliyken yutulan girdi oldu: dönünce basılı görünenler bırakılır.
+    stale: bool,
 }
 
 impl Input {
@@ -1700,18 +1992,84 @@ impl Input {
             }
         }
         self.buttons = 0;
+        self.stale = false;
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Uyarı şeridi ve onay penceresi (çizim yardımcıları ortak)
+// Yönetici pencereleri: Ayna yönetici olarak çalışmaz, Windows (UIPI) girdiyi daha yüksek bütünlükteki pencereye
+// ulaştırmaz.
 
-const BANNER_CLASS: PCWSTR = w!("iPhoneAyna.PcPaylasim");
+/// İpucu oturum başına bir kez; denetim seyrek.
+#[derive(Default)]
+struct ElevatedHint {
+    told: bool,
+    checked: Option<Instant>,
+}
+
+impl ElevatedHint {
+    fn due(&mut self, now: Instant) -> bool {
+        if self.told || self.checked.is_some_and(|t| now.saturating_duration_since(t) < ELEVATED_EVERY) {
+            return false;
+        }
+        self.checked = Some(now);
+        true
+    }
+}
+
+/// Sürecin bütünlük düzeyi (orta 0x2000, yüksek 0x3000); okunamazsa hata.
+unsafe fn integrity(process: HANDLE) -> windows::core::Result<u32> {
+    let mut token = HANDLE::default();
+    OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+    // u64: yapı hizalı olsun.
+    let mut buf = [0u64; 16];
+    let mut size = 0;
+    let r = GetTokenInformation(token, TokenIntegrityLevel, Some(buf.as_mut_ptr() as _), std::mem::size_of_val(&buf) as u32, &mut size);
+    let _ = CloseHandle(token);
+    r?;
+    let sid = (*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+    let n = *GetSidSubAuthorityCount(sid);
+    if n == 0 {
+        return Err(E_FAIL.into());
+    }
+    Ok(*GetSidSubAuthority(sid, n as u32 - 1))
+}
+
+/// Pencerenin süreci bizimkinden yüksek bütünlükte mi. Yükseltilmiş sürecin belirteci okunamaz (erişim engeli): o
+/// da yüksek sayılır; kapanmış süreç sayılmaz.
+unsafe fn window_out_of_reach(hwnd: HWND) -> bool {
+    static OWN: OnceLock<u32> = OnceLock::new();
+    let mut pid = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    let own = *OWN.get_or_init(|| integrity(GetCurrentProcess()).unwrap_or(0x2000));
+    let level = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, BOOL::from(false), pid).and_then(|p| {
+        let level = integrity(p);
+        let _ = CloseHandle(p);
+        level
+    });
+    match level {
+        Ok(l) => l > own,
+        Err(e) => e.code() == E_ACCESSDENIED,
+    }
+}
+
+/// Girdinin gideceği pencere (öndeki ya da imlecin altındaki) yönetici izniyle mi çalışıyor.
+fn input_out_of_reach() -> bool {
+    unsafe {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        window_out_of_reach(GetForegroundWindow()) || window_out_of_reach(WindowFromPoint(pt))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Onay penceresi
+
 const QUESTION_CLASS: PCWSTR = w!("iPhoneAyna.PcOnay");
-const TIMER_TOP: usize = 1;
 const TIMER_READY: usize = 2;
-
-static BANNER: AtomicIsize = AtomicIsize::new(0);
 
 fn ui_font(scale: f32, size: f32, weight: i32) -> HFONT {
     let mut lf = LOGFONTW { lfHeight: -(size * scale).round() as i32, lfWeight: weight, lfQuality: CLEARTYPE_QUALITY, ..Default::default() };
@@ -1809,274 +2167,81 @@ unsafe fn register(class: PCWSTR, proc_: WNDPROC) -> Option<HINSTANCE> {
     Some(instance)
 }
 
-// --- Şerit: "<ad> bu bilgisayarı görüyor ve kontrol ediyor" · [Güveni kaldır] [Bağlantıyı kes]
-
-const BUTTON_FORGET: u8 = 1;
-const BUTTON_DISCONNECT: u8 = 2;
-
-struct Banner {
-    font: HFONT,
-    text: String,
-    forget_text: String,
-    disconnect_text: String,
-    text_rect: RECT,
-    forget: RECT,
-    disconnect: RECT,
-    dot: RECT,
-    pressed: Option<u8>,
-}
-
-impl Banner {
-    fn hit(&self, x: i32, y: i32) -> Option<u8> {
-        if util::contains(&self.disconnect, x, y) {
-            Some(BUTTON_DISCONNECT)
-        } else if util::contains(&self.forget, x, y) {
-            Some(BUTTON_FORGET)
-        } else {
-            None
-        }
-    }
-}
-
-thread_local! {
-    static BANNER_STATE: RefCell<Option<Banner>> = const { RefCell::new(None) };
-}
-
-fn with_banner<R>(f: impl FnOnce(&mut Banner) -> R) -> Option<R> {
-    BANNER_STATE.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
-}
-
-fn post_banner(what: usize) {
-    let h = BANNER.load(Ordering::SeqCst);
-    if h != 0 {
-        unsafe {
-            let _ = PostMessageW(HWND(h as _), WM_APP_PCHOST, WPARAM(what), LPARAM(0));
-        }
-    }
-}
-
-/// Şeridi arayüz iş parçacığına gösterttirir ve gösterildiğini bekler. Pencere yoksa, arayüz iş parçacığı
-/// yanıt vermiyorsa ya da gösteremediyse false: oturum açılmaz.
-fn banner_confirmed(serial: u64) -> bool {
-    #[cfg(test)]
-    if AUTO_APPROVE.load(Ordering::SeqCst) {
-        return true;
-    }
-    let h = BANNER.load(Ordering::SeqCst);
-    if h == 0 {
-        return false;
-    }
-    let mut result = 0usize;
-    let sent = unsafe {
-        SendMessageTimeoutW(
-            HWND(h as _),
-            WM_APP_PCHOST,
-            WPARAM(BANNER_SHOW),
-            LPARAM(serial as isize),
-            SMTO_ABORTIFHUNG | SMTO_NORMAL,
-            BANNER_CONFIRM_MS,
-            Some(&mut result),
-        )
-    };
-    sent.0 != 0 && result == 1
-}
-
-unsafe fn create_banner() {
-    if BANNER.load(Ordering::SeqCst) != 0 {
-        return;
-    }
-    let Some(instance) = register(BANNER_CLASS, Some(banner_proc)) else { return };
-    let Ok(hwnd) = CreateWindowExW(
-        // Hep önde, odak çalmaz, görev çubuğunda görünmez.
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-        BANNER_CLASS,
-        w!("Ayna"),
-        WS_POPUP,
-        0,
-        0,
-        1,
-        1,
-        HWND::default(),
-        HMENU::default(),
-        instance,
-        None,
-    ) else {
-        return;
-    };
-    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 245, LWA_ALPHA);
-    // Şerit yalnız bu bilgisayardaki kişi için: karşı tarafın görüntüsünde ekranı kapatmasın, karşı taraf
-    // da göremediği düğmelere bakarak tıklayamasın.
-    let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-    BANNER.store(hwnd.0 as isize, Ordering::SeqCst);
-}
-
-/// `serial` oturumu hâlâ etkinse şeridi gösterir; gösterildiyse true.
-unsafe fn show_banner(hwnd: HWND, serial: u64) -> bool {
-    let Some(name) = lock(&ACTIVE).as_ref().filter(|a| serial == 0 || a.serial == serial).map(|a| a.name.clone()) else {
-        return false;
-    };
-    let scale = system_scale();
-    let px = |v: f32| (v * scale).round() as i32;
-    let font = ui_font(scale, 13.0, 500);
-    let text = tf("{} bu bilgisayarı görüyor ve kontrol ediyor", "{} is viewing and controlling this computer", &[&name]);
-    let forget_text = i18n::t("Güveni kaldır", "Remove trust").to_string();
-    let disconnect_text = i18n::t("Bağlantıyı kes", "Disconnect").to_string();
-    let tw = measure(font, &text, None).0.min(px(480.0));
-    let fw = measure(font, &forget_text, None).0 + px(24.0);
-    let dw = measure(font, &disconnect_text, None).0 + px(28.0);
-    let h = px(38.0);
-    let (pad, dot, gap) = (px(14.0), px(10.0), px(6.0));
-    let w = pad + dot + px(10.0) + tw + px(16.0) + fw + gap + dw + px(5.0);
-    let dot_rect = RECT { left: pad, top: (h - dot) / 2, right: pad + dot, bottom: (h + dot) / 2 };
-    let text_rect = RECT { left: dot_rect.right + px(10.0), top: 0, right: dot_rect.right + px(10.0) + tw, bottom: h };
-    let disconnect = RECT { left: w - px(5.0) - dw, top: px(5.0), right: w - px(5.0), bottom: h - px(5.0) };
-    let forget = RECT { left: disconnect.left - gap - fw, top: px(5.0), right: disconnect.left - gap, bottom: h - px(5.0) };
-    let work = primary_work_area();
-    let x = (work.left + work.right) / 2 - w / 2;
-    let y = work.top + px(6.0);
-
-    let old = BANNER_STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        let old = s.as_ref().map(|b| b.font);
-        *s = Some(Banner { font, text, forget_text, disconnect_text, text_rect, forget, disconnect, dot: dot_rect, pressed: None });
-        old
-    });
-    if let Some(old) = old {
-        let _ = DeleteObject(old);
-    }
-    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, px(14.0), px(14.0)), true);
-    let _ = InvalidateRect(hwnd, None, false);
-    // Başka "hep önde" pencereler üste çıkabilir: şerit arada bir yeniden öne alınır.
-    SetTimer(hwnd, TIMER_TOP, 2000, None);
-    IsWindowVisible(hwnd).as_bool()
-}
-
-unsafe fn hide_banner(hwnd: HWND) {
-    let _ = KillTimer(hwnd, TIMER_TOP);
-    let _ = ShowWindow(hwnd, SW_HIDE);
-    let _ = ReleaseCapture();
-    with_banner(|b| b.pressed = None);
-}
-
-unsafe extern "system" fn banner_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_APP_PCHOST => match wp.0 {
-            BANNER_SHOW => LRESULT(isize::from(show_banner(hwnd, lp.0 as u64))),
-            // Aynı cihaz yeniden bağlandıysa eski oturumun kapanışı şeridi kaldırmasın.
-            BANNER_HIDE if active_name().is_none() => {
-                hide_banner(hwnd);
-                LRESULT(0)
-            }
-            _ => LRESULT(0),
-        },
-        WM_TIMER => {
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            LRESULT(0)
-        }
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_SETCURSOR => {
-            let (x, y) = cursor_in(hwnd);
-            set_cursor(with_banner(|b| b.hit(x, y).is_some()).unwrap_or(false));
-            LRESULT(1)
-        }
-        WM_LBUTTONDOWN => {
-            let (x, y) = point(lp);
-            if with_banner(|b| {
-                b.pressed = b.hit(x, y);
-                b.pressed.is_some()
-            }) == Some(true)
-            {
-                SetCapture(hwnd);
-                let _ = InvalidateRect(hwnd, None, false);
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            let (x, y) = point(lp);
-            let clicked = with_banner(|b| b.pressed.take().filter(|&p| b.hit(x, y) == Some(p))).flatten();
-            let _ = ReleaseCapture();
-            let _ = InvalidateRect(hwnd, None, false);
-            match clicked {
-                Some(BUTTON_DISCONNECT) => disconnect(),
-                Some(BUTTON_FORGET) => {
-                    let id = lock(&ACTIVE).as_ref().map(|a| a.id.clone());
-                    if let Some(id) = id {
-                        util::log("PC paylaşımı: bağlı cihazın güveni kaldırıldı.");
-                        forget(&id);
-                    }
-                }
-                _ => {}
-            }
-            LRESULT(0)
-        }
-        WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            let dc = BeginPaint(hwnd, &mut ps);
-            paint_banner(hwnd, dc);
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, wp, lp),
-    }
-}
-
-unsafe fn paint_banner(hwnd: HWND, dc: HDC) {
-    let mut c = RECT::default();
-    let _ = GetClientRect(hwnd, &mut c);
-    let bg = CreateSolidBrush(rgb(0x2C, 0x2C, 0x2E));
-    FillRect(dc, &c, bg);
-    let _ = DeleteObject(bg);
-    let Some((font, text, forget_text, disconnect_text, text_rect, forget, disconnect, dot, pressed)) = with_banner(|b| {
-        (b.font, b.text.clone(), b.forget_text.clone(), b.disconnect_text.clone(), b.text_rect, b.forget, b.disconnect, b.dot, b.pressed)
-    }) else {
-        return;
-    };
-    let red = CreateSolidBrush(rgb(0xFF, 0x45, 0x3A));
-    let dot_rgn = CreateEllipticRgn(dot.left, dot.top, dot.right, dot.bottom);
-    let _ = FillRgn(dc, dot_rgn, red);
-    let _ = DeleteObject(dot_rgn);
-    let _ = DeleteObject(red);
-    draw_text(dc, font, &text, text_rect, rgb(0xF2, 0xF2, 0xF7), DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-    let radius = (disconnect.bottom - disconnect.top) / 2;
-    let gray = if pressed == Some(BUTTON_FORGET) { rgb(0x3A, 0x3A, 0x3C) } else { rgb(0x48, 0x48, 0x4A) };
-    fill_round(dc, forget, radius, gray);
-    draw_text(dc, font, &forget_text, forget, rgb(0xFF, 0xFF, 0xFF), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-    let red = if pressed == Some(BUTTON_DISCONNECT) { rgb(0xC9, 0x34, 0x2B) } else { rgb(0xFF, 0x45, 0x3A) };
-    fill_round(dc, disconnect, radius, red);
-    draw_text(dc, font, &disconnect_text, disconnect, rgb(0xFF, 0xFF, 0xFF), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-}
-
 // --- Onay penceresi: harf kısayolu yok; "İzin ver" ilk 1,5 sn pasif ve yalnız fareyle seçilir;
-// Enter, boşluk ve Esc "Reddet" sayılır (o an yazı yazan kullanıcı yanlışlıkla izin vermesin).
+// Enter, boşluk ve Esc "Reddet" sayılır (o an yazı yazan kullanıcı yanlışlıkla izin vermesin). Güven kutucuğu da
+// aynı kurala uyar: işaretsiz açılır, o süre dolmadan ve klavyeyle işaretlenemez.
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Reply {
+    allow: bool,
+    /// "Bu cihaza güven, bir daha sorma".
+    trust: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Choice {
+    Allow,
+    Deny,
+    Trust,
+}
 
 struct Question {
     title: String,
     text: String,
     deny_text: String,
     allow_text: String,
+    trust_text: String,
     title_font: HFONT,
     font: HFONT,
     title_rect: RECT,
     body: RECT,
+    /// Kutucuk ve yazısı (tıklanan alan); kutunun kendisi solda, satır yüksekliğinde.
+    trust_row: RECT,
     deny: RECT,
     allow: RECT,
     ready: bool,
-    /// Basılı düğme: Some(true) izin, Some(false) ret.
-    pressed: Option<bool>,
-    answer: Option<bool>,
+    trust: bool,
+    pressed: Option<Choice>,
+    answer: Option<Reply>,
 }
 
 impl Question {
-    fn hit(&self, x: i32, y: i32) -> Option<bool> {
+    fn hit(&self, x: i32, y: i32) -> Option<Choice> {
         if util::contains(&self.deny, x, y) {
-            Some(false)
+            Some(Choice::Deny)
         } else if self.ready && util::contains(&self.allow, x, y) {
-            Some(true)
+            Some(Choice::Allow)
+        } else if self.ready && util::contains(&self.trust_row, x, y) {
+            Some(Choice::Trust)
         } else {
             None
         }
+    }
+
+    /// Basıldığı yerde bırakılan tıklama; yanıt verildiyse (pencere kapanmalı) true.
+    fn release(&mut self, x: i32, y: i32) -> bool {
+        let chosen = self.pressed.take().filter(|&p| self.hit(x, y) == Some(p));
+        match chosen {
+            Some(Choice::Trust) => {
+                self.trust = !self.trust;
+                false
+            }
+            Some(c) => {
+                let allow = c == Choice::Allow;
+                self.answer = Some(Reply { allow, trust: allow && self.trust });
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Klavyenin tek işi reddetmek.
+    fn key(&mut self, vk: u16) -> bool {
+        let deny = vk == VK_RETURN.0 || vk == VK_SPACE.0 || vk == VK_ESCAPE.0;
+        if deny {
+            self.answer = Some(Reply { allow: false, trust: false });
+        }
+        deny
     }
 }
 
@@ -2088,16 +2253,14 @@ fn with_question<R>(f: impl FnOnce(&mut Question) -> R) -> Option<R> {
     QUESTION.with(|q| q.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-/// Soruyu bu iş parçacığında açar ve yanıtı bekler (kendi ileti döngüsü). `window`'a pencere yazılır;
-/// `cancel` kurulursa (bağlantı koptu, süre doldu) pencere hiç gösterilmez. Yanıt yoksa `None`.
-unsafe fn run_question(title: &str, text: &str, window: &AtomicIsize, cancel: &AtomicBool) -> Option<bool> {
-    let instance = register(QUESTION_CLASS, Some(question_proc))?;
-    let scale = system_scale();
+/// Pencerenin yazıları, yerleri ve boyu. Yazı tiplerini çağıran siler.
+unsafe fn lay_out_question(title: &str, text: &str, scale: f32) -> (Question, i32, i32) {
     let px = |v: f32| (v * scale).round() as i32;
     let title_font = ui_font(scale, 16.0, 600);
     let font = ui_font(scale, 14.0, 400);
     let deny_text = i18n::t("Reddet", "Deny").to_string();
     let allow_text = i18n::t("İzin ver", "Allow").to_string();
+    let trust_text = i18n::t("Bu cihaza güven, bir daha sorma", "Trust this device, don't ask again").to_string();
     let (w, pad) = (px(460.0), px(22.0));
     let inner = w - 2 * pad;
     let th = measure(title_font, title, Some(inner)).1;
@@ -2106,9 +2269,39 @@ unsafe fn run_question(title: &str, text: &str, window: &AtomicIsize, cancel: &A
     let button_h = px(34.0);
     let title_rect = RECT { left: pad, top: pad, right: w - pad, bottom: pad + th };
     let body = RECT { left: pad, top: title_rect.bottom + px(10.0), right: w - pad, bottom: title_rect.bottom + px(10.0) + bh };
-    let h = body.bottom + px(22.0) + button_h + pad;
+    let (box_h, box_gap) = (px(20.0), px(10.0));
+    let trust_top = body.bottom + px(16.0);
+    let trust_w = box_h + box_gap + measure(font, &trust_text, None).0;
+    let trust_row = RECT { left: pad, top: trust_top, right: (pad + trust_w).min(w - pad), bottom: trust_top + box_h };
+    let h = trust_row.bottom + px(20.0) + button_h + pad;
     let allow = RECT { left: w - pad - bw, top: h - pad - button_h, right: w - pad, bottom: h - pad };
     let deny = RECT { left: allow.left - px(10.0) - bw, top: allow.top, right: allow.left - px(10.0), bottom: allow.bottom };
+    let q = Question {
+        title: title.to_string(),
+        text: text.to_string(),
+        deny_text,
+        allow_text,
+        trust_text,
+        title_font,
+        font,
+        title_rect,
+        body,
+        trust_row,
+        deny,
+        allow,
+        ready: false,
+        trust: false,
+        pressed: None,
+        answer: None,
+    };
+    (q, w, h)
+}
+
+/// Soruyu bu iş parçacığında açar ve yanıtı bekler (kendi ileti döngüsü). `window`'a pencere yazılır;
+/// `cancel` kurulursa (bağlantı koptu, süre doldu) pencere hiç gösterilmez. Yanıt yoksa `None`.
+unsafe fn run_question(title: &str, text: &str, window: &AtomicIsize, cancel: &AtomicBool) -> Option<Reply> {
+    let instance = register(QUESTION_CLASS, Some(question_proc))?;
+    let (q, w, h) = lay_out_question(title, text, system_scale());
     let work = primary_work_area();
     let (x, y) = ((work.left + work.right - w) / 2, (work.top + work.bottom - h) / 2);
     let caption = wide(title);
@@ -2126,29 +2319,13 @@ unsafe fn run_question(title: &str, text: &str, window: &AtomicIsize, cancel: &A
         instance,
         None,
     ) else {
-        let _ = DeleteObject(title_font);
-        let _ = DeleteObject(font);
+        let _ = DeleteObject(q.title_font);
+        let _ = DeleteObject(q.font);
         return None;
     };
     // Karşı taraf (ya da başka bir yakalayıcı) pencereyi görmesin.
     let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-    QUESTION.with(|q| {
-        *q.borrow_mut() = Some(Question {
-            title: title.to_string(),
-            text: text.to_string(),
-            deny_text,
-            allow_text,
-            title_font,
-            font,
-            title_rect,
-            body,
-            deny,
-            allow,
-            ready: false,
-            pressed: None,
-            answer: None,
-        })
-    });
+    QUESTION.with(|slot| *slot.borrow_mut() = Some(q));
     // Önce pencere yazılır, sonra bayrağa bakılır: iptal eden taraf ya pencereyi ya bayrağı görür.
     window.store(hwnd.0 as isize, Ordering::SeqCst);
     if cancel.load(Ordering::SeqCst) {
@@ -2182,6 +2359,8 @@ unsafe extern "system" fn question_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             set_cursor(with_question(|q| q.hit(x, y).is_some()).unwrap_or(false));
             LRESULT(1)
         }
+        // Sorunun yanıtını buradaki kişi verir.
+        WM_LBUTTONDOWN if clicked_remotely() => LRESULT(0),
         WM_LBUTTONDOWN => {
             let (x, y) = point(lp);
             if with_question(|q| {
@@ -2196,14 +2375,7 @@ unsafe extern "system" fn question_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
         }
         WM_LBUTTONUP => {
             let (x, y) = point(lp);
-            let done = with_question(|q| {
-                let p = q.pressed.take();
-                let chosen = p.filter(|&p| q.hit(x, y) == Some(p));
-                if chosen.is_some() {
-                    q.answer = chosen;
-                }
-                chosen.is_some()
-            });
+            let done = with_question(|q| q.release(x, y));
             let _ = ReleaseCapture();
             let _ = InvalidateRect(hwnd, None, false);
             if done == Some(true) {
@@ -2212,9 +2384,7 @@ unsafe extern "system" fn question_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            let vk = wp.0 as u16;
-            if vk == VK_RETURN.0 || vk == VK_SPACE.0 || vk == VK_ESCAPE.0 {
-                with_question(|q| q.answer = Some(false));
+            if with_question(|q| q.key(wp.0 as u16)) == Some(true) {
                 let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
@@ -2244,42 +2414,51 @@ unsafe extern "system" fn question_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 unsafe fn paint_question(hwnd: HWND, dc: HDC) {
     let mut c = RECT::default();
     let _ = GetClientRect(hwnd, &mut c);
+    with_question(|q| draw_question(q, dc, c));
+}
+
+unsafe fn draw_question(q: &Question, dc: HDC, c: RECT) {
     let bg = CreateSolidBrush(rgb(0x2C, 0x2C, 0x2E));
     FillRect(dc, &c, bg);
     let _ = DeleteObject(bg);
     let frame = CreateSolidBrush(rgb(0x5A, 0x5A, 0x5E));
     FrameRect(dc, &c, frame);
     let _ = DeleteObject(frame);
-    let Some((title, text, deny_text, allow_text, title_font, font, title_rect, body, deny, allow, ready, pressed)) = with_question(|q| {
-        (
-            q.title.clone(),
-            q.text.clone(),
-            q.deny_text.clone(),
-            q.allow_text.clone(),
-            q.title_font,
-            q.font,
-            q.title_rect,
-            q.body,
-            q.deny,
-            q.allow,
-            q.ready,
-            q.pressed,
-        )
-    }) else {
-        return;
-    };
-    draw_text(dc, title_font, &title, title_rect, rgb(0xFF, 0xFF, 0xFF), DT_WORDBREAK);
-    draw_text(dc, font, &text, body, rgb(0xD1, 0xD1, 0xD6), DT_WORDBREAK);
-    let radius = (deny.bottom - deny.top) / 2;
-    fill_round(dc, deny, radius, if pressed == Some(false) { rgb(0x3A, 0x3A, 0x3C) } else { rgb(0x48, 0x48, 0x4A) });
-    draw_text(dc, font, &deny_text, deny, rgb(0xFF, 0xFF, 0xFF), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-    let (fill, fg) = match (ready, pressed == Some(true)) {
-        (false, _) => (rgb(0x3A, 0x3A, 0x3C), rgb(0x8E, 0x8E, 0x93)),
+    draw_text(dc, q.title_font, &q.title, q.title_rect, rgb(0xFF, 0xFF, 0xFF), DT_WORDBREAK);
+    draw_text(dc, q.font, &q.text, q.body, rgb(0xD1, 0xD1, 0xD6), DT_WORDBREAK);
+
+    // Güven kutucuğu; pasifken soluk.
+    let r = q.trust_row;
+    let side = r.bottom - r.top;
+    let square = RECT { left: r.left, top: r.top, right: r.left + side, bottom: r.bottom };
+    let (blue, gray) = (rgb(0x0A, 0x84, 0xFF), rgb(0x8E, 0x8E, 0x93));
+    fill_round(dc, square, side / 3, if q.trust { blue } else if q.ready { gray } else { rgb(0x5A, 0x5A, 0x5E) });
+    if q.trust {
+        let pen = CreatePen(PS_SOLID, (side / 9).max(2), rgb(0xFF, 0xFF, 0xFF));
+        let old = SelectObject(dc, pen);
+        let at = |x: i32, y: i32| POINT { x: square.left + side * x / 20, y: square.top + side * y / 20 };
+        let _ = Polyline(dc, &[at(5, 10), at(9, 14), at(15, 6)]);
+        SelectObject(dc, old);
+        let _ = DeleteObject(pen);
+    } else {
+        let b = (side / 12).max(1);
+        let inner = RECT { left: square.left + b, top: square.top + b, right: square.right - b, bottom: square.bottom - b };
+        fill_round(dc, inner, side / 3, rgb(0x2C, 0x2C, 0x2E));
+    }
+    let label = RECT { left: square.right + side / 2, ..r };
+    draw_text(dc, q.font, &q.trust_text, label, if q.ready { rgb(0xF2, 0xF2, 0xF7) } else { gray }, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+
+    let radius = (q.deny.bottom - q.deny.top) / 2;
+    let deny = if q.pressed == Some(Choice::Deny) { rgb(0x3A, 0x3A, 0x3C) } else { rgb(0x48, 0x48, 0x4A) };
+    fill_round(dc, q.deny, radius, deny);
+    draw_text(dc, q.font, &q.deny_text, q.deny, rgb(0xFF, 0xFF, 0xFF), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    let (fill, fg) = match (q.ready, q.pressed == Some(Choice::Allow)) {
+        (false, _) => (rgb(0x3A, 0x3A, 0x3C), gray),
         (true, true) => (rgb(0x00, 0x60, 0xDF), rgb(0xFF, 0xFF, 0xFF)),
-        (true, false) => (rgb(0x0A, 0x84, 0xFF), rgb(0xFF, 0xFF, 0xFF)),
+        (true, false) => (blue, rgb(0xFF, 0xFF, 0xFF)),
     };
-    fill_round(dc, allow, radius, fill);
-    draw_text(dc, font, &allow_text, allow, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    fill_round(dc, q.allow, radius, fill);
+    draw_text(dc, q.font, &q.allow_text, q.allow, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 }
 
 #[cfg(test)]
@@ -2481,7 +2660,7 @@ mod tests {
 
     #[test]
     fn trusted_list_is_stored_encrypted() {
-        let list = vec![Trusted { id: "ab".repeat(16), token: vec![5; 32], ip: Ipv4Addr::new(192, 168, 1, 9), name: "Ofis".into() }];
+        let list = vec![Trusted { id: "ab".repeat(16), token: vec![5; 32], ip: Ipv4Addr::new(192, 168, 1, 9), name: "Ofis".into(), auto: true }];
         let sealed = seal_trusted(&list).unwrap();
         assert!(sealed.starts_with(DPAPI_PREFIX));
         assert!(!sealed.contains(&hex(&[5u8; 32])), "anahtar düz yazılmamalı");
@@ -2508,7 +2687,7 @@ mod tests {
 
     #[test]
     fn trusted_list_round_trips() {
-        let d = |n: u8, name: &str| Trusted { id: format!("{n:032x}"), token: vec![n; 32], ip: Ipv4Addr::new(192, 168, 0, n), name: name.into() };
+        let d = |n: u8, name: &str| Trusted { id: format!("{n:032x}"), token: vec![n; 32], ip: Ipv4Addr::new(192, 168, 0, n), name: name.into(), auto: n == 2 };
         let list = vec![d(1, "Ofis PC"), d(2, "Ev")];
         assert_eq!(parse_trusted(&format_trusted(&list)), list);
         // Ad içindeki satır sonu ve yön karakterleri listeyi bozmaz.
@@ -2534,6 +2713,292 @@ mod tests {
         // Adsız kayıt "Windows" olur.
         let unnamed = parse_trusted(&format!("{} {} 10.0.0.2", "c".repeat(32), "11".repeat(32)));
         assert_eq!(unnamed[0].name, "Windows");
+    }
+
+    /// Eski kayıtta politika yok: "her seferinde sor". Yeni biçim yalnız sorusuz cihazın adresine ek koyar.
+    #[test]
+    fn trust_policy_is_stored_and_old_records_ask() {
+        let (id, token) = ("ab".repeat(16), "05".repeat(32));
+        let old = parse_trusted(&format!("{id} {token} 192.168.1.9 Ofis PC"));
+        assert_eq!((old.len(), old[0].auto, old[0].name.as_str()), (1, false, "Ofis PC"));
+        // Sorulan cihazın satırı eski biçimin aynısı (eski sürüm de okur).
+        assert_eq!(format_trusted(&old), format!("{id} {token} 192.168.1.9 Ofis PC"));
+        let auto = vec![Trusted { auto: true, ..old[0].clone() }];
+        let line = format_trusted(&auto);
+        assert_eq!(line, format!("{id} {token} 192.168.1.9/sorusuz Ofis PC"));
+        assert_eq!(parse_trusted(&line), auto);
+        // Eski sürümün ayrıştırması (adres alanı) sorusuz satırı atlar: cihaz yeniden sorulur.
+        assert!(line.split(' ').nth(2).unwrap().parse::<Ipv4Addr>().is_err());
+        // Politika karşı tarafın verdiği adla elde edilemez.
+        for name in ["/sorusuz", "/sorusuz PC", "1.2.3.4/sorusuz"] {
+            assert!(!parse_trusted(&format!("{id} {token} 192.168.1.9 {name}"))[0].auto, "{name}");
+        }
+        for bad in ["192.168.1.9/", "192.168.1.9/evet", "192.168.1.9/sorusuz/sorusuz"] {
+            assert!(parse_trusted(&format!("{id} {token} {bad} PC")).is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_a_proven_unsuspended_auto_device_skips_the_question() {
+        let k = |auto| Trusted { id: "ab".repeat(16), token: vec![1; 32], ip: Ipv4Addr::new(10, 0, 0, 1), name: "x".into(), auto };
+        assert!(connects_silently(Some(&k(true)), true, false));
+        assert!(!connects_silently(Some(&k(false)), true, false), "kutu işaretsiz: her seferinde sorulur");
+        assert!(!connects_silently(Some(&k(true)), false, false), "kimliğini kanıtlayamadı");
+        assert!(!connects_silently(Some(&k(true)), true, true), "yerelde kesildi");
+        assert!(!connects_silently(None, true, false));
+    }
+
+    #[test]
+    fn question_asks_for_the_code_only_without_proof() {
+        let k = Trusted { id: "ab".repeat(16), token: vec![1; 32], ip: Ipv4Addr::new(10, 0, 0, 1), name: "Ofis".into(), auto: false };
+        let ask = |known: Option<&Trusted>, authenticated, last| {
+            question(&Ask { name: "Ofis".into(), ip: Ipv4Addr::new(10, 0, 0, last), id: "ab".repeat(16), sas: "123 456".into(), known: known.cloned(), authenticated })
+        };
+        assert!(ask(None, false, 1).contains("123 456"));
+        assert!(ask(Some(&k), false, 1).contains("123 456"));
+        for last in [1, 2] {
+            let q = ask(Some(&k), true, last);
+            assert!(!q.contains("123 456") && q.contains("…ABABAB"), "{q}");
+        }
+        assert!(ask(Some(&k), true, 2).contains("10.0.0.1"), "eski adres de söylenir");
+    }
+
+    fn sample_question() -> Question {
+        let r = |left: i32, top: i32| RECT { left, top, right: left + 50, bottom: top + 20 };
+        let f = HFONT::default();
+        let s = String::new;
+        Question {
+            title: s(),
+            text: s(),
+            deny_text: s(),
+            allow_text: s(),
+            trust_text: s(),
+            title_font: f,
+            font: f,
+            title_rect: r(0, 0),
+            body: r(0, 0),
+            trust_row: r(0, 100),
+            deny: r(0, 200),
+            allow: r(100, 200),
+            ready: false,
+            trust: false,
+            pressed: None,
+            answer: None,
+        }
+    }
+
+    /// Kutucuk ve "İzin ver" ilk anda ölü, klavye yalnız reddeder.
+    #[test]
+    fn approval_needs_a_deliberate_click() {
+        let click = |q: &mut Question, x: i32, y: i32| {
+            q.pressed = q.hit(x, y);
+            q.release(x, y)
+        };
+        let mut q = sample_question();
+        assert!(!click(&mut q, 5, 105) && !q.trust, "süre dolmadan kutucuk işaretlenmez");
+        assert!(!click(&mut q, 105, 205) && q.answer.is_none());
+        q.ready = true;
+        assert!(click(&mut q, 105, 205));
+        assert_eq!(q.answer, Some(Reply { allow: true, trust: false }), "kutucuk kendiliğinden işaretsiz");
+
+        let mut q = Question { ready: true, ..sample_question() };
+        assert!(!click(&mut q, 5, 105) && q.trust);
+        assert!(click(&mut q, 105, 205));
+        assert_eq!(q.answer, Some(Reply { allow: true, trust: true }));
+        // Reddederken kutucuk anlamsız.
+        let mut q = Question { ready: true, trust: true, ..sample_question() };
+        assert!(click(&mut q, 5, 205));
+        assert_eq!(q.answer, Some(Reply { allow: false, trust: false }));
+        // Başka yerde bırakılan tıklama sayılmaz.
+        let mut q = Question { ready: true, ..sample_question() };
+        q.pressed = q.hit(105, 205);
+        assert!(!q.release(5, 105) && q.answer.is_none() && !q.trust);
+        for vk in [VK_RETURN.0, VK_SPACE.0, VK_ESCAPE.0] {
+            let mut q = Question { ready: true, trust: true, ..sample_question() };
+            assert!(q.key(vk));
+            assert_eq!(q.answer, Some(Reply { allow: false, trust: false }));
+        }
+        let mut q = Question { ready: true, ..sample_question() };
+        assert!(!q.key(b'T' as u16) && q.answer.is_none() && !q.trust);
+    }
+
+    /// Elle: `AYNA_ONIZLEME=<klasör> cargo test --release --locked question_preview -- --ignored`. Onay penceresini
+    /// belleğe çizer; ekranda hiçbir şey açılmaz.
+    #[test]
+    #[ignore]
+    fn question_preview() {
+        let Ok(dir) = std::env::var("AYNA_ONIZLEME").map(std::path::PathBuf::from) else { return };
+        let k = Trusted { id: "ab".repeat(16), token: vec![1; 32], ip: Ipv4Addr::new(10, 0, 0, 1), name: "OFİS-PC".into(), auto: false };
+        for (i, (known, scale)) in [(None, 1.0f32), (Some(k), 1.5)].into_iter().enumerate() {
+            let authenticated = known.is_some();
+            let text = question(&Ask { name: "OFİS-PC".into(), ip: Ipv4Addr::new(10, 0, 0, 1), id: "ab".repeat(16), sas: "123 456".into(), known, authenticated });
+            unsafe {
+                let (mut q, w, h) = lay_out_question("Ayna: bağlantı isteği", &text, scale);
+                (q.ready, q.trust) = (authenticated, authenticated);
+                let dc = CreateCompatibleDC(HDC::default());
+                let screen = GetDC(HWND::default());
+                let bmp = CreateCompatibleBitmap(screen, w, h);
+                ReleaseDC(HWND::default(), screen);
+                let old = SelectObject(dc, bmp);
+                draw_question(&q, dc, RECT { left: 0, top: 0, right: w, bottom: h });
+                SelectObject(dc, old);
+                let mut info = BITMAPINFO::default();
+                info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+                let mut px = vec![0u8; (w * h * 4) as usize];
+                GetDIBits(dc, bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+                let _ = DeleteObject(bmp);
+                let _ = DeleteDC(dc);
+                std::fs::write(dir.join(format!("onay_{i}_{w}x{h}.raw")), px).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn lock_state_machine() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut w = ScreenWatch::new();
+        // Oturum açılırken yakalama henüz kurulmadı, sonra kuruldu: söylenecek bir şey yok.
+        assert_eq!(w.step(false, false, true, at(0)), None);
+        assert_eq!(w.step(false, false, false, at(200)), None);
+        // Win+L: hemen bildirilir, yinelenmez; güvenli masaüstü de açıktır ama asıl neden kilit.
+        assert_eq!(w.step(true, true, false, at(1000)), Some(Screen::Locked));
+        assert_eq!(w.step(true, true, true, at(60_000)), None);
+        // Kilit kalktı; yakalama yeniden kurulana dek "açık" denmez.
+        assert_eq!(w.step(false, false, true, at(61_000)), None);
+        assert_eq!(w.step(false, false, false, at(61_500)), Some(Screen::Open));
+        // UAC sorusu.
+        assert_eq!(w.step(false, true, false, at(70_000)), Some(Screen::Secure));
+        assert_eq!(w.step(false, false, true, at(71_000)), None);
+        assert_eq!(w.step(false, false, false, at(71_100)), Some(Screen::Open));
+        // Çözünürlük değişimindeki kısa kayıp bildirilmez, uzun süren bildirilir.
+        assert_eq!(w.step(false, false, true, at(80_000)), None);
+        assert_eq!(w.step(false, false, false, at(81_000)), None);
+        assert_eq!(w.step(false, false, true, at(90_000)), None);
+        assert_eq!(w.step(false, false, true, at(92_900)), None);
+        assert_eq!(w.step(false, false, true, at(93_000)), Some(Screen::Unavailable));
+        // Yakalanamazken kilitlendi, kilit kalkınca süre baştan sayılır.
+        assert_eq!(w.step(true, false, true, at(94_000)), Some(Screen::Locked));
+        assert_eq!(w.step(false, false, true, at(99_000)), None);
+        assert_eq!(w.step(false, false, true, at(101_900)), None);
+        assert_eq!(w.step(false, false, true, at(102_000)), Some(Screen::Unavailable));
+        for s in [Screen::Open, Screen::Locked, Screen::Secure, Screen::Unavailable] {
+            assert_eq!(Screen::from_code(s as u8), s);
+        }
+        assert_eq!(Screen::from_code(99), Screen::Open);
+    }
+
+    #[test]
+    fn elevated_hint_is_rare_and_told_once() {
+        let t0 = Instant::now();
+        let mut h = ElevatedHint::default();
+        assert!(h.due(t0) && !h.due(t0 + Duration::from_millis(100)) && h.due(t0 + ELEVATED_EVERY));
+        h.told = true;
+        assert!(!h.due(t0 + Duration::from_secs(60)));
+        unsafe {
+            assert!(!window_out_of_reach(HWND::default()));
+            // Kendi bütünlüğümüz okunur (orta ya da yüksek).
+            assert!(integrity(GetCurrentProcess()).unwrap() >= 0x1000);
+        }
+    }
+
+    /// `handshake`, gerçek sokette, 127.0.0.1'de; `ip`: istemci bu adresten gelmiş sayılır. Döner: istemcinin gördüğü
+    /// satırlar (HI'den sonra), eşleşme anahtarı ve sunucunun sonucu.
+    fn shake(id: &str, key: Option<&[u8]>, ip: Ipv4Addr) -> (Vec<String>, Vec<u8>, bool) {
+        forget_limits_for_tests();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let host = std::thread::spawn(move || {
+            server.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            let mut writer = server.try_clone().unwrap();
+            let granted = handshake(&mut BufReader::new(server), &mut writer, ip, GENERATION.load(Ordering::SeqCst));
+            granted.map(|g| deactivate(g.serial)).is_ok()
+        });
+        stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let ecdh = EcdhKey::generate().unwrap();
+        let win_pub = hex(&ecdh.public_x963().unwrap());
+        writeln!(writer, "AYNA2 COMMIT2 {id} {}", commit_digest(&win_pub, id, "DENEME").unwrap()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let hi = read_line(&mut reader, deadline).unwrap();
+        let p: Vec<&str> = hi.split(' ').collect();
+        let t = format!("AYNA2|{}|{}|{win_pub}|{id}|DENEME", p[2], p[3]);
+        let shown = key.map_or("-".to_string(), |k| proof(k, &format!("hello|{t}")).unwrap());
+        writeln!(writer, "AYNA2 HELLO {id} {shown} {win_pub} DENEME").unwrap();
+        let token = derive(&ecdh.agree(&unhex(p[3]).unwrap()).unwrap(), &t, "token", 32).unwrap();
+        let mut lines = Vec::new();
+        while let Some(line) = read_line(&mut reader, deadline) {
+            let more = line == "AYNA2 WAIT";
+            // "OK SAME <imza>" → "OK SAME".
+            lines.push(line.split(' ').skip(1).take(2).collect::<Vec<_>>().join(" "));
+            if !more {
+                break;
+            }
+        }
+        (lines, token, host.join().unwrap())
+    }
+
+    /// Güven politikası ve gösterge kuralı uçtan uca (yakalama ve girdi yok; ayarlar bellekte).
+    #[test]
+    fn handshake_follows_the_trust_policy_and_the_indicator() {
+        store::set_flag(ENABLED_SETTING, true);
+        ENABLED.store(2, Ordering::SeqCst);
+        AUTO_APPROVE.store(true, Ordering::SeqCst);
+        INDICATOR.store(1, Ordering::SeqCst);
+        let id = hex(&crypto::random::<16>().unwrap());
+        let (home, cafe) = (Ipv4Addr::new(192, 168, 1, 5), Ipv4Addr::new(192, 168, 7, 7));
+        let policy = || trusted_devices().into_iter().find(|d| d.id == id).map(|d| (d.auto, d.ip));
+
+        let (lines, token, ok) = shake(&id, None, home);
+        assert_eq!((lines, ok), (vec!["WAIT".into(), "OK NEW".into()], true));
+        assert_eq!(policy(), Some((false, "192.168.1.5".into())), "kutu işaretlenmedi");
+        // İşaretsiz: aynı adresten, kimliğini kanıtlasa da her seferinde sorulur; anahtar aynı kalır.
+        for _ in 0..2 {
+            assert_eq!(shake(&id, Some(&token), home).0, ["WAIT", "OK SAME"]);
+        }
+        // Kutu işaretlendi: bundan sonra sorulmaz, adres değişse de.
+        TRUST.store(true, Ordering::SeqCst);
+        assert_eq!(shake(&id, Some(&token), home).0, ["WAIT", "OK SAME"]);
+        TRUST.store(false, Ordering::SeqCst);
+        assert_eq!(shake(&id, Some(&token), home).0, ["OK SAME"]);
+        assert_eq!(shake(&id, Some(&token), cafe).0, ["OK SAME"]);
+        assert_eq!(policy(), Some((true, "192.168.7.7".into())), "son adres yazılır, politika kalır");
+        // Yerelde kesildi: 10 dk boyunca sorusuz cihaz da sorulur. İşaretlemeden izin verilirse hep sorulur.
+        suspend(&id);
+        assert_eq!(shake(&id, Some(&token), home).0, ["WAIT", "OK SAME"]);
+        assert_eq!(policy().map(|p| p.0), Some(false));
+        // Yeniden işaretlenirse askı da biter.
+        TRUST.store(true, Ordering::SeqCst);
+        assert_eq!(shake(&id, Some(&token), home).0, ["WAIT", "OK SAME"]);
+        TRUST.store(false, Ordering::SeqCst);
+        assert_eq!(shake(&id, Some(&token), home).0, ["OK SAME"]);
+        // Gösterge gösterilemiyorsa oturum açılmaz, sorusuz cihazda da.
+        INDICATOR.store(2, Ordering::SeqCst);
+        let (lines, _, ok) = shake(&id, Some(&token), home);
+        assert_eq!((lines, ok), (vec!["OFF".into()], false));
+        assert!(viewer().is_none(), "reddedilen oturum kayıtlı kalmaz");
+        INDICATOR.store(1, Ordering::SeqCst);
+        // Yanlış anahtar sorusuz geçemez; izin verilirse yeni eşleşme "her seferinde sor" başlar.
+        let (lines, fresh, _) = shake(&id, Some(&[1u8; 32]), home);
+        assert_eq!(lines, ["WAIT", "OK NEW"]);
+        assert_eq!(policy().map(|p| p.0), Some(false));
+        // Ayarlar'daki anahtar.
+        set_auto(&id, true);
+        assert_eq!(shake(&id, Some(&fresh), home).0, ["OK SAME"]);
+        set_auto(&id, false);
+        assert_eq!(shake(&id, Some(&fresh), home).0, ["WAIT", "OK SAME"]);
+        forget(&id);
+        assert_eq!(policy(), None);
+    }
+
+    #[test]
+    fn a_refused_address_is_told_apart_from_a_busy_question() {
+        let (mut l, now, a) = (Limits::default(), Instant::now(), Ipv4Addr::new(192, 168, 1, 5));
+        assert!(l.may_ask(a, now) && !l.may_ask(a, now) && !l.refused(a, now), "sık soruldu, reddedilmedi");
+        l.asked(a, true, now);
+        assert!(l.refused(a, now) && !l.refused(a, now + TEN_MINUTES));
     }
 
     #[test]
@@ -2679,6 +3144,7 @@ mod tests {
                 }
                 MSG_CURSOR => cursor = Some(plain.len()),
                 MSG_AGENT => agent = Some(u32::from_be_bytes([plain[1], plain[2], plain[3], plain[4]])),
+                MSG_PC_STATE => println!("  ekran durumu: {:?}", &plain[1..]),
                 MSG_STATE => println!("  not: {}", String::from_utf8_lossy(&plain[3..])),
                 other => println!("  ileti {other:#04x} ({} bayt)", plain.len()),
             }
@@ -2709,8 +3175,8 @@ mod tests {
         }
     }
 
-    /// Elle: sunucu 127.0.0.1'de açılır, istemci (COMMIT2) el sıkışmasıyla "OK NEW"e (onay ve şerit teyidi test
-    /// kancasıyla verilir) ve ilk anahtar kareye dek gelinir; ardından SAME, yerelde kesilmiş cihaz (sorulur),
+    /// Elle: sunucu 127.0.0.1'de açılır, istemci (COMMIT2) el sıkışmasıyla "OK NEW"e (onay ve gösterge teyidi test
+    /// kancasıyla verilir) ve ilk anahtar kareye dek gelinir; ardından sorularak SAME, sorusuz SAME, yerelde kesilmiş cihaz (sorulur),
     /// yanlış anahtar (NEW), eski COMMIT ve ad değiştirme (DENY) denenir. Ekranı YAKALAR, hiçbir fare/klavye
     /// girdisi vermez; ayarlar bellektedir (kayıt defterine yazılmaz).
     #[test]
@@ -2722,6 +3188,7 @@ mod tests {
         store::set_flag(ENABLED_SETTING, true);
         ENABLED.store(2, Ordering::SeqCst);
         AUTO_APPROVE.store(true, Ordering::SeqCst);
+        INDICATOR.store(1, Ordering::SeqCst);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let gen = GENERATION.load(Ordering::SeqCst);
@@ -2733,19 +3200,24 @@ mod tests {
         assert_eq!((kind.as_str(), waited), ("NEW", true));
         assert_eq!(trusted().len(), 1);
         wait_until_idle();
-        println!("2. bağlantı (eşleşilmiş cihaz):");
+        forget_limits_for_tests();
+        println!("2. bağlantı (eşleşilmiş cihaz, her seferinde sorulur):");
+        let (kind, _, waited) = client_session(port, &id, Some(&token));
+        assert_eq!((kind.as_str(), waited), ("SAME", true));
+        wait_until_idle();
+        set_auto(&id, true);
+        println!("   bağlantı (sorusuz cihaz):");
         let (kind, _, waited) = client_session(port, &id, Some(&token));
         assert_eq!((kind.as_str(), waited), ("SAME", false));
         wait_until_idle();
-        // Bu bilgisayarda "Bağlantıyı kes" denmiş gibi: cihaz kimliğini kanıtlasa da yeniden sorulur
-        // (sorular arası 10 sn).
+        // Bu bilgisayarda "Bağlantıyı kes" denmiş gibi: cihaz kimliğini kanıtlasa da yeniden sorulur.
         suspend(&id);
-        std::thread::sleep(Duration::from_secs(11));
+        forget_limits_for_tests();
         println!("3. bağlantı (yerelde kesilmiş, doğru anahtar):");
         let (kind, _, waited) = client_session(port, &id, Some(&token));
         assert_eq!((kind.as_str(), waited), ("SAME", true));
         wait_until_idle();
-        std::thread::sleep(Duration::from_secs(11));
+        forget_limits_for_tests();
         println!("4. bağlantı (yanlış anahtar):");
         let (kind, _, waited) = client_session(port, &id, Some(&[1u8; 32]));
         assert_eq!((kind.as_str(), waited), ("NEW", true));

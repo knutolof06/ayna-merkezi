@@ -46,6 +46,25 @@ pub enum Clip {
 }
 
 impl Clip {
+    /// Düz BGRA pikseller (üstten alta) → pano resmi.
+    pub fn image(w: u32, h: u32, bgra: &[u8]) -> Option<Clip> {
+        let row = w as usize * 4;
+        if row == 0 || bgra.len() != row * h as usize {
+            return None;
+        }
+        let mut dib = Vec::with_capacity(40 + bgra.len());
+        dib.extend_from_slice(&40u32.to_le_bytes());
+        dib.extend_from_slice(&w.to_le_bytes());
+        dib.extend_from_slice(&h.to_le_bytes());
+        dib.extend_from_slice(&[1, 0, 32, 0]);
+        dib.extend_from_slice(&[0; 24]);
+        // BMP alttan üste sıralıdır.
+        for line in bgra.chunks_exact(row).rev() {
+            dib.extend_from_slice(line);
+        }
+        bmp_from_dib(&dib).map(Clip::Image)
+    }
+
     pub fn kind(&self) -> u8 {
         match self {
             Clip::Text(_) => KIND_TEXT,

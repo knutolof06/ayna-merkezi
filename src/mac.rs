@@ -125,6 +125,9 @@ pub const MSG_MOUSE_MOVE: u8 = 0x10;
 pub const MSG_MOUSE_BUTTON: u8 = 0x11;
 pub const MSG_SCROLL: u8 = 0x12;
 pub const MSG_KEY: u8 = 0x13;
+/// Windows (`pchost`) → istemci: [ne][değer]; ekranın durumu (kilitli, güvenli masaüstü…) ya da tek seferlik ipucu
+/// (`pchost::PC_SCREEN`, `PC_NOTICE`). Mac ajanı göndermez.
+pub const MSG_PC_STATE: u8 = 0x50;
 const MSG_KEYFRAME: u8 = 0x14;
 const MSG_PING: u8 = 0x15;
 const MSG_PAUSE: u8 = 0x16;
@@ -304,6 +307,11 @@ struct Shared {
     more: more::More,
     /// Karşı taraf (oturum boyunca değişmez).
     kind: Kind,
+    /// Yalnız `Kind::Pc`: karşıdaki ekranın durumu (`pchost::Screen`), bekleyen ipucu (0 yok) ve bu denemede kayıtlı
+    /// eşleşme anahtarı var mı.
+    pc_screen: AtomicU8,
+    pc_notice: AtomicU8,
+    pc_known: AtomicBool,
 }
 
 /// Mac'e gönderilen toplu iş: beklenen, Mac'in bitirdiği ve yarıda okunamayan dosya sayısı.
@@ -454,6 +462,9 @@ impl Mac {
                 in_use: AtomicBool::new(false),
                 more: Default::default(),
                 kind,
+                pc_screen: AtomicU8::new(0),
+                pc_notice: AtomicU8::new(0),
+                pc_known: AtomicBool::new(false),
             }),
         }
     }
@@ -866,6 +877,21 @@ impl Mac {
 
     pub fn take_note(&self) -> Option<String> {
         self.shared.note.lock().unwrap().take()
+    }
+
+    /// Windows bilgisayarın ekran durumu: kilitliyken görüntü gelmez, bağlantı sürer.
+    pub fn pc_screen(&self) -> crate::pchost::Screen {
+        crate::pchost::Screen::from_code(self.shared.pc_screen.load(Ordering::SeqCst))
+    }
+
+    /// Windows bilgisayardan gelen, gösterilmemiş ipucu (`pchost::NOTICE_*`).
+    pub fn take_pc_notice(&self) -> Option<u8> {
+        Some(self.shared.pc_notice.swap(0, Ordering::SeqCst)).filter(|&n| n != 0)
+    }
+
+    /// Bu Windows bilgisayarla önceden eşleşildi: onay beklenirken kod karşılaştırması gerekmez.
+    pub fn pc_known(&self) -> bool {
+        self.shared.pc_known.load(Ordering::SeqCst)
     }
 
     pub fn state(&self) -> State {
@@ -1355,6 +1381,11 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
     };
     let t = format!("AYNA2|{nonce}|{mac_pub}|{win_pub}|{id}|{name}");
     let key = mac_key(kind, code);
+    if pc {
+        shared.pc_known.store(key.is_some(), Ordering::SeqCst);
+        shared.pc_screen.store(0, Ordering::SeqCst);
+        shared.pc_notice.store(0, Ordering::SeqCst);
+    }
     let proof = match &key {
         Some(k) => hex(&crypto::hmac(k, format!("hello|{t}").as_bytes()).ok_or(i18n::t("İmza hesaplanamadı.", "Could not compute the signature."))?),
         None => "-".to_string(),
@@ -1657,6 +1688,15 @@ fn run_session(
                 }
             }
             MSG_DRAG_LIST..=MSG_PUT_DONE if mac => receive_file_message(shared, &plain, notify),
+            MSG_PC_STATE if !mac => {
+                match plain[1..] {
+                    [crate::pchost::PC_SCREEN, v, ..] => shared.pc_screen.store(v, Ordering::SeqCst),
+                    [crate::pchost::PC_NOTICE, v, ..] => shared.pc_notice.store(v, Ordering::SeqCst),
+                    // Daha yeni bir sürümün iletisi.
+                    _ => {}
+                }
+                post(notify);
+            }
             // Windows'tan beklenmeyen ileti yok sayılır (Mac'e özgü ek özellikler yok).
             _ if !mac => {}
             _ => {
@@ -2653,8 +2693,9 @@ mod tests {
 
     /// Elle: `cargo test --release --locked pc_client_reaches_the_windows_server -- --ignored --nocapture`.
     /// Gerçek `Mac::new_pc` istemcisi 127.0.0.1'deki `pchost` sunucusuna bağlanır (bulma atlanır): yeni cihaz
-    /// akışında doğrulama kodunu test onaylar, OK NEW, ekran boyutu ve ilk anahtar kare (SPS); ikinci bağlantı
-    /// kayıtlı anahtarla soru olmadan (OK SAME). Penceresiz; fare/klavye GÖNDERMEZ. Sunucu ekranı yakalar.
+    /// akışında doğrulama kodunu test onaylar, OK NEW, ekran boyutu ve ilk anahtar kare (SPS); ikinci bağlantıda
+    /// izin yeniden sorulur ama kod onayı istenmez; "Sorusuz" seçilince soru olmadan (OK SAME). Penceresiz;
+    /// fare/klavye GÖNDERMEZ. Sunucu ekranı yakalar.
     /// Ayarlar (eşleşme anahtarı, cihaz kimliği) iki tarafta da bellekte: kayıt defterine yazılmaz.
     #[test]
     #[ignore]
@@ -2687,18 +2728,34 @@ mod tests {
         println!("  ekran {:?}, ilk anahtar kare (bayt, SPS) {:?}, {} ms", m.screen(), first, started.elapsed().as_millis());
         assert!(m.screen().is_some(), "MSG_SCREEN gelmedi");
         assert!(first.is_some_and(|f| f.1), "SPS'li anahtar kare gelmedi");
+        let idle = || {
+            let wait = Instant::now();
+            while crate::pchost::active_name().is_some() && wait.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
         m.disconnect();
-        let wait = Instant::now();
-        while crate::pchost::active_name().is_some() && wait.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        idle();
 
-        println!("2. bağlantı (eşleşilmiş cihaz):");
+        println!("2. bağlantı (eşleşilmiş cihaz, her seferinde sorulur):");
+        crate::pchost::forget_limits_for_tests();
+        m.connect(&code);
+        let seen = wait_connected(&m, Duration::from_secs(20));
+        assert!(m.connected() && m.pc_known(), "ikinci bağlantı açılmadı: {:?}", m.state());
+        assert!(!seen.iter().any(|s| s.starts_with("Confirm")), "eşleşilmiş cihazda kod onayı istendi: {seen:?}");
+        m.disconnect();
+        idle();
+
+        println!("3. bağlantı (sorusuz cihaz):");
+        for d in crate::pchost::trusted_devices() {
+            assert!(!d.auto, "kutucuk işaretlenmeden sorusuz olmamalı");
+            crate::pchost::set_auto(&d.id, true);
+        }
         *FIRST_KEY.lock().unwrap() = None;
         m.connect(&code);
         let seen = wait_connected(&m, Duration::from_secs(20));
-        assert!(m.connected(), "ikinci bağlantı açılmadı: {:?}", m.state());
-        assert!(!seen.iter().any(|s| s.starts_with("Waiting") || s.starts_with("Confirm")), "eşleşilmiş cihaza soru soruldu (OK SAME beklenirdi): {seen:?}");
+        assert!(m.connected(), "üçüncü bağlantı açılmadı: {:?}", m.state());
+        assert!(!seen.iter().any(|s| s.starts_with("Waiting") || s.starts_with("Confirm")), "sorusuz cihaza soru soruldu (OK SAME beklenirdi): {seen:?}");
         println!("  OK SAME: soru sorulmadan bağlandı");
         m.disconnect();
         *DIRECT.lock().unwrap() = None;

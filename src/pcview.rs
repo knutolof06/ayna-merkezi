@@ -33,6 +33,7 @@ use crate::i18n::{t, tf};
 use crate::mac::{self, Kind, Mac, State};
 use crate::macview::{self, Look};
 use crate::panel;
+use crate::pchost::{self, Screen};
 use crate::rdp::{self, Row};
 use crate::taskbar::{self, draw_pc, Canvas, Device};
 use crate::util::{self, height, width};
@@ -660,16 +661,17 @@ unsafe fn layout(hwnd: HWND) {
 
 /// Bağlıyken görüntü, değilken form; oynatıcı bağlantı sürdükçe kalır.
 unsafe fn update_mode(hwnd: HWND) {
-    let Some((connected, form, video, edits)) = with(hwnd, |v| {
+    let Some((connected, covered, form, video, edits)) = with(hwnd, |v| {
         let state = v.mac.state();
-        (matches!(state, State::Connected(_)), matches!(state, State::Idle | State::Failed(_)), v.video, [v.name_edit, v.code_edit])
+        (matches!(state, State::Connected(_)), v.covered(), matches!(state, State::Idle | State::Failed(_)), v.video, [v.name_edit, v.code_edit])
     }) else {
         return;
     };
     if connected && edits.contains(&GetFocus()) {
         let _ = SetFocus(hwnd);
     }
-    let _ = ShowWindow(video, if connected { SW_SHOWNA } else { SW_HIDE });
+    // Karşıdaki ekran kilitliyken son kare durmasın: yerine açıklama çizilir, oynatıcı hazır kalır.
+    let _ = ShowWindow(video, if connected && !covered { SW_SHOWNA } else { SW_HIDE });
     for e in edits {
         let _ = ShowWindow(e, if form { SW_SHOWNA } else { SW_HIDE });
     }
@@ -838,9 +840,14 @@ impl View {
         self.mac.connected()
     }
 
-    /// İlk eşleşmenin doğrulama kodu adımı (henüz onaylanmadı).
+    /// Bağlı ama karşıdaki ekran görülemiyor (kilitli, UAC): yerine açıklama çizilir.
+    fn covered(&self) -> bool {
+        self.connected() && self.mac.pc_screen() != Screen::Open
+    }
+
+    /// İlk eşleşmenin doğrulama kodu adımı (henüz onaylanmadı). Önceden eşleşilmiş bilgisayar yalnız izin bekler.
     fn asks_code(&self) -> bool {
-        !self.decided && matches!(self.mac.state(), State::Waiting { .. } | State::Confirm { .. })
+        !self.decided && !self.mac.pc_known() && matches!(self.mac.state(), State::Waiting { .. } | State::Confirm { .. })
     }
 
     fn control_at(&self, pt: (i32, i32)) -> Option<Ctl> {
@@ -968,6 +975,10 @@ impl View {
             return;
         }
         let state = self.mac.state();
+        if matches!(state, State::Connected(_)) && self.covered() {
+            self.paint_covered(w, h);
+            return;
+        }
         if matches!(state, State::Connected(_)) {
             let dc = GetDC(self.hwnd);
             FillRect(dc, &rc, HBRUSH(GetStockObject(BLACK_BRUSH).0));
@@ -983,7 +994,16 @@ impl View {
         draw_pc(&mut c, f.glyph.0, f.glyph.1, s * 2.6, p.secondary);
         let form = matches!(state, State::Idle | State::Failed(_));
         let two = self.asks_code();
+        let known = self.mac.pc_known();
         let (title, subtitle, button, note, note_color) = match &state {
+            State::Waiting { name, sas } if known => (
+                t("İzin bekleniyor", "Waiting for permission").to_string(),
+                tf("{} ekranında \"İzin ver\"e basılması bekleniyor.", "Waiting for \"Allow\" to be clicked on {}.", &[name]),
+                t("Vazgeç", "Cancel"),
+                // Eski sürüm, adres değişince eşleşilmiş cihaz için de kod gösterir.
+                tf("Orada bir kod görünüyorsa bu olmalı: {}", "If a code is shown there, it must be: {}", &[sas]),
+                p.secondary,
+            ),
             State::Waiting { name, .. } => (
                 t("Doğrulama kodu", "Verification code").to_string(),
                 tf("{} ekranındaki kod bu mu?", "Is this the code on {}'s screen?", &[name]),
@@ -1072,7 +1092,7 @@ impl View {
                 text(mem, fonts.small, p.secondary, t("Ad (isteğe bağlı)", "Name (optional)"), f.name_label, DT_LEFT);
                 text(mem, fonts.small, p.secondary, t("Kod", "Code"), f.code_label, DT_LEFT);
             }
-            if let State::Waiting { sas, .. } | State::Confirm { sas, .. } = &state {
+            if let (State::Waiting { sas, .. } | State::Confirm { sas, .. }, false) = (&state, known) {
                 text(mem, fonts.big, p.text, sas, f.sas, DT_CENTER);
             }
             if two {
@@ -1082,6 +1102,49 @@ impl View {
                 text(mem, fonts.body, [1.0, 1.0, 1.0], button, f.button, DT_CENTER);
             }
             wrap(mem, fonts.small, note_color, &note, f.note);
+        });
+    }
+
+    /// Karşıdaki ekran kilitliyken görüntünün yerine: ne olduğu ve bağlantının sürdüğü.
+    unsafe fn paint_covered(&self, w: i32, h: i32) {
+        let (title, note) = match self.mac.pc_screen() {
+            Screen::Locked => (
+                t("Ekran kilitli", "The screen is locked"),
+                t(
+                    "Bağlantı sürüyor; öbür bilgisayarın kilidi açılınca görüntü geri gelir.",
+                    "The connection stays open; the picture returns when the other computer is unlocked.",
+                ),
+            ),
+            Screen::Secure => (
+                t("Güvenli ekran açık", "A secure screen is open"),
+                t(
+                    "Öbür bilgisayarda yönetici onayı ya da oturum açma ekranı var; buradan görülemez ve kontrol edilemez.",
+                    "The other computer is showing an administrator prompt or the sign-in screen; it cannot be seen or controlled from here.",
+                ),
+            ),
+            _ => (
+                t("Görüntü alınamıyor", "No picture right now"),
+                t(
+                    "Öbür bilgisayarın ekranı şu an yakalanamıyor; bağlantı sürüyor, yeniden deneniyor.",
+                    "The other computer's screen cannot be captured right now; the connection stays open and it is being retried.",
+                ),
+            ),
+        };
+        let s = self.scale;
+        let p = palette(false);
+        let mut c = Canvas::new(w as usize, h as usize);
+        c.fill_background(p.bg, 1.0);
+        let (wf, mid) = (w as f32, h as f32 / 2.0);
+        draw_pc(&mut c, wf / 2.0, mid - 46.0 * s, s * 2.2, p.secondary);
+        let side = ((wf - 380.0 * s) / 2.0).max(12.0 * s);
+        hub::blit(self.hwnd, w, h, &c, |mem| {
+            text(mem, self.fonts.title, p.text, title, [side, mid - 14.0 * s, wf - side, mid + 16.0 * s], DT_CENTER | DT_END_ELLIPSIS);
+            let old = SelectObject(mem, self.fonts.small);
+            SetTextColor(mem, colorref(p.secondary));
+            let mut r = to_rect(&[side, mid + 20.0 * s, wf - side, h as f32 - 4.0 * s]);
+            let mut line: Vec<u16> = note.encode_utf16().collect();
+            DrawTextW(mem, &mut line, &mut r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+            SelectObject(mem, old);
         });
     }
 }
@@ -1160,6 +1223,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         mac::WM_APP_MAC => {
             with(hwnd, |v| v.tick());
             after_state(hwnd);
+            let notice = with(hwnd, |v| v.mac.take_pc_notice()).flatten();
+            if notice == Some(pchost::NOTICE_ELEVATED) && visible(hwnd) {
+                crate::toast::show(
+                    hwnd,
+                    t("Bu pencere yönetici izniyle çalışıyor; buradan kontrol edilemez.", "This window runs as administrator; it cannot be controlled from here."),
+                );
+            }
             LRESULT(0)
         }
         mac::WM_APP_CURSOR => {
@@ -1403,7 +1473,7 @@ pub fn panel_info(code: &str) -> Option<panel::Info> {
         sound: panel::Sound { muted: None, note: t("Bu ekranda ses henüz yok", "No sound on this screen yet") },
         connected: live(code).is_some(),
         open: t("Bağlan", "Connect"),
-        extra: None,
+        extras: Vec::new(),
     })
 }
 
@@ -1444,7 +1514,7 @@ pub fn panel_act(code: &str, a: panel::Act) {
                     toggle_look(h, if a == panel::Act::Full { Look::Full } else { Look::Mini });
                 }
             }
-            panel::Act::Sound | panel::Act::Extra => {}
+            panel::Act::Sound | panel::Act::Extra(_) => {}
         }
     }
 }

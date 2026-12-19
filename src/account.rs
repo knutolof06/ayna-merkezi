@@ -22,9 +22,11 @@ pub enum Setting {
     Label,
     /// Ekran boyutu (yüzde).
     Size,
+    /// Uzak Masaüstü seçenekleri (`rdpopts`).
+    Options,
 }
 
-const ALL: [Setting; 2] = [Setting::Label, Setting::Size];
+const ALL: [Setting; 3] = [Setting::Label, Setting::Size, Setting::Options];
 
 impl Setting {
     /// Kayıt: satır başına "kimlik\tdeğer".
@@ -32,6 +34,7 @@ impl Setting {
         match self {
             Setting::Label => w!("IkonEtiketleri"),
             Setting::Size => w!("EkranBoyutlari"),
+            Setting::Options => w!("RdpSecenekleri"),
         }
     }
 }
@@ -65,7 +68,7 @@ fn put(list: &mut Pairs, id: &str, value: &str) -> bool {
 }
 
 thread_local! {
-    static CACHE: RefCell<[Option<Pairs>; ALL.len()]> = const { RefCell::new([None, None]) };
+    static CACHE: RefCell<[Option<Pairs>; ALL.len()]> = const { RefCell::new([None, None, None]) };
 }
 
 pub fn all(s: Setting) -> Pairs {

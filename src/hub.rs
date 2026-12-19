@@ -44,7 +44,7 @@ const SHARE_HEAD: f32 = 64.0;
 const SHARE_CODE: f32 = 56.0;
 const SHARE_ACTIVE: f32 = 44.0;
 const SHARE_TRUST_HEAD: f32 = 28.0;
-const SHARE_TRUST_ROW: f32 = 36.0;
+const SHARE_TRUST_ROW: f32 = 46.0;
 /// Sayfa kaydırması: tekerlek çentiği başına mantıksal piksel.
 const PAGE_STEP: f32 = 48.0;
 const GENERAL_H: f32 = 162.0;
@@ -79,6 +79,8 @@ enum Ctl {
     ShareSwitch,
     ShareCopy,
     ShareKick,
+    /// Güvenilen cihazın "Sorusuz" anahtarı.
+    AutoSwitch(usize),
     Forget(usize),
 }
 
@@ -88,8 +90,7 @@ struct Share {
     on: bool,
     code: String,
     active: Option<String>,
-    /// (kimlik, ad, adres)
-    trusted: Vec<(String, String, String)>,
+    trusted: Vec<crate::pchost::Device>,
 }
 
 impl Share {
@@ -495,6 +496,12 @@ fn forget_rect(b: &[f32; 4], s: f32) -> [f32; 4] {
     [b[2] - 72.0 * s, cy - 13.0 * s, b[2], cy + 13.0 * s]
 }
 
+/// Güvenilen cihaz satırının "Sorusuz" anahtarı.
+fn auto_rect(b: &[f32; 4], s: f32) -> [f32; 4] {
+    let (cy, right) = ((b[1] + b[3]) / 2.0, b[2] - 82.0 * s);
+    [right - 46.0 * s, cy - 14.0 * s, right, cy + 14.0 * s]
+}
+
 fn layout(s: f32, share: &Share) -> Layout {
     let x0 = PAD * s;
     let x1 = (W - PAD) * s;
@@ -548,6 +555,8 @@ enum Action {
     Kick,
     /// (kimlik, ad)
     Forget(String, String),
+    /// Güvenilen cihazın politikası: (kimlik, sorusuz mu).
+    Auto(String, bool),
     Features,
     Autostart,
     Language,
@@ -723,6 +732,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             crate::pchost::disconnect();
             refresh_now(hwnd);
         }
+        // Bağlı olan karşı taraf kendine sorusuz bağlanma izni veremez; kapatmak serbest.
+        Action::Auto(_, true) if crate::pchost::clicked_remotely() => {}
+        Action::Auto(id, auto) => {
+            crate::pchost::set_auto(&id, auto);
+            refresh_now(hwnd);
+        }
         Action::Forget(id, name) => {
             let q = util::wide(&tf(
                 "“{}” unutulsun mu? Bu cihaz yeniden bağlanmak isterse yeniden onayınız istenir.",
@@ -810,7 +825,7 @@ fn apply_update_when_idle() {
             return;
         }
         // Pencere gizli olsa da süren iş kesilmez: ses, kayıt, dosya aktarımı.
-        if macview::busy() || crate::transfer::active() {
+        if macview::busy() || crate::wincap::busy() || crate::transfer::active() {
             return;
         }
         // Başarısız deneme bir dakika sonra yinelenir; üçüncüden sonra yeniden denetlenir.
@@ -1004,6 +1019,9 @@ impl Hub {
             if hit(&forget_rect(b, s), x, y) {
                 return Some(Ctl::Forget(i));
             }
+            if hit(&auto_rect(b, s), x, y) {
+                return Some(Ctl::AutoSwitch(i));
+            }
         }
         [
             (Ctl::Add(L::Rdp), l.rdp.add),
@@ -1081,7 +1099,8 @@ impl Hub {
             Some(Ctl::ShareSwitch) => Action::ToggleShare,
             Some(Ctl::ShareCopy) => Action::CopyCode,
             Some(Ctl::ShareKick) => Action::Kick,
-            Some(Ctl::Forget(i)) => self.share.trusted.get(i).map_or(Action::Paint, |d| Action::Forget(d.0.clone(), d.1.clone())),
+            Some(Ctl::Forget(i)) => self.share.trusted.get(i).map_or(Action::Paint, |d| Action::Forget(d.id.clone(), d.name.clone())),
+            Some(Ctl::AutoSwitch(i)) => self.share.trusted.get(i).map_or(Action::Paint, |d| Action::Auto(d.id.clone(), !d.auto)),
             _ => Action::Paint,
         }
     }
@@ -1215,10 +1234,12 @@ impl Hub {
             }
             return;
         }
-        for ((_, name, ip), b) in self.share.trusted.iter().zip(&l.trusted) {
-            let fb = forget_rect(b, s);
-            text(mem, f.body, p.text, &format!("{name} · {ip}"), [b[0], b[1], fb[0] - 8.0 * s, b[3]], DT_LEFT | DT_END_ELLIPSIS);
-            text(mem, f.small, p.text, t("Unut", "Forget"), fb, DT_CENTER);
+        for (d, b) in self.share.trusted.iter().zip(&l.trusted) {
+            let (right, cy) = (auto_rect(b, s)[0] - 8.0 * s, (b[1] + b[3]) / 2.0);
+            let policy = if d.auto { t("Sorusuz", "Without asking") } else { t("Her seferinde sor", "Ask every time") };
+            text(mem, f.body, p.text, &d.name, [b[0], b[1] + 4.0 * s, right, cy + 1.0 * s], DT_LEFT | DT_END_ELLIPSIS);
+            text(mem, f.small, p.secondary, &format!("{policy} · {}", d.ip), [b[0], cy + 1.0 * s, right, b[3] - 4.0 * s], DT_LEFT | DT_END_ELLIPSIS);
+            text(mem, f.small, p.text, t("Unut", "Forget"), forget_rect(b, s), DT_CENTER);
         }
     }
 
@@ -1285,7 +1306,8 @@ impl Hub {
                 if self.share.active.is_some() {
                     card_bg_alpha(&mut c, l.share.kick, p.field, 8.0 * s, alpha(Ctl::ShareKick));
                 }
-                for (i, b) in l.share.trusted.iter().enumerate().take(self.share.trusted.len()) {
+                for ((i, b), d) in l.share.trusted.iter().enumerate().zip(&self.share.trusted) {
+                    switch(&mut c, auto_rect(b, s), d.auto, p.accent, p.switch_off, s);
                     card_bg_alpha(&mut c, forget_rect(b, s), p.field, 8.0 * s, alpha(Ctl::Forget(i)));
                 }
             }
@@ -1505,7 +1527,7 @@ mod tests {
             on: true,
             code: "123456789".into(),
             active: Some("x".into()),
-            trusted: (0..8).map(|i| (i.to_string(), "c".into(), "10.0.0.2".into())).collect(),
+            trusted: (0..8).map(|i| crate::pchost::Device { id: i.to_string(), name: "c".into(), ip: "10.0.0.2".into(), auto: i % 2 == 0 }).collect(),
         };
         let contents = [
             ("boş", TITLE_H + MAC_H + GAP + list_height(0) + GAP + list_height(0) + GAP + SHARE_HEAD + GAP + GENERAL_H + PAD),
