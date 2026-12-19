@@ -22,6 +22,8 @@ const RATE: usize = 48_000;
 const TAIL: usize = RATE * 4 / 5;
 /// Bir iletideki en çok ses.
 const CHUNK: usize = 9600;
+/// Ses sürücüsü takılırsa oturumun kapanışı en çok bu kadar bekler.
+const STOP_WAIT: Duration = Duration::from_secs(2);
 /// Susturulan çıkışın kimliği (çökmeden sonra geri açmak için).
 const MUTED_SETTING: &str = "PcSusturulan";
 
@@ -70,9 +72,14 @@ impl Loopback {
 impl Drop for Loopback {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Hoparlör geri açılmadan oturum bitmiş sayılmaz.
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        let Some(t) = self.thread.take() else { return };
+        let until = Instant::now() + STOP_WAIT;
+        while !t.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !t.is_finished() {
+            util::log("PC paylaşımı: ses aygıtı yanıt vermiyor; oturum onsuz kapatılıyor.");
+            restore(false);
         }
     }
 }
@@ -258,6 +265,16 @@ pub(crate) mod tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Takılan ses sürücüsü oturumun kapanmasını engellemez.
+    #[test]
+    fn a_hung_driver_does_not_block_closing() {
+        let flag = || Arc::new(AtomicBool::new(false));
+        let thread = std::thread::spawn(|| std::thread::sleep(STOP_WAIT + Duration::from_secs(20)));
+        let began = Instant::now();
+        drop(Loopback { stop: flag(), on: flag(), mute: flag(), thread: Some(thread) });
+        assert!(began.elapsed() >= STOP_WAIT && began.elapsed() < STOP_WAIT + Duration::from_secs(1));
     }
 
     #[test]

@@ -21,6 +21,60 @@ pub struct PcOptions {
     pub fast: bool,
 }
 
+/// Karşı taraf istemeden ve kullanıcının bir hareketi olmadan olabilecekler sınırlıdır: paylaşan bilgisayar ele
+/// geçirilmiş olabilir.
+///
+/// - Buradaki dosyalar (`0x3F WANT`): iletilen her Ctrl+V için bir kez, bu süre içinde istenebilir.
+const PASTE_KEY: Duration = Duration::from_secs(10);
+/// - Orada kopyalandı haberi bu süre içinde iletilen bir kopyalama hareketine (Ctrl+C, sağ tık menüsü) bağlıysa
+///   kullanıcı istemiş sayılır; her hareket bir haber içindir.
+const COPY_GESTURE: Duration = Duration::from_secs(15);
+/// - Kopyalayıp hemen pencereden çıkan kullanıcıya içerik yine ulaşsın.
+const COPY_FRESH: Duration = Duration::from_secs(3);
+/// - Arka plandayken gelen içerik pencere öne gelene dek en çok bu kadar bekler.
+pub const HOLD: Duration = Duration::from_secs(60);
+/// - Hareketsiz alınan dosyalar oturum başına en çok bu kadardır (tek kopya `SMALL_COPY`).
+const AUTO_TOTAL: u64 = 100 << 20;
+/// Boş dosyalar da sınırdan yer.
+const FILE_COST: u64 = 4096;
+
+/// Karşıda kopyalanan dosyalarla ne yapılacağı.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fetch {
+    /// Hemen, kendiliğinden (küçük).
+    Auto,
+    /// Kullanıcı orada kopyalayıp bu pencereden ayrıldı: yapıştıracak.
+    Asked,
+    Wait,
+    TooBig,
+    /// Büyük ama kullanıcının kopyaladığı bilinmiyor: alınmaz.
+    Unasked,
+    Forget,
+}
+
+/// `front`: izleyici penceresi önde; `asked`: kopyalama hareketine bağlı; `room`: kendiliğinden alma payı var.
+fn plan(front: bool, asked: bool, age: Duration, bytes: u64, room: bool) -> Fetch {
+    if bytes <= SMALL_COPY && room && (front || (asked && age < COPY_FRESH)) {
+        Fetch::Auto
+    } else if front {
+        Fetch::Wait
+    } else if asked {
+        if bytes > LARGE_COPY { Fetch::TooBig } else { Fetch::Asked }
+    } else if bytes > SMALL_COPY || !room {
+        Fetch::Unasked
+    } else if age < HOLD {
+        Fetch::Wait
+    } else {
+        Fetch::Forget
+    }
+}
+
+/// Bir gönderim; `finish` yalnız kendi ilerlemesini kaldırır.
+pub(super) struct Sending {
+    id: u32,
+    _busy: Option<Busy>,
+}
+
 #[derive(Default)]
 pub(super) struct Pc {
     options: Mutex<PcOptions>,
@@ -30,11 +84,23 @@ pub(super) struct Pc {
     /// Gelen ses (bayt); testler için de okunur.
     heard: AtomicUsize,
     parts: Mutex<ClipParts>,
-    clip: Mutex<Option<Clip>>,
+    /// Karşıdan gelen son içerik ve ne zaman geldiği.
+    clip: Mutex<Option<(Clip, Instant)>>,
+    /// İletilen son Ctrl+V (kullanılınca silinir), kopyalama hareketi (bir habere bağlanınca silinir) ve son Ctrl+C.
+    paste_key: Mutex<Option<Instant>>,
+    copy_gesture: Mutex<Option<Instant>>,
+    copy_key: Mutex<Option<Instant>>,
+    /// Son "kopyalandı" haberi: kullanıcının hareketine mi bağlı, ne zaman geldi.
+    copied: Mutex<Option<(bool, Instant)>>,
+    /// İstenen listenin en büyük toplamı ve kendiliğinden mi istendiği.
+    allowed: Mutex<(u64, bool)>,
+    /// Bu oturumda kendiliğinden alınan bayt.
+    auto_used: Mutex<u64>,
+    next_sending: AtomicU32,
     /// Vazgeçilince artar.
     cancel: AtomicU32,
-    /// Giden dosyalar: gönderilen ve toplam bayt.
-    sending: Mutex<Option<(u64, u64, Busy)>>,
+    /// Giden dosyalar: hangi gönderim, gönderilen ve toplam bayt.
+    sending: Mutex<Option<(u32, u64, u64)>>,
     /// Alınan dosyaların toplamı.
     incoming: Mutex<Option<(u64, Busy)>>,
 }
@@ -60,6 +126,11 @@ pub(super) fn session_opened(shared: &Shared) {
     pc.heard.store(0, Ordering::SeqCst);
     *pc.parts.lock().unwrap() = ClipParts::default();
     *pc.clip.lock().unwrap() = None;
+    for gesture in [&pc.paste_key, &pc.copy_gesture, &pc.copy_key] {
+        *gesture.lock().unwrap() = None;
+    }
+    *pc.copied.lock().unwrap() = None;
+    *pc.auto_used.lock().unwrap() = 0;
 }
 
 pub(super) fn session_ended(shared: &Shared) {
@@ -124,14 +195,26 @@ pub(super) fn receive(shared: &Arc<Shared>, m: &[u8], notify: isize) {
         pcshare::MSG_CLIP => {
             let clip = pc.parts.lock().unwrap().push(m);
             if let Some(clip) = clip.filter(|_| shares(shared)) {
-                *pc.clip.lock().unwrap() = Some(clip);
+                *pc.clip.lock().unwrap() = Some((clip, Instant::now()));
                 unsafe {
                     let _ = PostMessageW(HWND(notify as _), WM_APP_CLIP, WPARAM(0), LPARAM(0));
                 }
             }
         }
-        // Dosya panosu: istendi, liste, kopyalandı.
-        0x3F..=0x41 if shares(shared) => {
+        more::MSG_WANT if shares(shared) => {
+            let asked = pc.paste_key.lock().unwrap().take().is_some_and(|t| t.elapsed() < PASTE_KEY);
+            if asked {
+                more::wanted(shared, notify);
+            } else {
+                util::log("Öbür bilgisayar Ctrl+V olmadan dosya istedi: gönderilmedi.");
+            }
+        }
+        more::MSG_COPIED if shares(shared) => {
+            let asked = pc.copy_gesture.lock().unwrap().take().is_some_and(|t| t.elapsed() < COPY_GESTURE);
+            *pc.copied.lock().unwrap() = Some((asked, Instant::now()));
+            more::receive(shared, m, notify);
+        }
+        more::MSG_LIST if shares(shared) => {
             more::receive(shared, m, notify);
         }
         _ => {}
@@ -145,32 +228,69 @@ fn connected(shared: &Shared) -> bool {
     shared.inner.lock().unwrap().tx.is_some()
 }
 
-/// Gönderim başladı; `finish`e dek ilerleme gösterilir.
-pub(super) fn start(shared: &Shared, total: u64) {
-    if shared.kind == Kind::Pc {
-        *shared.pc.sending.lock().unwrap() = Some((0, total, Busy::new()));
+/// Gönderim başladı; `finish`e dek ilerleme gösterilir (iki gönderim üst üsteyse sonuncununki).
+pub(super) fn start(shared: &Shared, total: u64) -> Sending {
+    if shared.kind != Kind::Pc {
+        return Sending { id: 0, _busy: None };
     }
+    let id = shared.pc.next_sending.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    *shared.pc.sending.lock().unwrap() = Some((id, 0, total));
+    Sending { id, _busy: Some(Busy::new()) }
 }
 
-pub(super) fn finish(shared: &Shared) {
-    *shared.pc.sending.lock().unwrap() = None;
+pub(super) fn finish(shared: &Shared, s: Sending) {
+    let _ = shared.pc.sending.lock().unwrap().take_if(|x| x.0 == s.id);
 }
 
-/// Her parçadan önce: karşıdaki ekran kilitliyken (yazma orada durur) bekler, ilerlemeyi yazar. Vazgeçildiyse ya da
-/// bağlantı bittiyse false. Mac'te etkisiz.
-pub(super) fn step(shared: &Shared, cancel: u32) -> bool {
+/// Gönderim sürmeli mi: vazgeçilmedi, bağlantı ve paylaşım açık. Mac'te hep true.
+pub(super) fn going(shared: &Shared, cancel: u32) -> bool {
+    shared.kind != Kind::Pc || (ticket(shared) == cancel && shares(shared) && connected(shared))
+}
+
+/// Yapıştırma için gönderilebilecek en büyük kopya aşıldı: karşıdaki bekleyiş biter, kullanıcıya söylenir.
+pub(super) fn too_big(shared: &Shared, bytes: u64, notify: isize) -> bool {
+    if shared.kind != Kind::Pc || bytes <= LARGE_COPY {
+        return false;
+    }
+    more::withdraw(shared);
+    let text = i18n::t("Kopyalanan dosyalar 2 GB'tan büyük: sürükleyip bırakın.", "The copied files are over 2 GB: drag and drop them instead.");
+    *shared.note.lock().unwrap() = Some(text.into());
+    post_files(notify, FILES_NOTE);
+    true
+}
+
+/// Gelen liste alınabilir mi. Sınır karşının bildirdiği boyuta değil, isteğin türüne bağlıdır; kendiliğinden alınan
+/// liste oturumun payından düşülür.
+pub(super) fn admit(shared: &Shared, files: usize, bytes: u64) -> bool {
+    let pc = &shared.pc;
+    let (limit, auto) = *pc.allowed.lock().unwrap();
+    if bytes > limit {
+        return false;
+    }
+    if auto {
+        let mut used = pc.auto_used.lock().unwrap();
+        let after = used.saturating_add(bytes).saturating_add(files as u64 * FILE_COST);
+        if after > AUTO_TOTAL {
+            return false;
+        }
+        *used = after;
+    }
+    true
+}
+
+/// Her parçadan önce: karşıdaki ekran kilitliyken (yazma orada durur) bekler, ilerlemeyi yazar; sürmeyecekse false.
+/// Mac'te etkisiz.
+pub(super) fn step(shared: &Shared, cancel: u32, s: &Sending) -> bool {
     if shared.kind != Kind::Pc {
         return true;
     }
-    let pc = &shared.pc;
-    let go = || pc.cancel.load(Ordering::SeqCst) == cancel && connected(shared);
-    while matches!(shared.pc_screen.load(Ordering::SeqCst), 1 | 2) && go() {
+    while matches!(shared.pc_screen.load(Ordering::SeqCst), 1 | 2) && going(shared, cancel) {
         std::thread::sleep(Duration::from_millis(100));
     }
-    if let Some((done, total, _)) = pc.sending.lock().unwrap().as_mut() {
+    if let Some((_, done, total)) = shared.pc.sending.lock().unwrap().as_mut().filter(|x| x.0 == s.id) {
         *done = (*done + CHUNK as u64).min(*total);
     }
-    go()
+    going(shared, cancel)
 }
 
 pub(super) fn ticket(shared: &Shared) -> u32 {
@@ -208,14 +328,70 @@ impl Mac {
         self.shared.pc.heard.load(Ordering::SeqCst)
     }
 
-    /// Karşıda kopyalanan, panoya yazılmayı bekleyen içerik.
-    pub fn take_pc_clip(&self) -> Option<Clip> {
-        self.shared.pc.clip.lock().unwrap().take()
+    /// Karşıda kopyalanan, panoya yazılmayı bekleyen son içerik. `front` (izleyici önde) değilken ve kullanıcı az önce
+    /// orada kopyalamadıysa bekler; uzun bekleyen düşer.
+    pub fn take_pc_clip(&self, front: bool) -> Option<Clip> {
+        let pc = &self.shared.pc;
+        let mut clip = pc.clip.lock().unwrap();
+        if clip.as_ref().is_some_and(|c| c.1.elapsed() > HOLD) {
+            *clip = None;
+        }
+        if front || self.just_copied() { clip.take().map(|c| c.0) } else { None }
+    }
+
+    /// Kullanıcı az önce bu pencerede Ctrl+C'ye bastı.
+    fn just_copied(&self) -> bool {
+        self.shared.pc.copy_key.lock().unwrap().is_some_and(|t| t.elapsed() < COPY_FRESH)
+    }
+
+    /// Burada daha yeni bir şey kopyalandı: bekleyen eskidi.
+    pub fn drop_pc_clip(&self) {
+        *self.shared.pc.clip.lock().unwrap() = None;
+    }
+
+    /// Kullanıcının bu penceredeki tuşu karşıya iletildi (Mac tuş kodu; `ctrl`: basılı tek değiştirici Ctrl).
+    pub fn pc_key(&self, code: u16, ctrl: bool) {
+        let now = Some(Instant::now());
+        match code {
+            // V
+            0x09 if ctrl => *self.shared.pc.paste_key.lock().unwrap() = now,
+            // C, X
+            0x08 | 0x07 if ctrl => {
+                *self.shared.pc.copy_gesture.lock().unwrap() = now;
+                *self.shared.pc.copy_key.lock().unwrap() = now;
+            }
+            _ => {}
+        }
+    }
+
+    /// Sağ tık iletildi: menüden kopyalanabilir.
+    pub fn pc_menu_click(&self) {
+        *self.shared.pc.copy_gesture.lock().unwrap() = Some(Instant::now());
+    }
+
+    /// Karşıda kopyalanan dosyalar için yapılacak iş ve dosya sayısı; haber yoksa `None`.
+    pub fn pc_fetch_plan(&self, front: bool) -> Option<(Fetch, u16)> {
+        let (count, bytes) = self.copied()?;
+        let (asked, at) = (*self.shared.pc.copied.lock().unwrap())?;
+        let cost = bytes.saturating_add(count as u64 * FILE_COST);
+        let room = self.shared.pc.auto_used.lock().unwrap().saturating_add(cost) <= AUTO_TOTAL;
+        Some((plan(front, asked, at.elapsed(), bytes, room), count))
+    }
+
+    /// Listeyi ister; `auto`: kullanıcı istemeden (dar sınırla).
+    pub fn pc_fetch(&self, auto: bool) -> bool {
+        *self.shared.pc.allowed.lock().unwrap() = (if auto { SMALL_COPY } else { LARGE_COPY }, auto);
+        self.request_copied()
+    }
+
+    /// İnen dosyalar pencere arkadayken de panoya yazılabilir mi: kullanıcı istedi ya da az önce orada kopyaladı.
+    pub fn pc_asked(&self) -> bool {
+        !self.shared.pc.allowed.lock().unwrap().1 || self.just_copied()
     }
 
     /// Süren aktarım: gönderiliyor mu, biten ve toplam bayt.
     pub fn pc_progress(&self) -> Option<(bool, u64, u64)> {
-        if let Some((done, total, _)) = self.shared.pc.sending.lock().unwrap().as_ref() {
+        if let Some((_, done, total)) = self.shared.pc.sending.lock().unwrap().as_ref() {
             return Some((true, *done, *total));
         }
         let total = self.shared.pc.incoming.lock().unwrap().as_ref().map(|i| i.0)?;
@@ -259,11 +435,10 @@ pub(super) fn send_files(shared: Arc<Shared>, tx: Sender<Vec<u8>>, queued: Arc<A
         say(i18n::t("Gönderilecek dosya yok.", "There are no files to send.").into());
         return;
     }
-    start(&shared, files.iter().filter_map(|(p, _)| p.metadata().ok()).fold(0, |sum, m| sum + m.len()));
+    let job = start(&shared, files.iter().filter_map(|(p, _)| p.metadata().ok()).fold(0, |sum, m| sum + m.len()));
     let batch = crypto::random::<4>().map_or(1, u32::from_be_bytes);
     shared.batches.lock().unwrap().insert(batch, Batch { expected: files.len(), ..Default::default() });
-    let wanted = || step(&shared, cancel);
-    let cancelled = || ticket(&shared) != cancel;
+    let wanted = || step(&shared, cancel, &job);
     for (path, rel) in files {
         let id = NEXT_FILE_ID.fetch_add(1, Ordering::SeqCst);
         match send_file(&tx, &queued, batch, id, &path, &rel, x, y, &wanted) {
@@ -285,13 +460,18 @@ pub(super) fn send_files(shared: Arc<Shared>, tx: Sender<Vec<u8>>, queued: Arc<A
             }
             Sent::Closed => break,
         }
-        if cancelled() {
+        if !going(&shared, cancel) {
             break;
         }
     }
-    finish(&shared);
-    if cancelled() || !connected(&shared) {
-        shared.batches.lock().unwrap().remove(&batch);
+    let stopped = !going(&shared, cancel);
+    finish(&shared, job);
+    if stopped {
+        let unfinished = shared.batches.lock().unwrap().remove(&batch).is_some();
+        // Vazgeçildiyse ve bağlantı koptuysa zaten söylendi.
+        if unfinished && connected(&shared) && ticket(&shared) == cancel {
+            say(i18n::t("Aktarım durdu: dosya paylaşımı kapandı.", "The transfer stopped: file sharing was turned off.").into());
+        }
     }
 }
 
@@ -324,4 +504,83 @@ pub(super) fn receive_partial(n: usize) -> String {
 
 pub(super) fn paste_failed() -> &'static str {
     i18n::t("Kopyalanan dosyalar öbür bilgisayara gönderilemedi.", "The copied files could not be sent to the other computer.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kullanıcı bir şey yapmadan yalnız küçük kopya, yalnız pencere öndeyken alınır.
+    #[test]
+    fn files_are_fetched_only_when_expected() {
+        let (now, soon, late) = (Duration::ZERO, Duration::from_secs(10), HOLD);
+        let (small, big, huge) = (SMALL_COPY, SMALL_COPY + 1, LARGE_COPY + 1);
+        assert_eq!(plan(true, false, now, small, true), Fetch::Auto);
+        assert_eq!(plan(false, true, now, small, true), Fetch::Auto, "kopyalayıp hemen ayrıldı");
+        // Arka planda kendiliğinden hiçbir şey alınmaz.
+        assert_eq!(plan(false, false, now, small, true), Fetch::Wait);
+        assert_eq!(plan(false, false, late, small, true), Fetch::Forget);
+        assert_eq!(plan(false, false, now, big, true), Fetch::Unasked);
+        assert_eq!(plan(false, false, now, small, false), Fetch::Unasked, "oturum payı bitti");
+        // Büyükler yalnız kullanıcı orada kopyalayıp ayrılınca.
+        assert_eq!(plan(true, true, now, big, true), Fetch::Wait);
+        assert_eq!(plan(true, false, now, big, true), Fetch::Wait);
+        assert_eq!(plan(false, true, soon, big, true), Fetch::Asked);
+        assert_eq!(plan(false, true, soon, small, false), Fetch::Asked);
+        assert_eq!(plan(false, true, now, huge, true), Fetch::TooBig);
+    }
+
+    /// Sınır karşının bildirdiğine değil isteğin türüne bağlı; kendiliğinden alınanlar oturum boyunca toplanır.
+    #[test]
+    fn automatic_copies_have_a_budget() {
+        let m = Mac::new_pc(HWND::default());
+        let (s, pc) = (&m.shared, &m.shared.pc);
+        *pc.allowed.lock().unwrap() = (SMALL_COPY, true);
+        assert!(!admit(s, 1, SMALL_COPY + 1), "tek kopya sınırı");
+        for _ in 0..3 {
+            assert!(admit(s, 1, SMALL_COPY));
+        }
+        assert!(!admit(s, 1, SMALL_COPY), "oturum toplamı");
+        *pc.auto_used.lock().unwrap() = 0;
+        let empty = (0..1000).take_while(|_| admit(s, MAX_ITEMS, 0)).count();
+        assert!((1..20).contains(&empty), "boş dosyalar da sınırlı: {empty}");
+        // Kullanıcının istediği paydan düşmez ama o da sınırlıdır.
+        *pc.allowed.lock().unwrap() = (LARGE_COPY, false);
+        assert!(admit(s, 1, LARGE_COPY) && !admit(s, 1, LARGE_COPY + 1));
+    }
+
+    /// Arka plandayken yalnız son içerik, kısa süre bekletilir; az önce orada Ctrl+C basıldıysa hemen verilir.
+    #[test]
+    fn clipboard_waits_for_the_window() {
+        let m = Mac::new_pc(HWND::default());
+        let put = |s: &str, age: u64| {
+            *m.shared.pc.clip.lock().unwrap() = Instant::now().checked_sub(Duration::from_secs(age)).map(|t| (Clip::Text(s.into()), t));
+        };
+        put("iki", 0);
+        assert_eq!(m.take_pc_clip(false), None);
+        assert_eq!(m.take_pc_clip(true), Some(Clip::Text("iki".into())));
+        assert_eq!(m.take_pc_clip(true), None);
+        put("eski", 61);
+        assert_eq!(m.take_pc_clip(true), None, "uzun bekleyen düşer");
+        put("ölü", 0);
+        m.drop_pc_clip();
+        assert_eq!(m.take_pc_clip(true), None);
+        put("kopya", 0);
+        m.pc_key(0x08, false);
+        assert_eq!(m.take_pc_clip(false), None, "Ctrl'süz C");
+        m.pc_key(0x08, true);
+        assert_eq!(m.take_pc_clip(false), Some(Clip::Text("kopya".into())));
+    }
+
+    /// Bir gönderimin bitişi, üstüne binen öbürünün ilerlemesini silmez.
+    #[test]
+    fn overlapping_sends_keep_their_progress() {
+        let m = Mac::new_pc(HWND::default());
+        let a = start(&m.shared, 100);
+        let b = start(&m.shared, 200);
+        finish(&m.shared, a);
+        assert_eq!(m.pc_progress(), Some((true, 0, 200)));
+        finish(&m.shared, b);
+        assert_eq!(m.pc_progress(), None);
+    }
 }

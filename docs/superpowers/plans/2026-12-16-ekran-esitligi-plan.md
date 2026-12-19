@@ -1,7 +1,7 @@
 # Ekran Eşitliği — Plan
 
 **Başlangıç:** 2026-12-16 (v48 yayında)
-**Durum:** implementation — Faz 0, 1 ve 2 bitti (2026-12-19), push onayı bekliyor.
+**Durum:** implementation — Faz 0–5 yazıldı (2026-12-19), son inceleme ve push aşamasında.
 
 Fikir: Mac, RDP ve Windows ekranları üç ayrı uygulama gibi değil, **aynı çerçevenin üç kanalı** gibi davransın.
 Ortak bir "ekran çerçevesi" katmanı (`src/frame.rs`) kurulur; köşe düğmeleri, sağ tık paneli, boyut, mini
@@ -159,6 +159,17 @@ kapatma, birlikte uyu/kilitle, gece uyut, açıkken uyumasın, kapanınca uyusun
   Test: yalnız birim ve 127.0.0.1 döngü testleri; kullanıcının masaüstünde yapay sürükleme testi YAPILMAZ.
 - Geçiş tuşu: control.rs bugün tek hedef (Mac) biliyor → hedef listesi; bir tuş = bir ekran; çakışma Ayarlar'da uyarılır.
 
+### Faz 3–5 uygulama notları
+- Faz 3: `rdpopts.rs` (hesap başına seçenekler), `menu.rs`. Özellikler sekmeli pencere DEĞİL: sağ tık panelindeki
+  "Görüntü ve özellikler…" menüsü (RDP ve Windows). Renk/hız/ses/mikrofon/pano yeniden bağlanınca.
+- Faz 4: `pcnotice.rs` (hap + simge + kart). Konsey atlandı: kararların hepsini kullanıcı vermişti. Eski kayıtlar
+  "her seferinde sor" okunur; sorusuz cihazda IP'ye bakılmaz. Uzaktan üretilen tıklama izin veremez.
+- Faz 5a: `keyswitch.rs` (RegisterHotKey + perde; Mac'in `control.rs`'inden ayrı), `screens.rs`, `wincap.rs` (WGC; kayıtlar
+  sessiz). RDP'ye bırakılan dosya uzak panoya.
+- Faz 5b: `pcshare/pcaudio/pcfiles.rs`, `mac/pc.rs`. Dışarı sürükleme YOK (başka uygulamanın sürüklemesi kanca olmadan
+  okunamaz) → uzakta Ctrl+C, burada Ctrl+V.
+- Kalan: Windows kayıtlarında ses, Windows'a mikrofon, Mac→Windows istemcisi.
+
 ## Riskler
 - Faz 2 Mac panelini taşır: Mac'te gerileme riski en yüksek yer. Mac yolu için önce davranış testleri, sonra taşıma.
 - Faz 4 onay kapısı ve kullanıcı görünürlüğü değişir: konsey + güvenlik incelemesi şart.
@@ -192,6 +203,5 @@ yine de DPI testleri eklendi.
 - 2026-12-16: Açık soruların beşi de önerildiği gibi yanıtlandı (harf = ad ilk harfi). 8. madde eklendi: dosya sürükle-bırak RDP/Windows'a (Faz 5).
 
 ## Sonraki Adım
-Faz 1 + Faz 2 commit edildi. Kullanıcı "push et" derse push + CI. Elle denenecekler: RDP tam ekranında köşe düğmeleri;
-gizle/aç sonrası ekran yenilenmiyor; RDP mini pencere; iki RDP'den biri miniyken öbürü normal duruyor mu; RDP sesi kapat.
-Ardından Faz 3 (RDP çözünürlüğü), Faz 4 (güven + gösterge + simge; önce decision-council), Faz 5.
+Kullanıcı "tüm fazları yap test et sonra push et" dedi (push onayı bu işin sonu için verildi). Kalan: Faz 5 güvenlik +
+hata incelemelerinin bulguları → düzelt → tüm testler → push → CI + sürüm. Sonra kullanıcıya elle deneme listesi.

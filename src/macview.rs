@@ -187,6 +187,15 @@ fn clipboard_changed(hwnd: HWND) {
     if seq == written {
         return;
     }
+    if clipboard::is_remote(seq) {
+        // Başka bir uzak ekrandan gelen içerik Mac'e iletilmez; Mac'e önceden önerilen dosyalar da geçersizdir.
+        with(|v| {
+            v.clip_digest = 0;
+            v.mac.forget_copied();
+            v.mac.offer_files(Vec::new());
+        });
+        return;
+    }
     let read = clipboard::read();
     if matches!(read, clipboard::Read::Busy) {
         let retry = with(|v| {
@@ -250,7 +259,7 @@ fn clipboard_received(hwnd: HWND) {
         return;
     }
     let Some(clip) = clipboard::Clip::decode(kind, data) else { return };
-    if let Some(seq) = clipboard::write(hwnd, &clip) {
+    if let Some(seq) = clipboard::write_remote(hwnd, &clip) {
         mac::keep_for_clipboard(None);
         with(|v| {
             v.clip_written = seq;
@@ -275,7 +284,7 @@ fn files_copied(hwnd: HWND, files: Vec<std::path::PathBuf>) {
         say(t("Mac'te kopyalanan dosyalar alınamadı.", "Could not receive the files copied on the Mac."));
         return;
     }
-    if let Some(seq) = clipboard::write_files(hwnd, &files) {
+    if let Some(seq) = clipboard::write_files_remote(hwnd, &files) {
         mac::keep_for_clipboard(files[0].parent().map(|p| p.to_path_buf()));
         with(|v| {
             v.clip_written = seq;

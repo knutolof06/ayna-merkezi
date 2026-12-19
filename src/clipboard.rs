@@ -282,6 +282,16 @@ pub fn read() -> Read {
 /// Mac'ten gelen içeriği panoya yazar. Yazılan değişikliğin sıra numarasını verir (pano açıkken
 /// okunur: arada başka bir uygulamanın kopyası bizimki sanılmasın).
 pub fn write(owner: HWND, clip: &Clip) -> Option<u32> {
+    write_as(owner, clip, false)
+}
+
+/// `write` gibi; içerik uzak bir ekrandan geldi (`is_remote`). İşaret pano kapanmadan konur: değişikliği hemen
+/// okuyan başka bir ekran onu kullanıcının kopyası sanmasın.
+pub fn write_remote(owner: HWND, clip: &Clip) -> Option<u32> {
+    write_as(owner, clip, true)
+}
+
+fn write_as(owner: HWND, clip: &Clip, remote: bool) -> Option<u32> {
     let (format, bytes): (u32, Vec<u8>) = match clip {
         Clip::Text(s) => (
             CF_UNICODETEXT,
@@ -292,11 +302,28 @@ pub fn write(owner: HWND, clip: &Clip) -> Option<u32> {
             None => return None,
         },
     };
-    put(owner, &[(format, bytes)])
+    put(owner, &[(format, bytes)], remote)
+}
+
+/// Uzaktan gelip Ayna'nın yazdığı son pano değişikliği. Birden çok uzak ekran açıkken birinden kopyalanan öbürüne
+/// iletilmez: içerik yalnız kullanıcının yapıştırdığı yere gider.
+static REMOTE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn is_remote(seq: u32) -> bool {
+    seq != 0 && REMOTE.load(std::sync::atomic::Ordering::SeqCst) == seq
 }
 
 /// Dosyaları panoya Gezgin'de kopyalanmış gibi koyar (yapıştırınca kopyalanır, taşınmaz).
 pub fn write_files(owner: HWND, files: &[PathBuf]) -> Option<u32> {
+    write_files_as(owner, files, false)
+}
+
+/// `write_files` gibi; dosyalar uzak bir ekrandan geldi.
+pub fn write_files_remote(owner: HWND, files: &[PathBuf]) -> Option<u32> {
+    write_files_as(owner, files, true)
+}
+
+fn write_files_as(owner: HWND, files: &[PathBuf], remote: bool) -> Option<u32> {
     use std::os::windows::ffi::OsStrExt;
     // DROPFILES: yolların yeri 20, nokta (0, 0), pencere dışı 0, geniş karakter 1.
     let mut bytes: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -305,10 +332,10 @@ pub fn write_files(owner: HWND, files: &[PathBuf]) -> Option<u32> {
     }
     bytes.extend([0, 0]);
     let effect = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
-    put(owner, &[(CF_HDROP, bytes), (effect, 1u32.to_le_bytes().to_vec())])
+    put(owner, &[(CF_HDROP, bytes), (effect, 1u32.to_le_bytes().to_vec())], remote)
 }
 
-fn put(owner: HWND, items: &[(u32, Vec<u8>)]) -> Option<u32> {
+fn put(owner: HWND, items: &[(u32, Vec<u8>)], remote: bool) -> Option<u32> {
     unsafe {
         if !open(owner) {
             return None;
@@ -330,7 +357,11 @@ fn put(owner: HWND, items: &[(u32, Vec<u8>)]) -> Option<u32> {
                     return None;
                 }
             }
-            Some(windows::Win32::System::DataExchange::GetClipboardSequenceNumber())
+            let seq = windows::Win32::System::DataExchange::GetClipboardSequenceNumber();
+            if remote {
+                REMOTE.store(seq, std::sync::atomic::Ordering::SeqCst);
+            }
+            Some(seq)
         })();
         let _ = CloseClipboard();
         ok

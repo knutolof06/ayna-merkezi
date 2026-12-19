@@ -14,6 +14,7 @@ use std::io::{self, ErrorKind, Write as _};
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use windows::core::PCWSTR;
@@ -139,6 +140,31 @@ fn place(temp: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
     Err(ErrorKind::AlreadyExists.into())
 }
 
+/// Şu an yazılan geçici dosyalar.
+static WRITING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn writing() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn is_part(name: &str) -> bool {
+    name.strip_prefix("~ayna-").and_then(|n| n.strip_suffix(".part")).is_some_and(|t| t.len() == 16 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Önceki çalışmadan (çökme, elektrik) klasörde kalmış yarım dosyaları siler; süren aktarımlarınkine dokunmaz.
+fn sweep(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        if is_part(&e.file_name().to_string_lossy()) && e.file_type().is_ok_and(|t| t.is_file()) {
+            let path = e.path();
+            let active = writing();
+            if !active.contains(&path) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
 /// Dosyaların yazıldığı klasör: bir bırakmanın hedefi ya da panoya girecek dosyaların geçici klasörü.
 pub struct Folder {
     /// Gerçek (çözülmüş) yol.
@@ -158,6 +184,7 @@ impl Folder {
         if !root.is_dir() {
             return Err(ErrorKind::NotFound.into());
         }
+        sweep(&root);
         Ok(Folder { root, tops: HashMap::new(), items: Vec::new(), files: 0, bytes: 0, limit })
     }
 
@@ -227,7 +254,11 @@ impl Folder {
         }
         let tag = crypto::random::<8>().ok_or("rastgele sayı yok")?;
         let temp = dir.join(format!("~ayna-{}.part", crypto::hex(&tag)));
-        let file = OpenOptions::new().write(true).create_new(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(&temp).map_err(text)?;
+        writing().push(temp.clone());
+        let file = OpenOptions::new().write(true).create_new(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(&temp).map_err(|e| {
+            writing().retain(|p| *p != temp);
+            e.to_string()
+        })?;
         Ok(Incoming { file: Some(file), temp: Some(temp), dir, name, left: size, top: parts.is_empty() })
     }
 
@@ -242,6 +273,7 @@ impl Folder {
         mark(&temp);
         let at = place(&temp, &f.dir, &f.name).map_err(|e| e.to_string())?;
         f.temp = None;
+        writing().retain(|p| *p != temp);
         if f.top {
             self.items.push(plain(&at));
         }
@@ -281,7 +313,8 @@ impl Drop for Incoming {
     fn drop(&mut self) {
         self.file = None;
         if let Some(t) = self.temp.take() {
-            let _ = fs::remove_file(t);
+            let _ = fs::remove_file(&t);
+            writing().retain(|p| *p != t);
         }
     }
 }
@@ -444,6 +477,22 @@ mod tests {
         assert!(receive(&mut f, "K/alt/kaçak.txt", b"2").is_err());
         assert!(outside.tree().iter().all(|p| !p.contains("kaçak") && !p.contains(".part")), "{:?}", outside.tree());
         fs::remove_dir(d.0.join("K")).unwrap();
+    }
+
+    /// Çökmeden kalan yarım dosya bir sonraki aktarımda silinir; sürenler ve benzer adlılar kalır.
+    #[test]
+    fn leftovers_of_a_crash_are_swept() {
+        let d = TestDir::new();
+        for name in ["~ayna-0123456789abcdef.part", "~ayna-rapor.part", "~ayna-0123456789abcdef.part.txt", "x.part"] {
+            fs::write(d.0.join(name), "x").unwrap();
+        }
+        let mut first = Folder::new(&d.0, MAX_BYTES).unwrap();
+        assert_eq!(d.tree(), ["x.part", "~ayna-0123456789abcdef.part.txt", "~ayna-rapor.part"]);
+        let mut active = first.open("süren.bin", 2).unwrap();
+        active.write(b"a").unwrap();
+        let _second = Folder::new(&d.0, MAX_BYTES).unwrap();
+        active.write(b"b").unwrap();
+        assert_eq!(fs::read(first.finish(active).unwrap()).unwrap(), b"ab", "süren aktarımın dosyası silindi");
     }
 
     #[test]

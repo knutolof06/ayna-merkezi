@@ -147,3 +147,56 @@ fn main() {
         macview::shutdown();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Elle: açılıştaki pencereler ekranda gösterilmeden kurulur, çizdirilir ve bir süre ileti işler (bir ödünç
+    /// çakışması ya da yerleşim hatası uygulamayı açılışta düşürürdü). Görev çubuğuna ikon konmaz, ağa çıkılmaz.
+    /// `cargo test --release --locked startup_windows -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn startup_windows_open_and_paint() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+            let hub = hub::create().expect("Ayarlar penceresi");
+            let mac = macview::create().expect("Mac penceresi");
+            rdp::create();
+            pcview::init();
+            keyswitch::start();
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+            while std::time::Instant::now() < until {
+                for h in [hub, mac] {
+                    SendMessageW(h, WM_PAINT, WPARAM(0), LPARAM(0));
+                    SendMessageW(h, WM_TIMER, WPARAM(1), LPARAM(0));
+                }
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(!IsWindowVisible(hub).as_bool() && !IsWindowVisible(mac).as_bool());
+            // Ekran panelinin bilgisi ve özellik menüleri (menü açılmadan).
+            let info = macview::panel_info();
+            println!("Mac paneli: {} %{}", info.title, info.size);
+            for row in rdp::rows().unwrap_or_default() {
+                assert!(rdp::panel_info(&row.key).is_some());
+                assert!(!screens::items(&taskbar::Device::Rdp(row.key)).is_empty());
+            }
+            for row in pcview::rows() {
+                assert!(pcview::panel_info(&row.key).is_some());
+                assert!(!screens::items(&taskbar::Device::Pc(row.key)).is_empty());
+            }
+            assert!(screens::visible().is_empty() && screens::front().is_none());
+            control::stop();
+            keyswitch::stop();
+            wincap::shutdown();
+            rdpview::shutdown();
+            pcview::shutdown();
+            let _ = DestroyWindow(hub);
+        }
+    }
+}

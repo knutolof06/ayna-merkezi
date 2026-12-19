@@ -45,7 +45,7 @@ use crate::{features, util};
 
 mod more;
 mod pc;
-pub use pc::PcOptions;
+pub use pc::{Fetch, PcOptions, HOLD};
 pub use more::{Found as FoundFile, Purpose, LARGE_COPY, SMALL_COPY, TARGET_APP, TARGET_MAC};
 
 /// Durum değişti (iş parçacığı → Mac penceresi).
@@ -2065,7 +2065,9 @@ fn receive_list(shared: &Shared, m: &[u8], purpose: Purpose, notify: isize) {
         return;
     }
     // Pano dosyaları kendiliğinden alınır: Mac bildirdiğinden çok daha fazlasını gönderemez.
-    if purpose == Purpose::Clip && left.iter().fold(0u64, |sum, n| sum.saturating_add(*n)) > shared.more.copied_limit() {
+    let total = left.iter().fold(0u64, |sum, n| sum.saturating_add(*n));
+    let fits = || if from_pc { pc::admit(shared, left.len(), total) } else { total <= shared.more.copied_limit() };
+    if purpose == Purpose::Clip && !fits() {
         util::log("Mac'te kopyalanan dosyalar bildirilenden büyük: alınmadı.");
         shared.more.nothing_listed(purpose);
         return;
@@ -2081,7 +2083,6 @@ fn receive_list(shared: &Shared, m: &[u8], purpose: Purpose, notify: isize) {
     let dir = root.join(format!("{}-{n}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     if from_pc {
-        let total = left.iter().fold(0u64, |sum, n| sum.saturating_add(*n));
         if !crate::pcfiles::has_room(&dir, total) {
             let _ = std::fs::remove_dir_all(&dir);
             *shared.note.lock().unwrap() = Some(pc::receive_failed().into());
@@ -2788,15 +2789,24 @@ mod tests {
         m.send_clipboard(text.kind(), text.bytes().to_vec());
         until("metin gitti", || board::content() == Item::Clip(text.clone()));
         std::thread::sleep(Duration::from_millis(300));
-        assert!(m.take_pc_clip().is_none(), "aynı metin geri yansıdı");
+        assert!(m.take_pc_clip(true).is_none(), "aynı metin geri yansıdı");
+        // Paylaşan bilgisayarın başka bir uzak ekranından (Mac, PC) gelen içerik buraya sızmaz.
+        board::copy_remote(Item::Clip(Clip::Text("başka uzak ekrandan".into())));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(m.take_pc_clip(true).is_none(), "uzak ekranlar arası sızıntı");
+        board::copy_remote(Item::Files(vec![source.0.clone()]));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(m.copied().is_none());
+        m.send_clipboard(text.kind(), text.bytes().to_vec());
+        until("metin yeniden gitti", || board::content() == Item::Clip(text.clone()));
         board::copy(Item::Clip(text.clone()));
         std::thread::sleep(Duration::from_millis(300));
-        assert!(m.take_pc_clip().is_none(), "pano yöneticisinin yeniden yazdığı içerik geri gitmemeli");
+        assert!(m.take_pc_clip(true).is_none(), "pano yöneticisinin yeniden yazdığı içerik geri gitmemeli");
         let reply = Clip::Text("oradan".into());
         board::copy(Item::Clip(reply.clone()));
         let mut got = None;
         until("metin geldi", || {
-            got = got.take().or_else(|| m.take_pc_clip());
+            got = got.take().or_else(|| m.take_pc_clip(true));
             got.is_some()
         });
         assert_eq!(got, Some(reply));
@@ -2806,7 +2816,7 @@ mod tests {
         until("resim gitti (parçalı)", || board::content() == Item::Clip(image.clone()));
         let other = Clip::image(400, 300, &pixels[..400 * 300 * 4]).unwrap();
         board::copy(Item::Clip(other.clone()));
-        until("resim geldi (parçalı)", || m.take_pc_clip().as_ref() == Some(&other));
+        until("resim geldi (parçalı)", || m.take_pc_clip(true).as_ref() == Some(&other));
 
         println!("bırakılan dosyalar:");
         let big: Vec<u8> = (0..300_000u32).flat_map(|i| i.to_le_bytes()).collect();
@@ -2863,11 +2873,52 @@ mod tests {
         m.pc_cancel();
         until("yarım dosya silindi", || target.tree() == all && m.pc_progress().is_none() && !m.transferring());
 
+        println!("aktarım sürerken izin kapanınca:");
+        assert!(m.send_files(vec![source.0.join("dev.bin")], 0, 0));
+        until("aktarım başladı", || m.pc_progress().is_some_and(|p| p.0 && p.1 > 0));
+        crate::pchost::set_sharing_allowed(false);
+        until("gönderim durdu", || target.tree() == all && m.pc_progress().is_none() && !m.transferring());
+        crate::pchost::set_sharing_allowed(true);
+        until("izin geri geldi", || m.pc_shares());
+
+        println!("paylaşan kendiliğinden dosya isteyemez:");
+        std::fs::File::create(source.0.join("orta.bin")).unwrap().set_len(SMALL_COPY + 1).unwrap();
+        board::copy(Item::Nothing);
+        // Oradaki pano değişikliği önceki teklifi düşürür: önce o görülsün.
+        std::thread::sleep(Duration::from_millis(300));
+        m.offer_files(vec![source.0.join("orta.bin")]);
+        m.prepare_paste();
+        let want = || crate::pcshare::tests::send_raw(vec![0x3F]);
+        want();
+        want();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(board::content() == Item::Nothing && m.pc_progress().is_none(), "Ctrl+V olmadan dosya gitti");
+        // Kullanıcı Ctrl+V'ye bastı: bir kez gider, tamamı gitmişken bir daha gitmez.
+        m.pc_key(0x09, true);
+        want();
+        until("Ctrl+V ile gitti", || matches!(board::content(), Item::Files(_)));
+        let Item::Files(first) = board::content() else { unreachable!() };
+        want();
+        m.pc_key(0x09, true);
+        want();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(board::content() == Item::Files(first.clone()) && m.pc_progress().is_none(), "ikinci kez gitti");
+        std::fs::remove_dir_all(first[0].parent().unwrap()).unwrap();
+        // 2 GB sınırı.
+        std::fs::File::create(source.0.join("çok.bin")).unwrap().set_len(LARGE_COPY + 1).unwrap();
+        m.take_note();
+        m.offer_files(vec![source.0.join("çok.bin")]);
+        m.pc_key(0x09, true);
+        want();
+        until("2 GB'tan büyüğü reddedildi", || m.take_note().is_some());
+        assert!(m.pc_progress().is_none());
+        std::fs::remove_file(source.0.join("çok.bin")).unwrap();
+
         println!("kopyalanan dosyalar (buradan oraya):");
         m.offer_files(vec![source.0.join("Klasör")]);
         m.prepare_paste();
         let staged = |item: Item| if let Item::Files(f) = item { f } else { Vec::new() };
-        until("karşı panoya girdi", || !staged(board::content()).is_empty());
+        until("karşı panoya girdi", || staged(board::content()).first().is_some_and(|f| f.ends_with("Klasör")));
         let there = staged(board::content());
         assert_eq!((there.len(), there[0].file_name().unwrap().to_str()), (1, Some("Klasör")));
         assert_eq!(std::fs::read(there[0].join("alt/büyük.bin")).unwrap(), big);
@@ -2878,7 +2929,8 @@ mod tests {
         m.send([&[MSG_GET][..], &0u32.to_be_bytes()].concat());
         board::copy(Item::Files(vec![source.0.join("Klasör"), source.0.join("not.txt")]));
         until("haber geldi", || m.copied() == Some((3, big.len() as u64 + 3)));
-        assert!(m.request_copied());
+        assert!(matches!(m.pc_fetch_plan(true), Some((Fetch::Auto, 3))) && matches!(m.pc_fetch_plan(false), Some((Fetch::Wait, 3))));
+        assert!(m.pc_fetch(true));
         until("liste geldi", || m.incoming_purpose() == Some(Purpose::Clip));
         m.request_dragged();
         until("dosyalar geldi", || m.shared.incoming.lock().unwrap().as_ref().is_some_and(|d| d.done == d.names.len()));
@@ -2888,6 +2940,19 @@ mod tests {
         assert!(std::fs::read_to_string(format!("{}:Zone.Identifier", here[1].display())).unwrap().contains("ZoneId=3"));
         std::fs::remove_dir_all(here[0].parent().unwrap()).unwrap();
         m.pc_received();
+        // Kendiliğinden alınan 25 MB'ı geçemez; kullanıcı isteyince gelir.
+        board::copy(Item::Files(vec![source.0.join("orta.bin")]));
+        until("büyük kopyanın haberi geldi", || m.copied() == Some((1, SMALL_COPY + 1)));
+        assert!(matches!(m.pc_fetch_plan(true), Some((Fetch::Wait, 1))) && matches!(m.pc_fetch_plan(false), Some((Fetch::Unasked, 1))));
+        assert!(m.pc_fetch(true));
+        until("sınırı aşan liste reddedildi", || m.copied().is_none());
+        assert!(m.incoming_purpose().is_none());
+        m.pc_key(0x08, true);
+        board::copy(Item::Files(vec![source.0.join("orta.bin")]));
+        until("Ctrl+C'ye bağlı haber geldi", || matches!(m.pc_fetch_plan(false), Some((Fetch::Asked, 1))));
+        assert!(m.pc_fetch(false));
+        until("liste geldi", || m.incoming_purpose() == Some(Purpose::Clip));
+        m.pc_cancel();
 
         println!("izin kapalı:");
         crate::pchost::set_sharing_allowed(false);
@@ -2901,11 +2966,11 @@ mod tests {
         assert!(board::content() == before && target.tree() == all, "izin kapalıyken alındı");
         board::copy(Item::Clip(Clip::Text("gizli".into())));
         std::thread::sleep(Duration::from_millis(300));
-        assert!(m.take_pc_clip().is_none());
+        assert!(m.take_pc_clip(true).is_none());
         crate::pchost::set_sharing_allowed(true);
         until("izin geri geldi", || m.pc_shares());
         std::thread::sleep(Duration::from_millis(200));
-        assert!(m.take_pc_clip().is_none(), "izin yokken kopyalanan sonradan gitti");
+        assert!(m.take_pc_clip(true).is_none(), "izin yokken kopyalanan sonradan gitti");
 
         println!("kopan bağlantı:");
         put(79, 9300, 100, "kopan.bin");

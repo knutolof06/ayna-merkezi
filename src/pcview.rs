@@ -37,7 +37,7 @@ use crate::gst::{self, Player};
 use crate::history;
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, text, to_rect, Fonts, WM_MOUSELEAVE};
 use crate::i18n::{t, tf};
-use crate::mac::{self, Kind, Mac, PcOptions, State};
+use crate::mac::{self, Fetch, Kind, Mac, PcOptions, State};
 use crate::macview::{self, Look};
 use crate::overlay;
 use crate::panel;
@@ -357,6 +357,8 @@ struct View {
     clip_retries: u8,
     /// Aktarım ilerlemesi en son ne zaman gösterildi.
     progress_at: Option<Instant>,
+    /// Pencere arkadayken inen dosyalar: öne gelince panoya girer, gelmezse silinir.
+    waiting: Option<(Vec<std::path::PathBuf>, Instant)>,
 }
 
 fn with<R>(hwnd: HWND, f: impl FnOnce(&mut View) -> R) -> Option<R> {
@@ -612,6 +614,7 @@ unsafe fn create(code: Option<String>) -> Option<HWND> {
             clip_written: 0,
             clip_retries: 0,
             progress_at: None,
+            waiting: None,
         })
     });
     let _ = AddClipboardFormatListener(hwnd);
@@ -859,6 +862,7 @@ unsafe fn destroy(hwnd: HWND) {
     wincap::stop(hwnd);
     overlay::update(hwnd, "", false);
     v.mac.disconnect();
+    v.discard_waiting();
     v.mac.set_player(None);
     v.fonts.delete();
     if !v.cursor.is_invalid() {
@@ -953,7 +957,20 @@ unsafe fn go(hwnd: HWND) {
     refresh(hwnd);
 }
 
+/// Panoya girmeyecek inmiş dosyaların geçici klasörü silinir.
+fn remove_received(files: &[std::path::PathBuf]) {
+    if let Some(dir) = files.first().and_then(|f| f.parent()) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 impl View {
+    fn discard_waiting(&mut self) {
+        if let Some((files, _)) = self.waiting.take() {
+            remove_received(&files);
+        }
+    }
+
     fn connected(&self) -> bool {
         self.mac.connected()
     }
@@ -1024,6 +1041,9 @@ impl View {
         let Some(code) = mac::mac_keycode(scan) else { return true };
         if down {
             if !self.keys.contains(&code) {
+                // Basılı tek değiştirici Ctrl mi (karşıda Ctrl'e dönen Command kodları); Shift, Alt ve Windows değil.
+                let held = |list: &[u16]| self.keys.iter().any(|k| list.contains(k));
+                self.mac.pc_key(code, held(&[0x37, 0x36]) && !held(&[0x38, 0x3C, 0x3A, 0x3D, 0x3B, 0x3E]));
                 self.keys.push(code);
             }
         } else {
@@ -1343,6 +1363,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             show_progress(hwnd);
             fetch_copied(hwnd);
+            files_waiting(hwnd);
             update_overlay(hwnd);
             LRESULT(0)
         }
@@ -1353,6 +1374,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         mac::WM_APP_CLIP => {
             clipboard_received(hwnd);
+            files_waiting(hwnd);
             LRESULT(0)
         }
         mac::WM_APP_FILES => {
@@ -1417,6 +1439,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             } else {
                 // Küçük kopyalar şimdiden gider: karşıda sağ tık › Yapıştır da çalışsın.
                 with(hwnd, |v| v.mac.prepare_paste());
+                // Pencere arkadayken karşıda kopyalananlar.
+                let _ = PostMessageW(hwnd, mac::WM_APP_CLIP, WPARAM(0), LPARAM(0));
                 let focus = with(hwnd, |v| (matches!(v.mac.state(), State::Idle | State::Failed(_)), v.code_edit));
                 match focus {
                     Some((true, edit)) => {
@@ -1482,6 +1506,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         v.buttons &= !(1 << button);
                     }
                     v.mac.send(mac::mouse_button(button, down, pos.0, pos.1));
+                    if button == 1 && down {
+                        v.mac.pc_menu_click();
+                    }
                     v.buttons == 0
                 });
                 if down {
@@ -1541,7 +1568,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             // Geçiş tuşu bekleniyor: yazılanlar karşıya gitmez, karşıda basılı kalan bırakılır.
             if keyswitch::blocked(hwnd) {
                 with(hwnd, |v| v.release_input());
-                return LRESULT(0);
+                // Alt+F4 ve Alt+boşluk bu pencere içindir.
+                return if matches!(msg, WM_SYSKEYDOWN | WM_SYSKEYUP) { DefWindowProcW(hwnd, msg, wp, lp) } else { LRESULT(0) };
             }
             let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let scan = ((lp.0 >> 16) & 0xFF) as u16 | if (lp.0 >> 24) & 1 == 1 { 0xE000 } else { 0 };
@@ -1734,7 +1762,22 @@ fn clipboard_changed(hwnd: HWND) {
         with(hwnd, |v| v.mac.offer_files(Vec::new()));
         return;
     }
-    if unsafe { GetClipboardSequenceNumber() } == written {
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    if seq == written {
+        return;
+    }
+    // Burada daha yeni bir içerik var: karşıdan gelip bekleyenler eskidi.
+    with(hwnd, |v| {
+        v.mac.drop_pc_clip();
+        v.discard_waiting();
+    });
+    if clipboard::is_remote(seq) {
+        // Başka bir uzak ekrandan geldi: bu bilgisayara iletilmez, önceki teklif de geçersizdir.
+        with(hwnd, |v| {
+            v.clip_digest = 0;
+            v.mac.forget_copied();
+            v.mac.offer_files(Vec::new());
+        });
         return;
     }
     let read = clipboard::read();
@@ -1748,7 +1791,7 @@ fn clipboard_changed(hwnd: HWND) {
         }
         return;
     }
-    let front = unsafe { GetForegroundWindow() } == hwnd;
+    let front = front(hwnd);
     with(hwnd, |v| {
         // Daha yeni bir kopya var: karşıda kopyalanan dosyalar artık beklenmez.
         v.mac.forget_copied();
@@ -1775,10 +1818,15 @@ fn clipboard_changed(hwnd: HWND) {
     });
 }
 
-/// Karşıda bir şey kopyalandı: bu bilgisayarın panosuna yazılır.
+fn front(hwnd: HWND) -> bool {
+    unsafe { GetForegroundWindow() == hwnd }
+}
+
+/// Karşıda bir şey kopyalandı: bu pencere öndeyken bu bilgisayarın panosuna yazılır, arkadayken öne gelene dek bekler.
 fn clipboard_received(hwnd: HWND) {
-    let Some(clip) = with(hwnd, |v| v.mac.take_pc_clip().filter(|_| v.mac.pc_shares())).flatten() else { return };
-    if let Some(seq) = clipboard::write(hwnd, &clip) {
+    let Some(clip) = with(hwnd, |v| v.mac.take_pc_clip(front(hwnd)).filter(|_| v.mac.pc_shares())).flatten() else { return };
+    if let Some(seq) = clipboard::write_remote(hwnd, &clip) {
+        mac::keep_for_clipboard(None);
         with(hwnd, |v| {
             v.clip_written = seq;
             v.clip_digest = clip.digest();
@@ -1788,55 +1836,95 @@ fn clipboard_received(hwnd: HWND) {
     }
 }
 
-/// Karşıda kopyalanan dosyalar: küçükler hemen, büyükler kullanıcı bu pencereden çıkınca alınır (orada kopyalanıp orada
-/// yapıştırılan büyük dosya boşuna inmesin).
+/// Karşıda kopyalanan dosyalar: küçükler bu pencere öndeyken hemen, büyükler kullanıcı orada kopyalayıp bu pencereden
+/// çıkınca alınır (orada kopyalanıp orada yapıştırılan büyük dosya boşuna inmesin). Kurallar `mac::pc`de.
 fn fetch_copied(hwnd: HWND) {
-    let Some((count, bytes)) = with(hwnd, |v| v.mac.copied().filter(|_| v.connected() && v.mac.incoming_purpose().is_none())).flatten() else {
+    let Some((plan, count)) = with(hwnd, |v| {
+        let ready = v.connected() && v.mac.incoming_purpose().is_none() && v.waiting.is_none();
+        ready.then(|| v.mac.pc_fetch_plan(front(hwnd))).flatten()
+    })
+    .flatten() else {
         return;
     };
-    let away = unsafe { GetForegroundWindow() } != hwnd;
-    if bytes <= mac::SMALL_COPY {
-        with(hwnd, |v| v.mac.request_copied());
-    } else if away && bytes > mac::LARGE_COPY {
-        with(hwnd, |v| v.mac.forget_copied());
-        say(hwnd, t("Orada kopyalanan dosyalar 2 GB'tan büyük: alınmadı.", "The files copied there are over 2 GB: not received."));
-    } else if away && with(hwnd, |v| v.mac.request_copied()) == Some(true) {
-        say(hwnd, &tf("Orada kopyalanan {} dosya alınıyor…", "Receiving {} files copied there…", &[&count]));
+    match plan {
+        Fetch::Wait => {}
+        Fetch::Auto => {
+            with(hwnd, |v| v.mac.pc_fetch(true));
+        }
+        Fetch::Asked => {
+            if with(hwnd, |v| v.mac.pc_fetch(false)) == Some(true) {
+                say(hwnd, &tf("Orada kopyalanan {} dosya alınıyor…", "Receiving {} files copied there…", &[&count]));
+            }
+        }
+        Fetch::TooBig | Fetch::Unasked | Fetch::Forget => {
+            with(hwnd, |v| v.mac.forget_copied());
+            if plan == Fetch::TooBig {
+                say(hwnd, t("Orada kopyalanan dosyalar 2 GB'tan büyük: alınmadı.", "The files copied there are over 2 GB: not received."));
+            } else if plan == Fetch::Unasked {
+                say(hwnd, t("Oradaki dosyalar alınmadı: o pencerede Ctrl+C ile kopyalayın.", "The files there were not received: copy them with Ctrl+C in that window."));
+            }
+        }
+    }
+}
+
+/// İnen dosyalar Gezgin'de kopyalanmış gibi panoya girer.
+fn files_to_clipboard(hwnd: HWND, files: Vec<std::path::PathBuf>, tell: bool) {
+    let Some(seq) = clipboard::write_files_remote(hwnd, &files) else { return };
+    mac::keep_for_clipboard(files[0].parent().map(|p| p.to_path_buf()));
+    with(hwnd, |v| {
+        v.clip_written = seq;
+        v.clip_digest = 0;
+        v.mac.offer_files(Vec::new());
+    });
+    if tell {
+        say(hwnd, &tf("{} öğe hazır: Ctrl+V ile yapıştırın.", "{} items are ready: press Ctrl+V.", &[&files.len()]));
+    }
+}
+
+/// Pencere arkadayken inmiş dosyalar: öne gelince panoya, uzun beklerse silinir.
+fn files_waiting(hwnd: HWND) {
+    let files = with(hwnd, |v| {
+        if v.waiting.as_ref().is_some_and(|w| w.1.elapsed() > mac::HOLD) {
+            v.discard_waiting();
+        }
+        if front(hwnd) { v.waiting.take().map(|w| w.0) } else { None }
+    })
+    .flatten();
+    if let Some(files) = files {
+        files_to_clipboard(hwnd, files, false);
     }
 }
 
 fn files_event(hwnd: HWND, what: usize) {
     match what {
-        mac::FILES_COPIED => fetch_copied(hwnd),
+        mac::FILES_COPIED => {
+            // Yalnız en son kopya bekletilir.
+            with(hwnd, |v| v.discard_waiting());
+            fetch_copied(hwnd);
+        }
         mac::FILES_LISTED => {
             with(hwnd, |v| v.mac.request_dragged());
         }
-        // Gezgin'de kopyalanmış gibi panoya girer.
         mac::FILES_READY => {
-            let Some((files, wanted)) = with(hwnd, |v| {
+            let Some((files, wanted, asked)) = with(hwnd, |v| {
                 let wanted = v.mac.copied();
                 v.mac.forget_copied();
                 v.mac.pc_received();
-                (v.mac.take_dragged(), wanted)
+                (v.mac.take_dragged(), wanted, v.mac.pc_asked())
             }) else {
                 return;
             };
             // Bu arada burada daha yeni bir şey kopyalandı ya da vazgeçildi.
-            let Some((_, bytes)) = wanted else { return };
+            let Some((_, bytes)) = wanted else {
+                remove_received(&files);
+                return;
+            };
             if files.is_empty() {
                 say(hwnd, t("Öbür bilgisayardan dosyalar alınamadı.", "Could not receive files from the other computer."));
-                return;
-            }
-            if let Some(seq) = clipboard::write_files(hwnd, &files) {
-                mac::keep_for_clipboard(files[0].parent().map(|p| p.to_path_buf()));
-                with(hwnd, |v| {
-                    v.clip_written = seq;
-                    v.clip_digest = 0;
-                    v.mac.offer_files(Vec::new());
-                });
-                if bytes > mac::SMALL_COPY {
-                    say(hwnd, &tf("{} öğe hazır: Ctrl+V ile yapıştırın.", "{} items are ready: press Ctrl+V.", &[&files.len()]));
-                }
+            } else if asked || front(hwnd) {
+                files_to_clipboard(hwnd, files, bytes > mac::SMALL_COPY);
+            } else {
+                with(hwnd, |v| v.waiting = Some((files, Instant::now())));
             }
         }
         mac::FILES_NOTE => {

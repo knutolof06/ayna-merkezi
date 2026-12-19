@@ -88,7 +88,9 @@ const MAX_OPEN: usize = 16;
 const MAX_BATCHES: usize = 8;
 /// Dosya iş parçacığına bekleyen ileti (60 KB'lık); dolunca okuyucu bekler, istemci yavaşlar.
 const BACKLOG: usize = 64;
-const STUCK: Duration = Duration::from_secs(5);
+const STUCK: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
+/// Yazıcıda bekleyen ses bunu aşınca yenisi atılır (200 ms): tıkalı ağda gecikme birikmesin.
+const AUDIO_QUEUE: usize = 48_000 * 4 / 5;
 /// Ctrl+V dosyalar gelince bu süre içinde, öndeki pencere değişmediyse kendiliğinden uygulanır.
 const PASTE_WAIT: Duration = Duration::from_secs(20);
 /// Büyük kopyada tuş bu süre boyunca bekler.
@@ -163,6 +165,10 @@ pub struct Link {
     pub monitor: Mutex<RECT>,
     /// Yazıcıda bekleyen pano ve dosya baytı.
     queued: AtomicUsize,
+    /// Yazıcıda bekleyen ses baytı.
+    audio: AtomicUsize,
+    /// Dosya iş parçacığında bekleyen ileti.
+    backlog: AtomicUsize,
     /// İstemcinin istedikleri (`BIT_*`), pano ve 120 kare/sn.
     want: AtomicU8,
     clip: AtomicBool,
@@ -191,6 +197,8 @@ impl Link {
             screen: AtomicU8::new(Screen::Open as u8),
             monitor: Mutex::new(monitor),
             queued: AtomicUsize::new(0),
+            audio: AtomicUsize::new(0),
+            backlog: AtomicUsize::new(0),
             want: AtomicU8::new(0),
             clip: AtomicBool::new(false),
             fast: AtomicBool::new(false),
@@ -234,11 +242,25 @@ impl Link {
         self.tx.send(m).is_ok()
     }
 
-    /// Yazıcı gönderdi (`send_bulk` ile gelen türler).
+    /// Yazıcı gönderdi (`send_bulk` ve `send_audio` ile gelen türler).
     pub fn sent(&self, m: &[u8]) {
-        if matches!(m.first(), Some(&MSG_CLIP) | Some(&MSG_GET_DATA)) {
-            self.queued.fetch_sub(m.len(), Ordering::SeqCst);
+        match m.first() {
+            Some(&MSG_CLIP) | Some(&MSG_GET_DATA) => self.queued.fetch_sub(m.len(), Ordering::SeqCst),
+            Some(&MSG_AUDIO) => self.audio.fetch_sub(m.len(), Ordering::SeqCst),
+            _ => 0,
+        };
+    }
+
+    /// Ses parçası: kilit ekranında gitmez, ağ tıkalıysa atılır.
+    fn send_audio(&self, pcm: &[u8]) {
+        if self.blocked() || self.audio.load(Ordering::SeqCst) > AUDIO_QUEUE {
+            return;
         }
+        let mut m = Vec::with_capacity(1 + pcm.len());
+        m.push(MSG_AUDIO);
+        m.extend_from_slice(pcm);
+        self.audio.fetch_add(m.len(), Ordering::SeqCst);
+        let _ = self.tx.send(m);
     }
 
     fn send_clip(&self, clip: &Clip) {
@@ -305,6 +327,8 @@ pub struct Share {
     threads: Vec<JoinHandle<()>>,
     /// Yutulan V tuşunun bırakılışı da yutulur.
     held_v: bool,
+    /// Dosya yazımı takıldı: kuyruk boşalana dek gelen dosya verisi beklenmeden atılır.
+    stuck: bool,
 }
 
 impl Share {
@@ -312,7 +336,7 @@ impl Share {
     pub fn new(link: Arc<Link>) -> Share {
         *lock(&CURRENT) = Arc::downgrade(&link);
         let _ = link.tx.send(caps(&link));
-        Share { link, audio: None, clip_in: ClipParts::default(), board: None, files: None, serve: None, threads: Vec::new(), held_v: false }
+        Share { link, audio: None, clip_in: ClipParts::default(), board: None, files: None, serve: None, threads: Vec::new(), held_v: false, stuck: false }
     }
 
     fn board(&mut self) -> Sender<Board> {
@@ -350,8 +374,14 @@ impl Share {
                 tx
             }
         };
+        if self.stuck && self.link.backlog.load(Ordering::SeqCst) > 0 {
+            self.link.skipped.store(true, Ordering::SeqCst);
+            return;
+        }
+        self.stuck = false;
         let began = Instant::now();
         let mut m = m.to_vec();
+        self.link.backlog.fetch_add(1, Ordering::SeqCst);
         loop {
             match files.try_send(m) {
                 Ok(()) | Err(TrySendError::Disconnected(_)) => return,
@@ -361,8 +391,10 @@ impl Share {
                 }
                 Err(TrySendError::Full(_)) => {
                     // Disk ya da Gezgin yanıt vermiyor: bağlantı (fare, klavye) beklemesin. Eksik kalan dosya atılır.
+                    self.link.backlog.fetch_sub(1, Ordering::SeqCst);
                     self.link.skipped.store(true, Ordering::SeqCst);
-                    util::log("PC paylaşımı: dosya yazımı takıldı; veri atlandı.");
+                    self.stuck = true;
+                    util::log("PC paylaşımı: dosya yazımı takıldı; kuyruk boşalana dek gelen dosya verisi atılıyor.");
                     return;
                 }
             }
@@ -377,12 +409,7 @@ impl Share {
                 let on = m[1] & BIT_AUDIO != 0;
                 if on && self.audio.is_none() {
                     let link = self.link.clone();
-                    self.audio = Some(Loopback::start(move |pcm| {
-                        let mut a = Vec::with_capacity(1 + pcm.len());
-                        a.push(MSG_AUDIO);
-                        a.extend_from_slice(&pcm);
-                        let _ = link.tx.send(a);
-                    }));
+                    self.audio = Some(Loopback::start(move |pcm| link.send_audio(&pcm)));
                 }
                 if let Some(a) = &self.audio {
                     a.set(on, on && m[1] & BIT_MUTE != 0);
@@ -491,7 +518,7 @@ enum Board {
 /// Gerçek pano; testte bellek (kullanıcının panosuna dokunulmasın).
 #[cfg(not(test))]
 mod board {
-    pub use crate::clipboard::{read, write, write_files};
+    pub use crate::clipboard::{is_remote, read, write_files_remote as write_files, write_remote as write};
 
     pub fn seq() -> u32 {
         unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
@@ -522,6 +549,20 @@ pub(crate) mod board {
         lock(&CONTENT).1.clone()
     }
 
+    static REMOTE: AtomicUsize = AtomicUsize::new(0);
+
+    /// Bu bilgisayardaki Ayna, başka bir uzak ekrandan geleni yazdı.
+    pub fn copy_remote(i: Item) -> u32 {
+        let mut c = lock(&CONTENT);
+        *c = (c.0 + 1, i);
+        REMOTE.store(c.0 as usize, Ordering::SeqCst);
+        c.0
+    }
+
+    pub fn is_remote(seq: u32) -> bool {
+        REMOTE.load(Ordering::SeqCst) == seq as usize
+    }
+
     pub fn seq() -> u32 {
         lock(&CONTENT).0
     }
@@ -535,11 +576,11 @@ pub(crate) mod board {
     }
 
     pub fn write(_: HWND, clip: &Clip) -> Option<u32> {
-        Some(copy(Item::Clip(clip.clone())))
+        Some(copy_remote(Item::Clip(clip.clone())))
     }
 
     pub fn write_files(_: HWND, files: &[PathBuf]) -> Option<u32> {
-        Some(copy(Item::Files(files.to_vec())))
+        Some(copy_remote(Item::Files(files.to_vec())))
     }
 }
 
@@ -589,9 +630,13 @@ fn board_loop(link: &Link, orders: &Receiver<Board>, serve: &Sender<Serve>) {
             continue;
         }
         let (clip_on, files_on) = (link.clip_open(), link.files_open());
-        if link.blocked() || !(clip_on || files_on) {
-            // Kilitliyken ya da izin yokken kopyalanan sonradan da gitmez.
+        if link.blocked() || !(clip_on || files_on) || board::is_remote(seq) {
+            // Kilitliyken ya da izin yokken kopyalanan sonradan da gitmez. Bu bilgisayarın başka bir uzak ekranından
+            // gelen de gitmez; istemcinin dosyaları artık beklenmez.
             seen = seq;
+            digest = 0;
+            link.paste.offered.store(false, Ordering::SeqCst);
+            *lock(&link.paste.waiting) = None;
             let _ = serve.send(Serve::Copied(Vec::new()));
             continue;
         }
@@ -678,6 +723,12 @@ fn serve_loop(link: &Link, orders: &Receiver<Serve>) {
         };
         match order {
             Some(Serve::Copied(paths)) => {
+                // Pano değişti: eski liste geçersiz. İstenmiş ama verilmemiş dosyalar bildirilir ki istemci beklemesin.
+                listed.clear();
+                given.clear();
+                for i in queue.drain(..) {
+                    let _ = link.tx.send(tagged(MSG_GET_ERROR, i));
+                }
                 if paths.is_empty() && copied.is_empty() {
                     continue;
                 }
@@ -696,7 +747,9 @@ fn serve_loop(link: &Link, orders: &Receiver<Serve>) {
                 let _ = link.tx.send(list_message(&listed));
             }
             Some(Serve::Get(i)) => {
-                if (i as usize) < listed.len() && given.insert(i) {
+                if i as usize >= listed.len() {
+                    let _ = link.tx.send(tagged(MSG_GET_ERROR, i));
+                } else if given.insert(i) {
                     queue.push_back(i);
                 }
             }
@@ -719,17 +772,22 @@ fn serve_loop(link: &Link, orders: &Receiver<Serve>) {
 fn give(link: &Link, i: u32, path: &std::path::Path, size: u64) -> bool {
     use std::io::Read as _;
     let began = link.cancelled.load(Ordering::SeqCst);
+    let going = || link.alive() && link.files_open() && link.cancelled.load(Ordering::SeqCst) == began;
     let wanted = || {
-        while link.blocked() && link.alive() && link.files_open() {
+        while link.blocked() && going() {
             std::thread::sleep(Duration::from_millis(100));
         }
-        link.alive() && link.files_open() && link.cancelled.load(Ordering::SeqCst) == began
+        going()
     };
-    // Kopyalandıktan sonra yerine bağ konmuş olabilir.
-    if !wanted() || std::fs::symlink_metadata(path).map_or(true, |m| !m.is_file()) {
+    // Kopyalandıktan sonra yerine bağ ya da başka bir dosya konmuş olabilir: açmadan önce ve açtıktan sonra bakılır.
+    let plain = || std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+    if !wanted() || !plain() {
         return false;
     }
     let Ok(f) = std::fs::File::open(path) else { return false };
+    if !plain() || !f.metadata().is_ok_and(|m| m.is_file() && m.len() == size) {
+        return false;
+    }
     if link.tx.send(tagged(MSG_GET_BEGIN, i)).is_err() {
         return false;
     }
@@ -759,8 +817,16 @@ struct Batch {
     /// Hedef; alınamıyorsa yok.
     folder: Option<Folder>,
     done: u16,
-    /// Panoya girecek (geçici klasörde).
+    /// Panoya girecek (geçici klasörde); tamamlanmadan bırakılırsa klasör silinir.
     paste: bool,
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        if let Some(f) = self.folder.take().filter(|_| self.paste) {
+            let _ = std::fs::remove_dir_all(f.path());
+        }
+    }
 }
 
 struct Slot {
@@ -774,8 +840,9 @@ struct Slot {
 struct Files {
     link: Arc<Link>,
     board: Sender<Board>,
-    batches: VecDeque<Batch>,
+    /// Açık dosyalar klasörlerinden önce bırakılır (açıkken klasör silinemez).
     slots: Vec<Slot>,
+    batches: VecDeque<Batch>,
     /// Kilitlendiğinden beri gelen bayt.
     grace: usize,
     /// Dosya sürerken uygulama kendini güncelleyip kapanmasın.
@@ -786,7 +853,10 @@ fn files_loop(link: Arc<Link>, frames: &Receiver<Vec<u8>>, board: Sender<Board>)
     let mut f = Files { link: link.clone(), board, batches: VecDeque::new(), slots: Vec::new(), grace: 0, _busy: None };
     while link.alive() {
         match frames.recv_timeout(Duration::from_millis(200)) {
-            Ok(m) => f.frame(&m),
+            Ok(m) => {
+                f.frame(&m);
+                link.backlog.fetch_sub(1, Ordering::SeqCst);
+            }
             Err(RecvTimeoutError::Timeout) => f.check(0),
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -811,13 +881,20 @@ impl Files {
         pchost::sharing_allowed() && self.grace <= GRACE
     }
 
+    /// Yeni dosya alınabilir mi: kilitliyken yalnız yoldaki dosyalar sürer.
+    fn starts(&self) -> bool {
+        self.open() && !self.link.blocked()
+    }
+
     fn frame(&mut self, m: &[u8]) {
         self.check(m.len());
         match m[0] {
             MSG_PASTE_BATCH => {
-                if let Some(id) = be32(m, 1).filter(|_| self.open() && self.link.files_open()) {
-                    let folder = pcfiles::staging().and_then(|d| Folder::new(&d, MAX_STAGED));
-                    self.add(Batch { id, folder: folder.ok(), done: 0, paste: true });
+                if let Some(id) = be32(m, 1) {
+                    // Alınmayan da hatırlanır: dosyaları bırakma sanılıp başka klasöre yazılmasın.
+                    let ok = self.starts() && self.link.files_open();
+                    let folder = if ok { pcfiles::staging().and_then(|d| Folder::new(&d, MAX_STAGED)).ok() } else { None };
+                    self.add(Batch { id, folder, done: 0, paste: true });
                 }
             }
             MSG_PASTE_END => {
@@ -845,10 +922,9 @@ impl Files {
     }
 
     fn add(&mut self, b: Batch) {
-        self.batches.retain(|x| x.id != b.id);
-        if self.batches.len() >= MAX_BATCHES {
-            self.batches.pop_front();
-        }
+        let oldest = (self.batches.len() >= MAX_BATCHES).then(|| self.batches[0].id);
+        self.slots.retain(|s| s.batch != b.id && Some(s.batch) != oldest);
+        self.batches.retain(|x| x.id != b.id && Some(x.id) != oldest);
         self.batches.push_back(b);
     }
 
@@ -864,7 +940,7 @@ impl Files {
             self.slots.remove(0);
         }
         self.slots.retain(|s| s.id != id);
-        let allowed = self.open();
+        let allowed = self.starts();
         if allowed && !self.batches.iter().any(|b| b.id == batch) {
             let folder = Folder::new(&drop_folder(&self.link, x, y), pcfiles::MAX_BYTES);
             if let Err(e) = &folder {
@@ -919,9 +995,10 @@ impl Files {
     /// İstemcinin kopyaladığı dosyalar indi: panoya girer, bekleyen Ctrl+V uygulanır.
     fn pasted(&mut self, id: u32, whole: bool) {
         let Some(at) = self.batches.iter().position(|b| b.id == id && b.paste) else { return };
-        let Some(folder) = self.batches.remove(at).and_then(|b| b.folder) else { return };
+        let Some(mut batch) = self.batches.remove(at) else { return };
+        self.slots.retain(|s| s.batch != id);
         let p = &self.link.paste;
-        let items = folder.items.clone();
+        let items = batch.folder.as_ref().map(|f| f.items.clone()).unwrap_or_default();
         let mut ok = whole && !items.is_empty() && p.offered.load(Ordering::SeqCst);
         if ok {
             let (tx, rx) = mpsc::channel();
@@ -929,9 +1006,12 @@ impl Files {
         }
         let waiting = lock(&p.waiting).take();
         if !ok {
-            let _ = std::fs::remove_dir_all(folder.path());
+            // Gelmedi: Ctrl+V artık bekletilmez. Klasör `batch` ile silinir.
+            p.offered.store(false, Ordering::SeqCst);
             return;
         }
+        // Dosyalar panoda: klasör kalır.
+        batch.folder = None;
         p.staged.store(true, Ordering::SeqCst);
         let Some((window, since)) = waiting else { return };
         if since.elapsed() < PASTE_WAIT && unsafe { GetForegroundWindow() }.0 as isize == window && !self.link.blocked() {
@@ -1089,13 +1169,27 @@ pub(crate) mod tests {
         let (tx, rx) = mpsc::channel();
         let link = Arc::new(Link::new(tx, Arc::new(AtomicBool::new(false)), RECT::default()));
         let mut f = Files { link: link.clone(), board: mpsc::channel().0, batches: VecDeque::new(), slots: Vec::new(), grace: 0, _busy: None };
+        // Kilitliyken yapıştırma da başlamaz; dosyaları bırakma sanılmaz.
+        *lock(&DROP) = Some(d.0.clone());
+        link.want.store(BIT_FILES, Ordering::SeqCst);
+        link.screen.store(Screen::Locked as u8, Ordering::SeqCst);
+        f.frame(&tagged(MSG_PASTE_BATCH, 5));
+        link.screen.store(Screen::Open as u8, Ordering::SeqCst);
+        f.frame(&put(5, 50, 0, "yapıştırılan.txt"));
+        f.frame(&tagged(MSG_PUT_END, 50));
+        assert!(d.tree().is_empty());
+        assert_eq!(rx.try_recv().unwrap().len(), 7, "yazılamadı");
+        *lock(&DROP) = None;
         f.add(Batch { id: 7, folder: Folder::new(&d.0, pcfiles::MAX_BYTES).ok(), done: 0, paste: false });
         let part = vec![1u8; CHUNK];
         f.frame(&put(7, 1, (2 * GRACE) as u64, "büyük.bin"));
         f.frame(&data(1, &part));
         link.screen.store(Screen::Locked as u8, Ordering::SeqCst);
         f.frame(&data(1, &part));
-        assert_eq!(d.tree().len(), 1, "kısa süre sürer");
+        assert_eq!(d.tree().len(), 1, "yoldaki dosya kısa süre sürer");
+        f.frame(&put(7, 8, 0, "yeni.txt"));
+        f.frame(&tagged(MSG_PUT_END, 8));
+        assert_eq!((d.tree().len(), rx.try_recv().unwrap().len()), (1, 7), "kilitliyken yeni dosya başlamaz");
         for _ in 0..GRACE / CHUNK + 2 {
             f.frame(&data(1, &part));
         }
@@ -1146,6 +1240,143 @@ pub(crate) mod tests {
             assert!(!s.handle(m), "{m:?}");
         }
         assert!(s.handle(&[MSG_GET]) && s.handle(&[MSG_CLIP]) && s.handle(&[MSG_PUT_BEGIN]));
+    }
+
+    fn link() -> (Arc<Link>, Receiver<Vec<u8>>) {
+        let (tx, rx) = mpsc::channel();
+        (Arc::new(Link::new(tx, Arc::new(AtomicBool::new(false)), RECT::default())), rx)
+    }
+
+    /// Yarım kalan yapıştırmanın geçici klasörü oturum bitince, vazgeçilince ve yenileri gelince silinir.
+    #[test]
+    fn unfinished_pastes_leave_no_folders() {
+        let _one = lock(&PERMISSION);
+        let (link, _rx) = link();
+        link.want.store(BIT_FILES, Ordering::SeqCst);
+        let mut f = Files { link, board: mpsc::channel().0, batches: VecDeque::new(), slots: Vec::new(), grace: 0, _busy: None };
+        let begin = |f: &mut Files, id: u32| {
+            f.frame(&tagged(MSG_PASTE_BATCH, id));
+            f.frame(&put(id, id, 10, "yarım.bin"));
+            f.frame(&data(id, b"123"));
+            let dir = f.batches.back().unwrap().folder.as_ref().unwrap().path().to_path_buf();
+            assert!(std::fs::read_dir(&dir).unwrap().count() == 1);
+            dir
+        };
+        let a = begin(&mut f, 1);
+        f.frame(&[tagged(MSG_PASTE_END, 1), vec![0]].concat());
+        assert!(!a.exists(), "vazgeçildi");
+        let first = begin(&mut f, 10);
+        let rest: Vec<PathBuf> = (11..11 + MAX_BATCHES as u32).map(|id| begin(&mut f, id)).collect();
+        assert!(!first.exists(), "en eskisi yenilere yer açtı");
+        assert!(rest.iter().all(|d| d.exists()));
+        drop(f);
+        assert!(rest.iter().all(|d| !d.exists()), "oturum bitti");
+    }
+
+    /// Disk takılınca okuyucu bir kez bekler, sonra kuyruk boşalana dek veriyi beklemeden atar.
+    #[test]
+    fn a_stuck_disk_does_not_hold_the_session() {
+        let (link, _rx) = link();
+        let mut s = Share::new(link.clone());
+        let (tx, frames) = mpsc::sync_channel(BACKLOG);
+        s.files = Some(tx);
+        let m = data(1, b"x");
+        for _ in 0..BACKLOG {
+            s.file(&m);
+        }
+        let began = Instant::now();
+        s.file(&m);
+        assert!(began.elapsed() >= STUCK && link.skipped.load(Ordering::SeqCst));
+        let began = Instant::now();
+        for _ in 0..100 {
+            s.file(&m);
+        }
+        assert!(began.elapsed() < STUCK, "her kare yeniden bekletti");
+        // Kuyruk boşalınca sürer.
+        while frames.try_recv().is_ok() {
+            link.backlog.fetch_sub(1, Ordering::SeqCst);
+        }
+        s.file(&m);
+        assert!(frames.try_recv().is_ok() && !s.stuck);
+    }
+
+    #[test]
+    fn sound_stops_at_the_lock_screen_and_on_a_slow_network() {
+        let (link, rx) = link();
+        let pcm = vec![1u8; 1920];
+        link.send_audio(&pcm);
+        assert_eq!(rx.try_iter().count(), 1);
+        for screen in [Screen::Locked, Screen::Secure] {
+            link.screen.store(screen as u8, Ordering::SeqCst);
+            link.send_audio(&pcm);
+        }
+        assert_eq!(rx.try_iter().count(), 0, "kilitliyken ses gitti");
+        link.screen.store(Screen::Open as u8, Ordering::SeqCst);
+        for _ in 0..1000 {
+            link.send_audio(&pcm);
+        }
+        let waiting: Vec<_> = rx.try_iter().collect();
+        assert!(waiting.len() < 25, "tıkalı ağda ses birikti: {}", waiting.len());
+        waiting.iter().for_each(|m| link.sent(m));
+        link.send_audio(&pcm);
+        assert_eq!(rx.try_iter().count(), 1, "ağ açılınca sürer");
+    }
+
+    /// Yalnız geçerli listedeki, değişmemiş dosya verilir; pano değişince eski liste biter.
+    #[test]
+    fn only_the_current_list_is_served() {
+        let _one = lock(&PERMISSION);
+        let d = TestDir::new();
+        let (a, b) = (d.0.join("a.txt"), d.0.join("b.txt"));
+        std::fs::write(&a, "aaa").unwrap();
+        std::fs::write(&b, "bbb").unwrap();
+        let (link, rx) = link();
+        link.want.store(BIT_FILES, Ordering::SeqCst);
+        let (tx, orders) = mpsc::channel();
+        let l = link.clone();
+        let t = std::thread::spawn(move || serve_loop(&l, &orders));
+        let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        tx.send(Serve::Copied(vec![a.clone(), b.clone()])).unwrap();
+        assert_eq!(next()[..3], [MSG_COPIED, 0, 2]);
+        tx.send(Serve::Get(0)).unwrap();
+        assert_eq!(next(), tagged(MSG_GET_ERROR, 0), "liste verilmeden dosya yok");
+        tx.send(Serve::List).unwrap();
+        assert_eq!(next()[..4], [MSG_LIST, 1, 0, 2]);
+        tx.send(Serve::Get(0)).unwrap();
+        assert_eq!([next()[0], next()[0], next()[0]], [MSG_GET_BEGIN, MSG_GET_DATA, MSG_GET_END]);
+        // Listelendikten sonra değişen dosya verilmez.
+        std::fs::write(&b, "bambaşka").unwrap();
+        tx.send(Serve::Get(1)).unwrap();
+        assert_eq!(next(), tagged(MSG_GET_ERROR, 1));
+        tx.send(Serve::Copied(Vec::new())).unwrap();
+        assert_eq!(next()[..3], [MSG_COPIED, 0, 0]);
+        tx.send(Serve::Get(0)).unwrap();
+        assert_eq!(next(), tagged(MSG_GET_ERROR, 0), "eski liste sürdü");
+        link.stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+    }
+
+    /// Kilit beklenirken vazgeçilirse kilit açılmadan biter.
+    #[test]
+    fn a_waiting_file_can_be_cancelled() {
+        let _one = lock(&PERMISSION);
+        let d = TestDir::new();
+        std::fs::write(d.0.join("a.txt"), "aaa").unwrap();
+        let (link, _rx) = link();
+        link.want.store(BIT_FILES, Ordering::SeqCst);
+        link.screen.store(Screen::Locked as u8, Ordering::SeqCst);
+        let (l, path) = (link.clone(), d.0.join("a.txt"));
+        let t = std::thread::spawn(move || give(&l, 0, &path, 3));
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!t.is_finished());
+        link.cancelled.fetch_add(1, Ordering::SeqCst);
+        let began = Instant::now();
+        assert!(!t.join().unwrap() && began.elapsed() < Duration::from_secs(1));
+    }
+
+    /// Uçtan uca testte sunucunun kendiliğinden ileti göndermesi için.
+    pub fn send_raw(m: Vec<u8>) {
+        let _ = lock(&CURRENT).upgrade().unwrap().tx.send(m);
     }
 
     #[test]

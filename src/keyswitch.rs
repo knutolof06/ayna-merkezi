@@ -103,6 +103,10 @@ pub fn free(vk: u32) -> bool {
 }
 
 pub fn set_key(id: &str, vk: Option<u32>) {
+    // Menü soluk gösterse de: iki ekran aynı tuşu paylaşamaz.
+    if vk.is_some_and(|k| key_of(id) != Some(k) && !free(k)) {
+        return;
+    }
     if entered(id) {
         leave(false);
     }
@@ -389,6 +393,10 @@ unsafe fn pressed(vk: u32) {
         let from = ui(|u| u.entered.as_ref().map(|e| (e.back, e.front)));
         leave(false);
         enter(&id, from);
+        if let Some((back, _)) = from.filter(|_| !entered(&id)) {
+            // Geçilecek ekran o arada kapandı: ilk çıkılan yere dönülür.
+            let _ = SetCursorPos(back.x, back.y);
+        }
         return;
     }
     if !Feature::HoldBack.on() {

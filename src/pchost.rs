@@ -3373,10 +3373,12 @@ mod tests {
         std::thread::spawn(move || serve(listener, gen));
         let id = hex(&crypto::random::<16>().unwrap());
         println!("kod {}, port {port}", code());
+        // Aynı süreçte daha önce koşan test cihaz bırakmış olabilir.
+        let before = trusted().len();
         println!("1. bağlantı (yeni cihaz):");
         let (kind, token, waited) = client_session(port, &id, None);
         assert_eq!((kind.as_str(), waited), ("NEW", true));
-        assert_eq!(trusted().len(), 1);
+        assert_eq!(trusted().len(), before + 1);
         wait_until_idle();
         forget_limits_for_tests();
         println!("2. bağlantı (eşleşilmiş cihaz, her seferinde sorulur):");

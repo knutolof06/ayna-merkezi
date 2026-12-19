@@ -24,11 +24,11 @@ const MSG_APPWIN_PAUSE: u8 = 0x49;
 const MSG_APPWIN_KEY: u8 = 0x4A;
 // Mac → Windows
 /// Mac'te yapıştırıldı: Windows'ta kopyalanan dosyalar istenir.
-const MSG_WANT: u8 = 0x3F;
+pub(super) const MSG_WANT: u8 = 0x3F;
 /// İstenen dosya listesi [1 pano | 2 indirme][gövde `MSG_DRAG_LIST` gibi].
-const MSG_LIST: u8 = 0x40;
+pub(super) const MSG_LIST: u8 = 0x40;
 /// Mac'te dosya kopyalandı [sayı u16][bayt u64]; sayı 0: artık yok.
-const MSG_COPIED: u8 = 0x41;
+pub(super) const MSG_COPIED: u8 = 0x41;
 /// Arama sonucu [sıra u32][n u16]([klasör][boy u64][uz. u16][yol])×n.
 const MSG_FOUND: u8 = 0x42;
 const MSG_APPWIN_VIDEO: u8 = 0x43;
@@ -190,6 +190,19 @@ pub(super) fn refresh_offer(shared: &Shared) {
     }
 }
 
+/// Windows bilgisayarda Ctrl+V'ye basıldı (`pc` denetledi): kopya gönderilir; tamamı gitmişse yeniden gitmez.
+pub(super) fn wanted(shared: &Arc<Shared>, notify: isize) {
+    shared.more.paste_wanted.store(true, Ordering::SeqCst);
+    paste(shared, notify, false);
+}
+
+/// Karşı taraftaki teklif geri alınır.
+pub(super) fn withdraw(shared: &Shared) {
+    if let Some(tx) = &shared.inner.lock().unwrap().tx {
+        let _ = tx.send(vec![MSG_OFFER, 0]);
+    }
+}
+
 pub(super) fn session_ended(shared: &Shared) {
     let m = &shared.more;
     *m.copied.lock().unwrap() = None;
@@ -243,6 +256,10 @@ fn paste(shared: &Arc<Shared>, notify: isize, only_small: bool) {
             return;
         }
         m.paste_wanted.store(false, Ordering::SeqCst);
+        if pc::too_big(&shared, bytes, notify) {
+            free();
+            return;
+        }
         let say = |text: String| {
             *shared.note.lock().unwrap() = Some(text);
             post_files(notify, FILES_NOTE);
@@ -260,9 +277,9 @@ fn paste(shared: &Arc<Shared>, notify: isize, only_small: bool) {
             msg
         };
         let cancel = pc::ticket(&shared);
-        let current = || m.offer_serial.load(Ordering::SeqCst) == serial && pc::ticket(&shared) == cancel;
-        let wanted = || pc::step(&shared, cancel) && current();
-        pc::start(&shared, bytes);
+        let current = || m.offer_serial.load(Ordering::SeqCst) == serial && pc::going(&shared, cancel);
+        let job = pc::start(&shared, bytes);
+        let wanted = || pc::step(&shared, cancel, &job) && current();
         let _ = tx.send(tagged(MSG_PASTE_BATCH));
         shared.batches.lock().unwrap().insert(batch, Batch { expected: files.len(), quiet: true, ..Default::default() });
         let mut whole = !files.is_empty();
@@ -285,7 +302,7 @@ fn paste(shared: &Arc<Shared>, notify: isize, only_small: bool) {
                 break;
             }
         }
-        pc::finish(&shared);
+        pc::finish(&shared, job);
         let mut end = tagged(MSG_PASTE_END);
         end.push(u8::from(whole));
         let _ = tx.send(end);
