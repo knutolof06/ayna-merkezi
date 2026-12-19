@@ -28,6 +28,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_HOVER, TM
 
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::badge;
 use crate::i18n::t;
 use crate::util;
 
@@ -104,18 +105,6 @@ pub fn device_list(pc_on: bool, pcs: &[String], pc_hidden: &[String], rdp_on: bo
     v
 }
 
-/// Hesabı ayırt eden renk: anahtardan kararlı (FNV-1a), sekiz belirgin renkten biri.
-pub fn account_color_index(key: &str) -> usize {
-    let h = key.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
-    (h % ACCOUNT_COLORS.len() as u32) as usize
-}
-
-const ACCOUNT_COLORS: [u32; 8] = [0xE81123, 0xFF8C00, 0xFFB900, 0x16C60C, 0x00B7C3, 0x0078D4, 0x8764B8, 0xE3008C];
-
-pub fn account_color(key: &str) -> [f32; 3] {
-    hex(ACCOUNT_COLORS[account_color_index(key)])
-}
-
 struct Icon {
     hwnd: HWND,
     device: Device,
@@ -125,7 +114,7 @@ struct Icon {
     pressed: bool,
     bounds: RECT,
     shown: bool,
-    drawn_key: Option<(i32, i32, bool, bool, bool, u8)>,
+    drawn_key: Option<(i32, i32, bool, bool, bool, u8, String)>,
 }
 
 /// Bir ikon grubunun kaynağı (`rdp` ya da `pcview` yazar): ana anahtar, (anahtar, ad) listesi ve gizlenenler.
@@ -133,6 +122,8 @@ struct Icon {
 struct RdpIcons {
     on: bool,
     accounts: Vec<(String, String)>,
+    /// Hesapların ikon harfleri (aynı sırayla).
+    badges: Vec<String>,
     hidden: Vec<String>,
 }
 
@@ -189,6 +180,24 @@ fn label(device: &Device) -> Option<String> {
         Device::Pc(k) => PCS.with(|p| p.try_borrow().ok()?.accounts.iter().find(|a| &a.0 == k).map(|a| a.1.clone())),
         Device::PcSetup => Some(t("Windows bilgisayar ekle", "Add a Windows computer").into()),
     }
+}
+
+fn badges(accounts: &[(String, String)], id: fn(&str) -> String) -> Vec<String> {
+    badge::labels(&accounts.iter().map(|(key, name)| (id(key), name.clone())).collect::<Vec<_>>())
+}
+
+/// İkonun köşesindeki harf (Mac'te ve ekleme ikonunda yok).
+pub fn badge_of(device: &Device) -> String {
+    let find = |r: &RefCell<RdpIcons>, key: &str| {
+        let r = r.try_borrow().ok()?;
+        r.badges.get(r.accounts.iter().position(|a| a.0 == key)?).cloned()
+    };
+    match device {
+        Device::Rdp(k) => RDP.with(|r| find(r, k)),
+        Device::Pc(k) => PCS.with(|p| find(p, k)),
+        _ => None,
+    }
+    .unwrap_or_default()
 }
 
 /// Görünmeyen ana pencereyi açar ve ikonları kurar. Ana pencere kapanınca uygulama biter.
@@ -294,9 +303,10 @@ pub fn set_enabled(device: Device, on: bool) {
 
 /// Windows bilgisayar ikonları: ana anahtar, (kod, ad) ve gizlenen bilgisayarlar.
 pub fn set_pcs(on: bool, accounts: Vec<(String, String)>, hidden: Vec<String>) {
+    let badges = badges(&accounts, badge::pc_id);
     PCS.with(|r| {
         if let Ok(mut r) = r.try_borrow_mut() {
-            *r = RdpIcons { on, accounts, hidden };
+            *r = RdpIcons { on, accounts, badges, hidden };
         }
     });
     request_sync();
@@ -304,9 +314,10 @@ pub fn set_pcs(on: bool, accounts: Vec<(String, String)>, hidden: Vec<String>) {
 
 /// Uzak Masaüstü ikonları: ana anahtar, hesaplar (anahtar, ad; listedeki sırayla) ve gizlenen hesaplar.
 pub fn set_rdp(on: bool, accounts: Vec<(String, String)>, hidden: Vec<String>) {
+    let badges = badges(&accounts, badge::rdp_id);
     RDP.with(|r| {
         if let Ok(mut r) = r.try_borrow_mut() {
-            *r = RdpIcons { on, accounts, hidden };
+            *r = RdpIcons { on, accounts, badges, hidden };
         }
     });
     request_sync();
@@ -886,10 +897,11 @@ unsafe fn update(hwnd: HWND) {
         1
     };
 
+    let badge = badge_of(&device);
     let Some((hover, pressed, changed)) = with(hwnd, |i| {
-        let key = (x, y, i.hover, i.pressed, util::light_taskbar(), indicator);
+        let key = (x, y, i.hover, i.pressed, util::light_taskbar(), indicator, badge.clone());
         let moved = i.bounds != RECT { left: x, top: y, right: x + w, bottom: y + h };
-        let changed = moved || i.drawn_key != Some(key) || i.shown != visible;
+        let changed = moved || i.drawn_key.as_ref() != Some(&key) || i.shown != visible;
         i.drawn_key = Some(key);
         i.bounds = RECT { left: x, top: y, right: x + w, bottom: y + h };
         i.shown = visible;
@@ -903,7 +915,7 @@ unsafe fn update(hwnd: HWND) {
         return;
     }
     if changed && h > 0 {
-        let pixels = render_taskbar_icon(&device, w, h, scale, util::light_taskbar(), hover, pressed, indicator);
+        let pixels = render_taskbar_icon(&device, &badge, w, h, scale, util::light_taskbar(), hover, pressed, indicator);
         present(hwnd, x, y, w, h, &pixels);
     }
     if !IsWindowVisible(hwnd).as_bool() {
@@ -1129,12 +1141,17 @@ impl Canvas {
 
     /// (cx, cy) çevresindeki `r` yarıçaplı daireyi zemine döndürür (neredeyse saydam, tıklanabilir kalır).
     fn punch(&mut self, cx: f32, cy: f32, r: f32) {
+        self.erase([cx - r, cy - r, cx + r, cy + r], |x, y| fill(((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - r));
+    }
+
+    /// Şeklin içini zemine döndürür.
+    fn erase(&mut self, b: [f32; 4], coverage: impl Fn(f32, f32) -> f32) {
         let ground = [1.0 / 255.0; 4];
-        let (x0, y0) = (((cx - r - 1.0).floor().max(0.0)) as usize, ((cy - r - 1.0).floor().max(0.0)) as usize);
-        let (x1, y1) = ((((cx + r + 1.0).ceil()).max(0.0) as usize).min(self.w), (((cy + r + 1.0).ceil()).max(0.0) as usize).min(self.h));
+        let (x0, y0) = ((b[0] - 1.0).floor().max(0.0) as usize, (b[1] - 1.0).floor().max(0.0) as usize);
+        let (x1, y1) = (((b[2] + 1.0).ceil().max(0.0) as usize).min(self.w), ((b[3] + 1.0).ceil().max(0.0) as usize).min(self.h));
         for y in y0..y1 {
             for x in x0..x1 {
-                let k = fill(((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt() - r);
+                let k = coverage(x as f32 + 0.5, y as f32 + 0.5);
                 if k <= 0.0 {
                     continue;
                 }
@@ -1246,9 +1263,23 @@ pub(crate) fn segment_sdf(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32
     (dx * dx + dy * dy).sqrt()
 }
 
+/// Hesabın harfi glifin sağ alt köşesinde: çevresi boşaltılır ki alttaki çizgilerle karışmasın.
+fn draw_badge(c: &mut Canvas, cx: f32, gy: f32, s: f32, label: &str, fg: [f32; 3], light: bool) {
+    if label.is_empty() {
+        return;
+    }
+    let (hw, hh) = badge::half(label, s);
+    // Sağ kenar iki karakterde de aynı yerde kalır.
+    let (bx, by) = ((cx + 15.0 * s - hw).round(), (gy + 7.0 * s).round());
+    let gap = 1.6 * s;
+    c.erase([bx - hw - gap, by - hh - gap, bx + hw + gap, by + hh + gap], |x, y| fill(round_rect_sdf(x, y, bx, by, hw + gap, hh + gap, 4.4 * s)));
+    badge::draw(c, bx, by, s, label, fg, if light { hex(0xFFFFFF) } else { hex(0x1A1A1A) });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_taskbar_icon(
     device: &Device,
+    badge: &str,
     w: i32,
     h: i32,
     s: f32,
@@ -1275,17 +1306,13 @@ fn render_taskbar_icon(
     let fg = if light { hex(0x1A1A1A) } else { hex(0xFFFFFF) };
     let glyph_s = if pressed { s * 0.92 } else { s };
     let gy = cy - 1.0 * s;
-    // Hesabı ayırt eden işaret glifin sağ üstünde: çevresi boşaltılır, küçük boyutta da ayrı okunsun.
+    // Ekleme ikonunun artısı glifin sağ üstünde: çevresi boşaltılır, küçük boyutta da ayrı okunsun.
     let (mx, my) = (cx + 8.6 * glyph_s, gy - 7.4 * glyph_s);
     match device {
         Device::Mac => draw_mac(&mut c, cx, gy, glyph_s, fg),
-        Device::Rdp(key) => {
+        Device::Rdp(_) => {
             draw_rdp(&mut c, cx, gy, glyph_s, fg);
-            c.punch(mx, my, 4.9 * glyph_s);
-            let rgb = account_color(key);
-            c.draw_in([mx - 5.0 * s, my - 5.0 * s, mx + 5.0 * s, my + 5.0 * s], rgb, 1.0, |x, y| {
-                fill(((x - mx).powi(2) + (y - my).powi(2)).sqrt() - 3.6 * glyph_s)
-            });
+            draw_badge(&mut c, cx, gy, glyph_s, badge, fg, light);
         }
         Device::RdpSetup => {
             draw_rdp(&mut c, cx, gy, glyph_s, fg);
@@ -1296,13 +1323,9 @@ fn render_taskbar_icon(
                 fill(d - w / 2.0)
             });
         }
-        Device::Pc(key) => {
+        Device::Pc(_) => {
             draw_pc(&mut c, cx, gy, glyph_s, fg);
-            c.punch(mx, my, 4.9 * glyph_s);
-            let rgb = account_color(key);
-            c.draw_in([mx - 5.0 * s, my - 5.0 * s, mx + 5.0 * s, my + 5.0 * s], rgb, 1.0, |x, y| {
-                fill(((x - mx).powi(2) + (y - my).powi(2)).sqrt() - 3.6 * glyph_s)
-            });
+            draw_badge(&mut c, cx, gy, glyph_s, badge, fg, light);
         }
         Device::PcSetup => {
             draw_pc(&mut c, cx, gy, glyph_s, fg);
@@ -1412,16 +1435,22 @@ mod tests {
         assert_eq!(device_list(true, &pcs, &pcs, false, &[], &[], false), vec![]);
     }
 
+    /// Elle: `AYNA_ONIZLEME=<klasör> cargo test --release --locked icon_preview -- --ignored`. İkonları ham BGRA
+    /// olarak yazar (dosya adında en ve boy); ekranda hiçbir şey açılmaz.
     #[test]
-    fn account_colors_are_stable() {
-        let a = account_color_index("burak@ofis-pc");
-        assert_eq!(a, account_color_index("burak@ofis-pc"));
-        assert!(a < ACCOUNT_COLORS.len());
-        // FNV-1a: değeri sabit (sürümler arasında hesabın rengi değişmesin).
-        assert_eq!(account_color_index(""), (0x811c_9dc5u32 % 8) as usize);
-        assert_eq!(account_color_index("a"), (0xe40c_292cu32 % 8) as usize);
-        // Farklı hesaplar çoğunlukla farklı renk alır.
-        let many: std::collections::HashSet<usize> = (0..32).map(|i| account_color_index(&format!("kullanici{i}@pc"))).collect();
-        assert!(many.len() >= 6, "{many:?}");
+    #[ignore]
+    fn icon_preview() {
+        let dir = std::path::PathBuf::from(std::env::var("AYNA_ONIZLEME").expect("AYNA_ONIZLEME"));
+        for (n, s) in [1.0f32, 1.25, 1.5, 2.0].into_iter().enumerate() {
+            let (w, h) = ((44.0 * s) as i32, (48.0 * s) as i32);
+            for light in [false, true] {
+                let icons = [(Device::Mac, ""), (Device::Rdp("a".into()), "O"), (Device::Rdp("b".into()), "S2"), (Device::Pc("c".into()), "İ"), (Device::Pc("d".into()), "W9"), (Device::RdpSetup, "")];
+                for (i, (device, badge)) in icons.iter().enumerate() {
+                    let px = render_taskbar_icon(device, badge, w, h, s, light, i == 2, false, if i == 1 { 2 } else { 0 });
+                    let bytes: Vec<u8> = px.iter().flat_map(|p| p.to_le_bytes()).collect();
+                    std::fs::write(dir.join(format!("ikon_{n}_{}_{i}_{w}x{h}.raw", light as u8)), bytes).unwrap();
+                }
+            }
+        }
     }
 }

@@ -32,6 +32,7 @@ use crate::clipboard;
 use crate::control;
 use crate::dragout;
 use crate::features::{self, Feature};
+use crate::frame;
 use crate::i18n::{t, tf};
 use crate::ghost;
 use crate::history;
@@ -928,6 +929,7 @@ pub fn create() -> Option<HWND> {
         // Windows'tan sürüklenen dosyalar bu pencereye bırakılınca Mac'e gider (OLE hedefi: sürüklerken
         // Mac'te dosyanın simgesi görünür).
         dragout::register_target(hwnd);
+        frame::attach(hwnd, frame::Hooks { allowed: |_| !locked() && !auto::game(), other: frame::no_other, full: |_| Some(look() == Look::Full), act: corner_act });
         taskbar::set_target(Device::Mac, hwnd);
         taskbar::set_view(Device::Mac, hwnd);
         taskbar::set_enabled(Device::Mac, enabled());
@@ -999,7 +1001,20 @@ unsafe fn show(hwnd: HWND) {
     control::sync();
 }
 
+/// Köşe düğmeleri (`frame`): alta al, tam ekran, kapat (bağlantıyı da keser).
+unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
+    match b {
+        frame::Btn::Hide => hide(hwnd),
+        frame::Btn::Full => toggle_look(Look::Full),
+        frame::Btn::Close => {
+            disconnect();
+            hide(hwnd);
+        }
+    }
+}
+
 unsafe fn hide(hwnd: HWND) {
+    frame::dismiss(hwnd);
     with(|v| v.release_input());
     let _ = ShowWindow(hwnd, SW_HIDE);
     set_look(hwnd, Look::Normal);

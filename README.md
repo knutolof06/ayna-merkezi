@@ -101,7 +101,7 @@ The **Remote Desktop** icon opens a list of your RDP machines.
 - **Scan the network:** Ayna looks for machines answering on the Remote Desktop port in your local network and offers to add them.
 - **Live status:** a green dot when a machine answers, grey when it doesn't.
 - **Wake it up:** once Ayna has seen a machine online it remembers its network address and can wake it with Wake-on-LAN.
-- **Connect:** the session opens in Ayna's own window at the bottom middle of the screen, like the Mac window, and follows the same size setting. A thin strip at the top edge offers full screen, disconnect and hide. Windows' own Remote Desktop window is still there as a fallback.
+- **Connect:** the session opens in Ayna's own window at the bottom middle of the screen, like the Mac window, and follows the same size setting. Move the pointer to the top-right corner and three round buttons appear: hide, full screen and close. Windows' own Remote Desktop window is still there as a fallback.
 
 The target PC needs Remote Desktop turned on (Windows Pro, Enterprise or Server).
 

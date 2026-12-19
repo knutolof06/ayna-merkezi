@@ -101,7 +101,7 @@ L'icône **Bureau à distance** ouvre la liste de vos machines RDP.
 - **Analyser le réseau :** Ayna cherche dans votre réseau local les machines qui répondent sur le port Bureau à distance et vous propose de les ajouter.
 - **État en direct :** un point vert quand une machine répond, gris quand elle ne répond pas.
 - **La réveiller :** dès qu'Ayna a vu une machine en ligne, il retient son adresse réseau et peut la réveiller par Wake-on-LAN.
-- **Connectez-vous :** la session s'ouvre dans la fenêtre d'Ayna, en bas au milieu de l'écran comme la fenêtre du Mac, et suit le même réglage de taille. Une fine bande en haut propose plein écran, déconnexion et masquage. La fenêtre Bureau à distance de Windows reste là en secours.
+- **Connectez-vous :** la session s'ouvre dans la fenêtre d'Ayna, en bas au milieu de l'écran comme la fenêtre du Mac, et suit le même réglage de taille. Amenez le pointeur dans le coin supérieur droit : trois boutons ronds apparaissent (masquer, plein écran, fermer). La fenêtre Bureau à distance de Windows reste là en secours.
 
 Le PC cible doit avoir le Bureau à distance activé (Windows Professionnel, Entreprise ou Server).
 

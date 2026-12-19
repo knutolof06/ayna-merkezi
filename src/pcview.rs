@@ -4,7 +4,7 @@
 //! Mac'in boyut ayarıyla. Her bilgisayarın kendi penceresi ve kendi bağlantısı (`mac::Mac`, `Kind::Pc`)
 //! var. Bağlı değilken pencerede form (ad, 9 haneli kod); ilk eşleşmede iki ekranda aynı görünen doğrulama
 //! kodu. Bağlıyken görüntü, fare, tekerlek ve (pencere öndeyken) klavye karşıya gider; imleç karşının
-//! şeklini alır. Üst kenarda ince şerit: ad, tam ekran, bağlantıyı kes, gizle.
+//! şeklini alır. Köşe düğmeleri ortak (`frame`).
 //!
 //! Liste kayıt defterinde (`PcListesi`, satır başına `ad\tkod`); görev çubuğunda gizlenenler ayrı
 //! (`PcGizliIkonlar`), ikonların ana anahtarı `PcIkonlar`. Bu pencere Mac penceresi değildir: Mac'e geçiş
@@ -15,26 +15,27 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::EM_LIMITTEXT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_SHIFT,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::badge;
+use crate::frame;
 use crate::gst::{self, Player};
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, text, to_rect, Fonts, WM_MOUSELEAVE};
 use crate::i18n::{t, tf};
 use crate::mac::{self, Kind, Mac, State};
 use crate::macview;
 use crate::rdp::{self, MenuFrom, Row};
-use crate::taskbar::{self, draw_pc, Canvas};
+use crate::taskbar::{self, draw_pc, Canvas, Device};
 use crate::util::{self, height, width};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.PcPencere");
-const BAR_CLASS: PCWSTR = w!("iPhoneAyna.PcSerit");
 const LIST_SETTING: PCWSTR = w!("PcListesi");
 const HIDDEN_SETTING: PCWSTR = w!("PcGizliIkonlar");
 /// Windows bilgisayar ikonlarının ana anahtarı: kapalıyken hiçbiri (ekleme ikonu da) görünmez.
@@ -42,12 +43,7 @@ const ICONS_SETTING: PCWSTR = w!("PcIkonlar");
 const MAX_PCS: usize = 32;
 
 const TIMER_TICK: usize = 1;
-const TIMER_BAR: usize = 2;
 const TICK_MS: u32 = 250;
-const BAR_MS: u32 = 100;
-const BAR_H: f32 = 36.0;
-const EDGE: f32 = 6.0;
-const BAR_LINGER: Duration = Duration::from_millis(600);
 const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
 
 // ---------------------------------------------------------------------------------------------
@@ -208,6 +204,7 @@ pub fn rows() -> Vec<Row> {
                 online: Some(connected),
                 shown: !hidden.contains(&e.code),
                 open: connected,
+                badge: taskbar::badge_of(&Device::Pc(e.code.clone())),
             }
         })
         .collect()
@@ -222,9 +219,6 @@ enum Ctl {
     Button,
     /// Doğrulama kodu adımında "Kodlar aynı".
     Yes,
-    Full,
-    Disconnect,
-    Hide,
 }
 
 struct View {
@@ -233,7 +227,6 @@ struct View {
     title: String,
     hwnd: HWND,
     video: HWND,
-    bar: HWND,
     name_edit: HWND,
     code_edit: HWND,
     mac: Mac,
@@ -242,9 +235,6 @@ struct View {
     hover: Option<Ctl>,
     pressed: Option<Ctl>,
     tracking: bool,
-    bar_tracking: bool,
-    bar_shown: bool,
-    bar_left: Option<Instant>,
     /// Karşıda basılı tuşlar ve fare düğmeleri (pencere odağı kaybedince bırakılır).
     keys: Vec<u16>,
     buttons: u8,
@@ -267,7 +257,7 @@ struct View {
 }
 
 fn with<R>(hwnd: HWND, f: impl FnOnce(&mut View) -> R) -> Option<R> {
-    VIEWS.with(|c| c.try_borrow_mut().ok().and_then(|mut v| v.iter_mut().find(|x| x.hwnd == hwnd || x.bar == hwnd).map(f)))
+    VIEWS.with(|c| c.try_borrow_mut().ok().and_then(|mut v| v.iter_mut().find(|x| x.hwnd == hwnd).map(f)))
 }
 
 fn find(code: &str) -> Option<HWND> {
@@ -393,16 +383,6 @@ unsafe fn register(instance: HINSTANCE) {
         ..Default::default()
     };
     RegisterClassExW(&wc);
-    let bc = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        style: CS_DROPSHADOW,
-        lpfnWndProc: Some(bar_proc),
-        hInstance: instance,
-        hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
-        lpszClassName: BAR_CLASS,
-        ..Default::default()
-    };
-    RegisterClassExW(&bc);
     let brush = CreateSolidBrush(colorref(palette(false).field));
     EDIT_BRUSH.with(|b| b.set(brush.0 as isize));
 }
@@ -484,24 +464,6 @@ unsafe fn create(code: Option<String>) -> Option<HWND> {
     let name_edit = edit(ES_CENTER as u32, 64, entry.as_ref().map_or("", |e| e.name.as_str()));
     // 11: boşluklu yapıştırma ("123 456 789") kesilmesin; rakamlar `go`'da süzülür.
     let code_edit = edit((ES_CENTER | ES_NUMBER) as u32, 11, entry.as_ref().map_or("", |e| e.code.as_str()));
-    let bar = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        BAR_CLASS,
-        w!(""),
-        WS_POPUP,
-        0,
-        0,
-        10,
-        10,
-        hwnd,
-        HMENU::default(),
-        instance,
-        None,
-    )
-    .unwrap_or_default();
-    let corner = DWMWCP_ROUNDSMALL;
-    let _ = DwmSetWindowAttribute(bar, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
-    let _ = DwmSetWindowAttribute(bar, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
     // Önce ikonun monitörüne: ölçek oradan okunur.
     if let Some(info) = monitor_info(code.as_deref()) {
         let work = info.rcWork;
@@ -518,7 +480,6 @@ unsafe fn create(code: Option<String>) -> Option<HWND> {
             title,
             hwnd,
             video,
-            bar,
             name_edit,
             code_edit,
             mac: Mac::new_pc(hwnd),
@@ -527,9 +488,6 @@ unsafe fn create(code: Option<String>) -> Option<HWND> {
             hover: None,
             pressed: None,
             tracking: false,
-            bar_tracking: false,
-            bar_shown: false,
-            bar_left: None,
             keys: Vec::new(),
             buttons: 0,
             last_pos: (u16::MAX / 2, u16::MAX / 2),
@@ -545,6 +503,7 @@ unsafe fn create(code: Option<String>) -> Option<HWND> {
             paused: false,
         })
     });
+    frame::attach(hwnd, frame::Hooks { allowed: |_| true, other: frame::no_other, full: corner_full, act: corner_act });
     SetTimer(hwnd, TIMER_TICK, TICK_MS, None);
     show(hwnd);
     update_mode(hwnd);
@@ -582,7 +541,7 @@ unsafe fn place(hwnd: HWND) {
     let Some(info) = monitor_info(code.as_deref()) else { return };
     let work = info.rcWork;
     if !visible(hwnd) {
-        let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 100, 100, SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     let scale = util::scale(hwnd);
     rescale(hwnd, scale);
@@ -726,7 +685,6 @@ unsafe fn show(hwnd: HWND) {
     place(hwnd);
     let _ = ShowWindow(hwnd, SW_SHOW);
     util::bring_front(hwnd);
-    SetTimer(hwnd, TIMER_BAR, BAR_MS, None);
     // Gizliyken duran görüntü sürer (son kare anahtar kareyle gelir).
     with(hwnd, |v| {
         if v.mac.connected() {
@@ -739,8 +697,7 @@ unsafe fn show(hwnd: HWND) {
 }
 
 unsafe fn hide(hwnd: HWND) {
-    hide_bar(hwnd);
-    let _ = KillTimer(hwnd, TIMER_BAR);
+    frame::dismiss(hwnd);
     with(hwnd, |v| {
         v.release_input();
         if v.mac.connected() {
@@ -760,18 +717,14 @@ unsafe fn destroy(hwnd: HWND) {
     }) else {
         return;
     };
-    for id in [TIMER_TICK, TIMER_BAR] {
-        let _ = KillTimer(hwnd, id);
-    }
+    let _ = KillTimer(hwnd, TIMER_TICK);
     v.mac.disconnect();
     v.mac.set_player(None);
     v.fonts.delete();
     if !v.cursor.is_invalid() {
         let _ = DestroyCursor(v.cursor);
     }
-    let bar = v.bar;
     drop(v);
-    let _ = DestroyWindow(bar);
     let _ = DestroyWindow(hwnd);
     taskbar::refresh();
 }
@@ -830,6 +783,7 @@ unsafe fn go(hwnd: HWND) {
                 if keys.contains(&e.code) {
                     write_hidden(rdp::rekey_hidden(&keys, &e.code, &code));
                 }
+                badge::rekey(&badge::pc_id(&e.code), &badge::pc_id(&code));
             }
             *e = Entry { name, code: code.clone() };
         }
@@ -1175,10 +1129,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             SetBkColor(dc, colorref(p.field));
             LRESULT(EDIT_BRUSH.with(|b| b.get()))
         }
-        WM_TIMER if wp.0 == TIMER_BAR => {
-            bar_tick(hwnd);
-            LRESULT(0)
-        }
         WM_TIMER => {
             if with(hwnd, |v| v.tick()) == Some(true) {
                 after_state(hwnd);
@@ -1391,7 +1341,6 @@ unsafe fn after_state(hwnd: HWND) {
 }
 
 unsafe fn toggle_full(hwnd: HWND) {
-    hide_bar(hwnd);
     let mut r = RECT::default();
     let _ = GetWindowRect(hwnd, &mut r);
     let was = with(hwnd, |v| match v.full.take() {
@@ -1411,213 +1360,33 @@ unsafe fn toggle_full(hwnd: HWND) {
     }
 }
 
-unsafe fn act(hwnd: HWND, c: Ctl) {
-    match c {
-        Ctl::Full => toggle_full(hwnd),
-        Ctl::Disconnect => {
-            hide_bar(hwnd);
-            with(hwnd, |v| {
-                v.user_closed = true;
-                v.reconnect_at = None;
-                v.release_input();
-                v.mac.disconnect();
-            });
-            refresh(hwnd);
-        }
-        Ctl::Hide => hide(hwnd),
-        Ctl::Button | Ctl::Yes => {}
-    }
+/// Kullanıcı kesti: kendiliğinden yeniden bağlanılmaz.
+unsafe fn disconnect(hwnd: HWND) {
+    with(hwnd, |v| {
+        v.user_closed = true;
+        v.reconnect_at = None;
+        v.release_input();
+        v.mac.disconnect();
+    });
+    refresh(hwnd);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Şerit: üst kenara gelince açılır (Uzak Masaüstü penceresindeki gibi).
+// Köşe düğmeleri (`frame`).
 
-fn bar_labels(full: bool) -> [(Ctl, &'static str); 3] {
-    [
-        (Ctl::Full, if full { t("Tam ekrandan çık", "Exit full screen") } else { t("Tam ekran", "Full screen") }),
-        (Ctl::Disconnect, t("Bağlantıyı kes", "Disconnect")),
-        (Ctl::Hide, t("Gizle", "Hide")),
-    ]
+fn corner_full(hwnd: HWND) -> Option<bool> {
+    with(hwnd, |v| (v.connected() || v.full.is_some()).then_some(v.full.is_some())).flatten()
 }
 
-unsafe fn measure(font: HFONT, s: &str) -> f32 {
-    let dc = GetDC(HWND::default());
-    let old = SelectObject(dc, font);
-    let wide: Vec<u16> = s.encode_utf16().collect();
-    let mut size = SIZE::default();
-    let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
-    SelectObject(dc, old);
-    ReleaseDC(HWND::default(), dc);
-    size.cx as f32
-}
-
-impl View {
-    /// (genişlik, yükseklik, ad kutusu, düğmeler)
-    unsafe fn bar_layout(&self) -> (f32, f32, [f32; 4], Vec<(Ctl, [f32; 4], &'static str)>) {
-        let s = self.scale;
-        let (pad, gap, h) = (12.0 * s, 4.0 * s, BAR_H * s);
-        let title_w = measure(self.fonts.name, &self.title).min(240.0 * s);
-        let mut x = pad + title_w + 12.0 * s;
-        let mut buttons = Vec::new();
-        for (k, label) in bar_labels(self.full.is_some()) {
-            let bw = measure(self.fonts.small, label) + 24.0 * s;
-            buttons.push((k, [x, 5.0 * s, x + bw, h - 5.0 * s], label));
-            x += bw + gap;
+unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
+    match b {
+        frame::Btn::Hide => hide(hwnd),
+        frame::Btn::Full => toggle_full(hwnd),
+        frame::Btn::Close => {
+            disconnect(hwnd);
+            // Yeniden açılınca pencere olarak açılır.
+            with(hwnd, |v| v.full = None);
+            hide(hwnd);
         }
-        (x - gap + pad / 2.0, h, [pad, 0.0, pad + title_w, h], buttons)
-    }
-
-    unsafe fn bar_hit(&self, x: i32, y: i32) -> Option<Ctl> {
-        self.bar_layout().3.into_iter().find(|(_, b, _)| hit(b, x, y)).map(|(k, _, _)| k)
-    }
-
-    unsafe fn paint_bar(&self) {
-        let (_, _, title, buttons) = self.bar_layout();
-        let r = client(self.bar);
-        let (w, h) = (width(&r), height(&r));
-        if w <= 0 || h <= 0 {
-            return;
-        }
-        let p = palette(false);
-        let s = self.scale;
-        let mut c = Canvas::new(w as usize, h as usize);
-        c.fill_background(p.card, 1.0);
-        for (k, b, _) in &buttons {
-            if self.hover == Some(*k) {
-                card_bg_alpha(&mut c, *b, p.field, 6.0 * s, if self.pressed == Some(*k) { 0.7 } else { 1.0 });
-            }
-        }
-        let f = &self.fonts;
-        hub::blit(self.bar, w, h, &c, |mem| {
-            text(mem, f.name, p.text, &self.title, title, DT_LEFT | DT_END_ELLIPSIS);
-            for (k, b, label) in &buttons {
-                text(mem, f.small, if *k == Ctl::Disconnect { p.danger } else { p.text }, label, *b, DT_CENTER);
-            }
-        });
-    }
-}
-
-unsafe fn show_bar(hwnd: HWND) {
-    let Some((bar, (bw, bh, _, _))) = with(hwnd, |v| {
-        v.bar_shown = true;
-        v.bar_left = None;
-        v.hover = None;
-        (v.bar, v.bar_layout())
-    }) else {
-        return;
-    };
-    let mut fr = RECT::default();
-    let _ = GetWindowRect(hwnd, &mut fr);
-    let (bw, bh) = (bw.round() as i32, bh.round() as i32);
-    let _ = SetWindowPos(bar, HWND_TOP, fr.left + (width(&fr) - bw) / 2, fr.top, bw, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    hub::invalidate(bar);
-}
-
-unsafe fn hide_bar(hwnd: HWND) {
-    if let Some(bar) = with(hwnd, |v| {
-        v.bar_shown = false;
-        v.bar_left = None;
-        v.bar
-    }) {
-        let _ = ShowWindow(bar, SW_HIDE);
-    }
-}
-
-/// 100 ms'de bir: imleç pencerenin üst bandındaysa şerit açılır, ayrılınca biraz bekleyip kapanır. Yalnız
-/// bağlıyken (formda düğmeler zaten görünür); basılı fareyle açılmaz.
-unsafe fn bar_tick(hwnd: HWND) {
-    let Some((bar, shown, left, scale, connected)) = with(hwnd, |v| (v.bar, v.bar_shown, v.bar_left, v.scale, v.connected())) else { return };
-    if !visible(hwnd) || !connected {
-        if shown {
-            hide_bar(hwnd);
-        }
-        return;
-    }
-    let mut pt = POINT::default();
-    let _ = GetCursorPos(&mut pt);
-    let mut fr = RECT::default();
-    let _ = GetWindowRect(hwnd, &mut fr);
-    let over = GetAncestor(WindowFromPoint(pt), GA_ROOT) == hwnd;
-    let edge = over && pt.y < fr.top + (EDGE * scale).round().max(2.0) as i32 && GetAsyncKeyState(0x01) >= 0;
-    let in_bar = shown && {
-        let mut br = RECT::default();
-        let _ = GetWindowRect(bar, &mut br);
-        util::contains(&br, pt.x, pt.y)
-    };
-    if edge && !shown {
-        show_bar(hwnd);
-    } else if shown && !(edge || in_bar) {
-        match left {
-            None => {
-                with(hwnd, |v| v.bar_left = Some(Instant::now()));
-            }
-            Some(at) if at.elapsed() >= BAR_LINGER => hide_bar(hwnd),
-            _ => {}
-        }
-    } else if shown && left.is_some() {
-        with(hwnd, |v| v.bar_left = None);
-    }
-}
-
-unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_PAINT => {
-            with(bar, |v| v.paint_bar());
-            let mut ps = PAINTSTRUCT::default();
-            BeginPaint(bar, &mut ps);
-            let _ = EndPaint(bar, &ps);
-            LRESULT(0)
-        }
-        WM_ERASEBKGND => LRESULT(1),
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_MOUSEMOVE => {
-            let (x, y) = point(lp);
-            let changed = with(bar, |v| {
-                if !v.bar_tracking {
-                    v.bar_tracking = true;
-                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: bar, dwHoverTime: 0 };
-                    let _ = TrackMouseEvent(&mut t);
-                }
-                let h = v.bar_hit(x, y);
-                std::mem::replace(&mut v.hover, h) != h
-            });
-            if changed == Some(true) {
-                hub::invalidate(bar);
-            }
-            LRESULT(0)
-        }
-        WM_MOUSELEAVE => {
-            with(bar, |v| {
-                v.bar_tracking = false;
-                v.hover = None;
-            });
-            hub::invalidate(bar);
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
-            let (x, y) = point(lp);
-            with(bar, |v| v.pressed = v.bar_hit(x, y));
-            SetCapture(bar);
-            hub::invalidate(bar);
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            let (x, y) = point(lp);
-            let pressed = with(bar, |v| v.pressed.take()).flatten();
-            let _ = ReleaseCapture();
-            let now = with(bar, |v| v.bar_hit(x, y)).flatten();
-            let frame = GetWindow(bar, GW_OWNER).unwrap_or_default();
-            hub::invalidate(bar);
-            if let Some(b) = pressed.filter(|_| pressed == now) {
-                act(frame, b);
-            }
-            LRESULT(0)
-        }
-        WM_CAPTURECHANGED => {
-            with(bar, |v| v.pressed = None);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(bar, msg, wp, lp),
     }
 }
 
@@ -1625,7 +1394,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 // Menü ve silme.
 
 /// Bilgisayarın menüsü. Görev çubuğunda: Bağlan / Bağlantıyı kes, Düzenle, Ayarlar, Görev çubuğundan kaldır.
-/// Ayarlar'da: Bağlan, Düzenle, Sil.
+/// Ayarlar'da: Bağlan, Düzenle, İkon harfi, Sil.
 pub fn account_menu(owner: HWND, code: &str, from: MenuFrom) {
     unsafe {
         let Ok(popup) = CreatePopupMenu() else { return };
@@ -1638,6 +1407,7 @@ pub fn account_menu(owner: HWND, code: &str, from: MenuFrom) {
             t("Ayarlar", "Settings"),
             t("Görev çubuğundan kaldır", "Remove from the taskbar"),
             t("Sil", "Delete"),
+            t("İkon harfi…", "Icon letter…"),
         ];
         let wide: Vec<Vec<u16>> = labels.iter().map(|l| util::wide(l)).collect();
         let item = |n: usize| PCWSTR(wide[n].as_ptr());
@@ -1653,6 +1423,7 @@ pub fn account_menu(owner: HWND, code: &str, from: MenuFrom) {
             let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(popup, MF_STRING, 5, item(4));
         } else {
+            let _ = AppendMenuW(popup, MF_STRING, 7, item(6));
             let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(popup, MF_STRING, 6, item(5));
         }
@@ -1670,13 +1441,19 @@ pub fn account_menu(owner: HWND, code: &str, from: MenuFrom) {
             1 => icon_click(code, false),
             2 => {
                 if let Some(h) = find(code) {
-                    act(h, Ctl::Disconnect);
+                    disconnect(h);
                 }
             }
             3 => open_edit(code),
             4 => taskbar::open_hub(),
             5 => set_icon_shown(code, false),
             6 => delete(owner, code),
+            7 => {
+                let name = list().into_iter().find(|e| e.code == code).map(|e| e.label()).unwrap_or_default();
+                if badge::ask(owner, &badge::pc_id(code), &name) {
+                    push_taskbar();
+                }
+            }
             _ => {}
         }
     }
@@ -1693,6 +1470,7 @@ unsafe fn delete(owner: HWND, code: &str) {
         destroy(h);
     }
     Mac::forget_as(Kind::Pc, code);
+    badge::set(&badge::pc_id(code), "");
     let mut keys = hidden();
     if keys.iter().any(|k| k == code) {
         keys.retain(|k| k != code);

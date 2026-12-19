@@ -33,6 +33,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::badge;
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, separator, text, Fonts, Palette, WM_MOUSELEAVE};
 use crate::i18n::{t, tf};
 use crate::taskbar::{self, fill, hex, Canvas, WM_APP_SHOW, WM_APP_TOGGLE};
@@ -1395,6 +1396,7 @@ impl Panel {
                 if hidden.contains(&old.key()) {
                     write_hidden(rekey_hidden(&hidden, &old.key(), &new_key));
                 }
+                badge::rekey(&badge::rdp_id(&old.key()), &badge::rdp_id(&new_key));
                 // Eski hedefteki parola yeni hesaba taşınır (yeni parola yazılmadıysa); taşınamazsa silinmez.
                 let moved = match read_password(&old.addr, &old.user) {
                     Some(s) if !typed && !user.is_empty() => save_password(&addr, &user, &s),
@@ -1841,6 +1843,8 @@ pub struct Row {
     pub shown: bool,
     /// Ayna'da açık oturumu var mı.
     pub open: bool,
+    /// İkonundaki harf.
+    pub badge: String,
 }
 
 /// Hesap satırları; panel durumu o an ödünçteyse `None` (çağıran eskisini korur).
@@ -1861,6 +1865,7 @@ pub fn rows() -> Option<Vec<Row>> {
                     open: rdpview::is_open(&k),
                     sub: if pc.user.is_empty() { pc.addr.clone() } else { format!("{} · {}", pc.addr, pc.user) },
                     label: pc.label(),
+                    badge: taskbar::badge_of(&taskbar::Device::Rdp(k.clone())),
                     key: k,
                 }
             })
@@ -1920,6 +1925,7 @@ unsafe fn account_menu_inner(owner: HWND, account: &str, from: MenuFrom) {
         t("Bağlantıyı kes", "Disconnect"),
         t("Ayarlar", "Settings"),
         t("Görev çubuğundan kaldır", "Remove from the taskbar"),
+        t("İkon harfi…", "Icon letter…"),
     ];
     // Menü metinleri menü yaşadıkça bellekte kalmalı.
     let wide: Vec<Vec<u16>> = labels.iter().map(|l| util::wide(l)).collect();
@@ -1943,6 +1949,7 @@ unsafe fn account_menu_inner(owner: HWND, account: &str, from: MenuFrom) {
         let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(popup, MF_STRING, 9, item(7));
     } else {
+        let _ = AppendMenuW(popup, MF_STRING, 10, item(8));
         let _ = AppendMenuW(popup, MF_STRING, 6, item(4));
     }
     let mut pt = POINT::default();
@@ -1981,6 +1988,20 @@ unsafe fn account_menu_inner(owner: HWND, account: &str, from: MenuFrom) {
         6 => delete_account(owner, &pc, from),
         8 => taskbar::open_hub(),
         9 => set_icon_shown(account, false),
+        10 => {
+            // Panel, odak soru penceresine geçince kapanmasın.
+            let modal = from == MenuFrom::Panel;
+            if modal {
+                MODAL.with(|m| m.set(true));
+            }
+            let changed = badge::ask(owner, &badge::rdp_id(account), &pc.label());
+            if modal {
+                MODAL.with(|m| m.set(false));
+            }
+            if changed {
+                push_taskbar(&current_pcs());
+            }
+        }
         _ => {}
     }
 }
@@ -2011,6 +2032,7 @@ unsafe fn delete_account(owner: HWND, pc: &Pc, from: MenuFrom) {
         .unwrap_or(false);
         if removed {
             delete_password(&pc.addr, &pc.user);
+            badge::set(&badge::rdp_id(&account), "");
             rdpview::close_key(&account);
             let _ = std::fs::remove_file(rdp_path(pc));
             if !icon_shown(&account) {

@@ -4,6 +4,8 @@
 
 /// 中文（简体）
 pub static ZH: &[(&str, &str)] = &[
+    ("Letter on the “{}” icon (1–2 characters). Leave it empty to use the name.", "“{}”图标上的字母（1–2 个字符）。留空则使用名称。"),
+    ("Icon letter…", "图标字母…"),
     ("+ Add a computer", "+ 添加电脑"),
     ("Add a Windows computer", "添加 Windows 电脑"),
     ("Another device is connected to the other computer right now.", "另一台设备正连接着那台电脑。"),
@@ -386,6 +388,8 @@ pub static ZH: &[(&str, &str)] = &[
 
 /// हिन्दी
 pub static HI: &[(&str, &str)] = &[
+    ("Letter on the “{}” icon (1–2 characters). Leave it empty to use the name.", "“{}” आइकन पर अक्षर (1–2 वर्ण)। नाम से लेने के लिए खाली छोड़ें।"),
+    ("Icon letter…", "आइकन का अक्षर…"),
     ("+ Add a computer", "+ कंप्यूटर जोड़ें"),
     ("Add a Windows computer", "Windows कंप्यूटर जोड़ें"),
     ("Another device is connected to the other computer right now.", "दूसरे कंप्यूटर से अभी कोई अन्य डिवाइस जुड़ा है।"),
@@ -768,6 +772,8 @@ pub static HI: &[(&str, &str)] = &[
 
 /// Español
 pub static ES: &[(&str, &str)] = &[
+    ("Letter on the “{}” icon (1–2 characters). Leave it empty to use the name.", "Letra del icono «{}» (1 o 2 caracteres). Déjela vacía para usar el nombre."),
+    ("Icon letter…", "Letra del icono…"),
     ("+ Add a computer", "+ Añadir un PC"),
     ("Add a Windows computer", "Añadir un PC con Windows"),
     ("Another device is connected to the other computer right now.", "Otro dispositivo está conectado ahora al otro PC."),
@@ -1150,6 +1156,8 @@ pub static ES: &[(&str, &str)] = &[
 
 /// Français
 pub static FR: &[(&str, &str)] = &[
+    ("Letter on the “{}” icon (1–2 characters). Leave it empty to use the name.", "Lettre sur l’icône « {} » (1 ou 2 caractères). Laissez vide pour utiliser le nom."),
+    ("Icon letter…", "Lettre de l’icône…"),
     ("+ Add a computer", "+ Ajouter un PC"),
     ("Add a Windows computer", "Ajouter un PC Windows"),
     ("Another device is connected to the other computer right now.", "Un autre appareil est connecté à l'autre PC en ce moment."),

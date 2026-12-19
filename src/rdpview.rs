@@ -6,8 +6,7 @@
 //! (`IDispatch`: ad → DISPID → Invoke) yazılır: tür kitaplığı ya da üretilmiş arayüz gerekmez, eski
 //! Windows'ta olmayan bir özellik yalnız atlanır. Bağlantı durumu 500 ms'de bir `Connected` okunarak izlenir
 //! (olay alıcısı yok). Parola yalnız bağlanırken Kimlik Bilgisi Yöneticisi'nden okunur ve denetime verilir;
-//! Ayna'nın tuttuğu kopyalar sıfırlanır, denetimin kendi kopyası denetimin işidir. Üst kenara gelince açılan ince şerit: hesap adı, tam ekran, bağlantıyı
-//! kes, gizle.
+//! Ayna'nın tuttuğu kopyalar sıfırlanır, denetimin kendi kopyası denetimin işidir. Alta al, tam ekran ve kapat düğmeleri ortak köşe katmanında (`frame`).
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -15,15 +14,16 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, BSTR, GUID, HRESULT, PCWSTR, VARIANT};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{IDispatch, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Ole::DISPID_PROPERTYPUT;
 use windows::Win32::System::Variant::VT_DISPATCH;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::frame;
 use crate::hub::{self, card_bg_alpha, hit, palette, point, text, Fonts, WM_MOUSELEAVE};
 use crate::i18n::t;
 use crate::macview;
@@ -32,26 +32,19 @@ use crate::taskbar::{self, Canvas};
 use crate::util::{self, height, width};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakOturum");
-const BAR_CLASS: PCWSTR = w!("iPhoneAyna.UzakSerit");
 const PROG_ID: PCWSTR = w!("MsTscAx.MsTscAx");
 /// LOCALE_USER_DEFAULT: adlar dilden bağımsız, yine de Invoke bir dil ister.
 const LCID: u32 = 0x0400;
 
 const TIMER_STATUS: usize = 1;
-const TIMER_BAR: usize = 2;
 const TIMER_RESIZE: usize = 3;
 const STATUS_MS: u32 = 500;
-const BAR_MS: u32 = 100;
 /// Boyut değişikliği uzak oturuma bu kadar durulunca bildirilir (kaydırıcı sürüklenirken her adımda değil).
 const RESIZE_MS: u32 = 700;
 /// Bağlan çağrısından hemen sonra okunan "kopuk" sayılmaz: denetim durumu bir an geç güncelleyebilir.
 const GRACE: Duration = Duration::from_millis(1500);
 /// "Bağlantıyı kes"ten sonra denetimin oturumu kapatması en çok bu kadar beklenir.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
-/// Şerit: yükseklik, üst kenarda açtıran bant, imleç ayrılınca kapanma gecikmesi.
-const BAR_H: f32 = 36.0;
-const EDGE: f32 = 6.0;
-const BAR_LINGER: Duration = Duration::from_millis(600);
 
 // ---------------------------------------------------------------------------------------------
 // Saf hesaplar.
@@ -59,6 +52,17 @@ const BAR_LINGER: Duration = Duration::from_millis(600);
 /// Uzak masaüstünün boyutu: pencerenin iç alanı, 4'ün katı, en az 640×480 (küçüğünü SmartSizing ölçekler).
 pub fn desktop_size(w: i32, h: i32) -> (i32, i32) {
     ((w / 4 * 4).clamp(640, 8192), (h / 4 * 4).clamp(480, 8192))
+}
+
+/// Pencerenin oranı: yuvarlama farkı kadar oynayan değer alınmaz, yoksa pencere her gösterilişte bir piksel
+/// küçülür ve uzak masaüstü boşuna yeniden boyutlanırdı.
+fn steady_aspect(old: f32, w: i32, h: i32) -> f32 {
+    let new = w as f32 / h.max(1) as f32;
+    if (new - old).abs() > old * 0.01 {
+        new
+    } else {
+        old
+    }
 }
 
 /// Bu bilgisayarın ölçeği uzak oturuma: (masaüstü ölçeği %, aygıt ölçeği %). Uzak Masaüstü aygıt ölçeğinde
@@ -275,9 +279,6 @@ enum Conn {
 enum Btn {
     Reconnect,
     Close,
-    Full,
-    Disconnect,
-    Hide,
 }
 
 struct Session {
@@ -288,7 +289,6 @@ struct Session {
     pc: Pc,
     hwnd: HWND,
     ax: HWND,
-    bar: HWND,
     disp: IDispatch,
     conn: Conn,
     /// Son bağlan çağrısının anı ve o denemede bağlanılıp bağlanılmadığı.
@@ -298,20 +298,18 @@ struct Session {
     closing: Option<Instant>,
     /// Pencerenin oranı: önce monitörünki, sonra uzak masaüstününki.
     aspect: f32,
+    /// Uzak oturuma en son bildirilen boyut ve ölçek: aynısı yeniden gönderilmez (her bildirim uzak ekranı yeniler).
+    sent: Option<(i32, i32, i32, i32)>,
     scale: f32,
     fonts: Fonts,
     hover: Option<Btn>,
     pressed: Option<Btn>,
     tracking: bool,
-    bar_tracking: bool,
-    bar_shown: bool,
-    /// İmlecin şeritten ve üst banttan ayrıldığı an.
-    bar_left: Option<Instant>,
 }
 
-/// Oturum, çerçeve ya da şerit penceresinden bulunur. İçinden ileti pompalayan çağrı yapılmaz.
+/// Oturum penceresinden bulunur. İçinden ileti pompalayan çağrı yapılmaz.
 fn with<R>(hwnd: HWND, f: impl FnOnce(&mut Session) -> R) -> Option<R> {
-    SESSIONS.with(|c| c.try_borrow_mut().ok().and_then(|mut v| v.iter_mut().find(|s| s.hwnd == hwnd || s.bar == hwnd).map(f)))
+    SESSIONS.with(|c| c.try_borrow_mut().ok().and_then(|mut v| v.iter_mut().find(|s| s.hwnd == hwnd).map(f)))
 }
 
 fn find(key: &str) -> Option<HWND> {
@@ -416,16 +414,6 @@ unsafe fn register(instance: HINSTANCE) {
         ..Default::default()
     };
     RegisterClassExW(&wc);
-    let bc = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        style: CS_DROPSHADOW,
-        lpfnWndProc: Some(bar_proc),
-        hInstance: instance,
-        hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
-        lpszClassName: BAR_CLASS,
-        ..Default::default()
-    };
-    RegisterClassExW(&bc);
 }
 
 unsafe fn owner(instance: HINSTANCE) -> HWND {
@@ -484,26 +472,6 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
     };
     let dark = BOOL::from(true);
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-    // Şerit: etkinleşmeyen sahipli pencere (tıklayınca odak denetimde kalır); hep çerçevenin üstünde.
-    let bar = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        BAR_CLASS,
-        w!(""),
-        WS_POPUP,
-        0,
-        0,
-        10,
-        10,
-        hwnd,
-        HMENU::default(),
-        instance,
-        None,
-    )
-    .unwrap_or_default();
-    let corner = DWMWCP_ROUNDSMALL;
-    let _ = DwmSetWindowAttribute(bar, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
-    let _ = DwmSetWindowAttribute(bar, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-
     // Önce ikonun monitörüne: ölçek (DPI) ve oran oradan okunur.
     let aspect = match monitor_info(&key) {
         Some(info) => {
@@ -522,23 +490,21 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
             pc: pc.clone(),
             hwnd,
             ax,
-            bar,
             disp,
             conn: Conn::Connecting,
             started: Instant::now(),
             ever: false,
             closing: None,
             aspect,
+            sent: None,
             scale,
             fonts: Fonts::new(scale),
             hover: None,
             pressed: None,
             tracking: false,
-            bar_tracking: false,
-            bar_shown: false,
-            bar_left: None,
         })
     });
+    frame::attach(hwnd, frame::Hooks { allowed: corner_allowed, other: is_full_window, full: corner_full, act: corner_act });
     show(hwnd);
     connect(hwnd);
     rdp::sessions_changed();
@@ -550,8 +516,10 @@ unsafe fn place(hwnd: HWND) {
     let Some(key) = with(hwnd, |s| s.key.clone()) else { return };
     let Some(info) = monitor_info(&key) else { return };
     let work = info.rcWork;
+    // Gizliyken önce ikonun monitörüne (ölçek oradan okunur); boyut değişmez: küçültülüp büyütülseydi uzak masaüstü
+    // her gösterilişte yeniden boyutlanır ve ekran yenilenirdi.
     if !IsWindowVisible(hwnd).as_bool() {
-        let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 100, 100, SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     let scale = util::scale(hwnd);
     let Some(aspect) = with(hwnd, |s| {
@@ -574,14 +542,12 @@ unsafe fn show(hwnd: HWND) {
     place(hwnd);
     let _ = ShowWindow(hwnd, SW_SHOW);
     util::bring_front(hwnd);
-    SetTimer(hwnd, TIMER_BAR, BAR_MS, None);
     focus(hwnd);
     taskbar::refresh();
 }
 
 unsafe fn hide(hwnd: HWND) {
-    hide_bar(hwnd);
-    let _ = KillTimer(hwnd, TIMER_BAR);
+    frame::dismiss(hwnd);
     let _ = ShowWindow(hwnd, SW_HIDE);
     taskbar::refresh();
 }
@@ -601,6 +567,7 @@ unsafe fn connect(hwnd: HWND) {
         s.conn = Conn::Connecting;
         s.started = Instant::now();
         s.ever = false;
+        s.sent = None;
         (s.disp.clone(), s.ax, s.pc.clone(), s.title.clone())
     }) else {
         return;
@@ -682,7 +649,10 @@ unsafe fn poll(hwnd: HWND) {
         }
         2 if conn == Conn::Connected => {
             // Denetim kendiliğinden yeniden bağlanıyor (kısa ağ kopması).
-            with(hwnd, |s| s.conn = Conn::Connecting);
+            with(hwnd, |s| {
+                s.conn = Conn::Connecting;
+                s.sent = None;
+            });
         }
         0 if conn != Conn::Down && started.elapsed() > GRACE => {
             let reason = d.get_i32("ExtendedDisconnectReason").unwrap_or(0);
@@ -701,7 +671,7 @@ unsafe fn poll(hwnd: HWND) {
 /// Pencere boyutu değişti: uzak masaüstünün çözünürlüğü ve ölçeği de değişir (Windows 8.1 ve sonrası;
 /// desteklemeyen oturumda SmartSizing ölçekler).
 unsafe fn resize_session(hwnd: HWND) {
-    let Some((disp, conn, scale)) = with(hwnd, |s| (s.disp.clone(), s.conn, s.scale)) else { return };
+    let Some((disp, conn, scale, sent)) = with(hwnd, |s| (s.disp.clone(), s.conn, s.scale, s.sent)) else { return };
     if conn != Conn::Connected {
         return;
     }
@@ -709,6 +679,9 @@ unsafe fn resize_session(hwnd: HWND) {
     let _ = GetClientRect(hwnd, &mut rc);
     let (w, h) = (width(&rc).clamp(200, 8192) & !1, height(&rc).clamp(200, 8192) & !1);
     let (desktop, device) = scale_factors(scale);
+    if sent == Some((w, h, desktop, device)) {
+        return;
+    }
     // UpdateSessionDisplaySettings(genişlik, yükseklik, fiziksel genişlik, fiziksel yükseklik, yön, masaüstü
     // ölçeği, aygıt ölçeği): ters sırada.
     let mut args = [
@@ -721,7 +694,10 @@ unsafe fn resize_session(hwnd: HWND) {
         VARIANT::from(w),
     ];
     if Disp(disp).call("UpdateSessionDisplaySettings", &mut args) {
-        with(hwnd, |s| s.aspect = w as f32 / h.max(1) as f32);
+        with(hwnd, |s| {
+            s.sent = Some((w, h, desktop, device));
+            s.aspect = steady_aspect(s.aspect, w, h);
+        });
     }
 }
 
@@ -753,22 +729,17 @@ unsafe fn destroy(hwnd: HWND) {
     }) else {
         return;
     };
-    for id in [TIMER_STATUS, TIMER_BAR, TIMER_RESIZE] {
+    for id in [TIMER_STATUS, TIMER_RESIZE] {
         let _ = KillTimer(hwnd, id);
     }
     s.fonts.delete();
-    let bar = s.bar;
     drop(s);
-    if !bar.is_invalid() {
-        let _ = DestroyWindow(bar);
-    }
     let _ = DestroyWindow(hwnd);
     rdp::sessions_changed();
     taskbar::refresh();
 }
 
 unsafe fn full_screen(hwnd: HWND) {
-    hide_bar(hwnd);
     // Yalnız bağlıyken: bağlanırken ya da kopukken denetimin tam ekranı boş bir siyah ekran olurdu.
     let Some(disp) = with(hwnd, |s| (s.conn == Conn::Connected).then(|| s.disp.clone())).flatten() else { return };
     // Denetimin kendi tam ekranı: kendi bağlantı çubuğuyla geri dönülür; Windows tuşu kısayolları uzağa gider.
@@ -874,7 +845,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_TIMER => {
             match wp.0 {
                 TIMER_STATUS => poll(hwnd),
-                TIMER_BAR => bar_tick(hwnd),
                 TIMER_RESIZE => {
                     let _ = KillTimer(hwnd, TIMER_RESIZE);
                     resize_session(hwnd);
@@ -961,208 +931,66 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 unsafe fn act(hwnd: HWND, b: Btn) {
     match b {
         Btn::Reconnect => connect(hwnd),
-        Btn::Close | Btn::Disconnect => close(hwnd),
-        Btn::Full => full_screen(hwnd),
-        Btn::Hide => hide(hwnd),
+        Btn::Close => close(hwnd),
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Şerit: üst kenara gelince açılır, imleç ayrılınca kapanır.
+// Köşe düğmeleri (`frame`).
 
-struct BarLayout {
-    w: f32,
-    h: f32,
-    title: [f32; 4],
-    buttons: [(Btn, [f32; 4]); 3],
+/// Denetim kendi tam ekranında mı (tam ekrandayken yeniden bağlanıyor da olabilir).
+unsafe fn control_full(hwnd: HWND) -> bool {
+    let disp = with(hwnd, |s| s.disp.clone());
+    disp.is_some_and(|d| matches!(Disp(d).get_i32("FullScreen"), Some(v) if v != 0))
 }
 
-unsafe fn measure(font: HFONT, s: &str) -> f32 {
-    let dc = GetDC(HWND::default());
-    let old = SelectObject(dc, font);
-    let wide: Vec<u16> = s.encode_utf16().collect();
-    let mut size = SIZE::default();
-    let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
-    SelectObject(dc, old);
-    ReleaseDC(HWND::default(), dc);
-    size.cx as f32
+fn corner_allowed(hwnd: HWND) -> bool {
+    with(hwnd, |s| s.closing.is_none()).unwrap_or(false)
 }
 
-fn bar_labels() -> [(Btn, &'static str); 3] {
-    [(Btn::Full, t("Tam ekran", "Full screen")), (Btn::Disconnect, t("Bağlantıyı kes", "Disconnect")), (Btn::Hide, t("Gizle", "Hide"))]
+fn corner_full(hwnd: HWND) -> Option<bool> {
+    // Yalnız bağlıyken tam ekran olur.
+    with(hwnd, |s| s.conn == Conn::Connected).filter(|c| *c)?;
+    Some(unsafe { control_full(hwnd) })
 }
 
-impl Session {
-    unsafe fn bar_layout(&self) -> BarLayout {
-        let s = self.scale;
-        let (pad, gap, h) = (12.0 * s, 4.0 * s, BAR_H * s);
-        let title_w = measure(self.fonts.name, &self.title).min(240.0 * s);
-        let mut x = pad + title_w + 12.0 * s;
-        let buttons = bar_labels().map(|(k, label)| {
-            let bw = measure(self.fonts.small, label) + 24.0 * s;
-            let b = [x, 5.0 * s, x + bw, h - 5.0 * s];
-            x += bw + gap;
-            (k, b)
-        });
-        BarLayout { w: x - gap + pad / 2.0, h, title: [pad, 0.0, pad + title_w, h], buttons }
+/// Denetim tam ekranda ayrı bir üst pencere açar: aynı süreçten ve bir monitörü kaplıyorsa odur.
+unsafe fn is_full_window(hwnd: HWND, root: HWND) -> bool {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(root, Some(&mut pid));
+    if pid != std::process::id() {
+        return false;
     }
-
-    unsafe fn bar_hit(&self, x: i32, y: i32) -> Option<Btn> {
-        self.bar_layout().buttons.into_iter().find(|(_, b)| hit(b, x, y)).map(|(k, _)| k)
+    // Tam ekran, oturum penceresinin monitöründe açılır: öbür monitördeki başka bir oturumun tam ekranı karışmaz.
+    let monitor = MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST);
+    if monitor != MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) {
+        return false;
     }
-
-    unsafe fn paint_bar(&self) {
-        let l = self.bar_layout();
-        let (w, h) = client(self.bar);
-        if w <= 0.0 || h <= 0.0 {
-            return;
-        }
-        let p = palette(false);
-        let s = self.scale;
-        let mut c = Canvas::new(w as usize, h as usize);
-        c.fill_background(p.card, 1.0);
-        for (k, b) in l.buttons {
-            if self.hover == Some(k) {
-                card_bg_alpha(&mut c, b, p.field, 6.0 * s, if self.pressed == Some(k) { 0.7 } else { 1.0 });
-            }
-        }
-        let f = &self.fonts;
-        let labels = bar_labels();
-        hub::blit(self.bar, w as i32, h as i32, &c, |mem| {
-            text(mem, f.name, p.text, &self.title, l.title, DT_LEFT | DT_END_ELLIPSIS);
-            for ((k, b), (_, label)) in l.buttons.iter().zip(labels) {
-                let color = if *k == Btn::Disconnect { p.danger } else { p.text };
-                text(mem, f.small, color, label, *b, DT_CENTER);
-            }
-        });
+    let mut r = RECT::default();
+    let _ = GetWindowRect(root, &mut r);
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+        return false;
     }
+    let m = info.rcMonitor;
+    let covers = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
+    // Ayna'nın öbür ekranlarından birinin tam ekranı değil: o pencerenin kendi köşesi var.
+    covers && !frame::is_frame(root) && control_full(hwnd)
 }
 
-unsafe fn show_bar(hwnd: HWND) {
-    let Some((bar, l)) = with(hwnd, |s| {
-        s.bar_shown = true;
-        s.bar_left = None;
-        s.hover = None;
-        (s.bar, s.bar_layout())
-    }) else {
-        return;
-    };
-    let mut fr = RECT::default();
-    let _ = GetWindowRect(hwnd, &mut fr);
-    let (bw, bh) = (l.w.round() as i32, l.h.round() as i32);
-    let x = fr.left + (width(&fr) - bw) / 2;
-    let _ = SetWindowPos(bar, HWND_TOP, x, fr.top, bw, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    hub::invalidate(bar);
-}
-
-unsafe fn hide_bar(hwnd: HWND) {
-    let Some(bar) = with(hwnd, |s| {
-        s.bar_shown = false;
-        s.bar_left = None;
-        s.bar
-    }) else {
-        return;
-    };
-    let _ = ShowWindow(bar, SW_HIDE);
-}
-
-/// 100 ms'de bir (pencere görünürken): imleç pencerenin üst bandındaysa şerit açılır; şeritten ve banttan
-/// ayrılınca biraz bekleyip kapanır. Basılı fareyle (uzakta sürükleme) açılmaz.
-unsafe fn bar_tick(hwnd: HWND) {
-    let Some((bar, shown, left, closing, scale)) = with(hwnd, |s| (s.bar, s.bar_shown, s.bar_left, s.closing, s.scale)) else { return };
-    if bar.is_invalid() || closing.is_some() || !IsWindowVisible(hwnd).as_bool() {
-        if shown {
-            hide_bar(hwnd);
+unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
+    let full = control_full(hwnd);
+    // Tam ekran ayrı bir penceredir: bırakılmazsa gizle ve kapat onu ekranda bırakırdı.
+    if full {
+        if let Some(disp) = with(hwnd, |s| s.disp.clone()) {
+            Disp(disp).set("FullScreen", false);
         }
-        return;
     }
-    let mut pt = POINT::default();
-    let _ = GetCursorPos(&mut pt);
-    let mut fr = RECT::default();
-    let _ = GetWindowRect(hwnd, &mut fr);
-    // Denetimin kendi tam ekranı ya da başka bir pencere üstteyse bant sayılmaz.
-    let over = GetAncestor(WindowFromPoint(pt), GA_ROOT) == hwnd;
-    let edge = over && pt.y < fr.top + (EDGE * scale).round().max(2.0) as i32 && GetAsyncKeyState(0x01) >= 0;
-    let in_bar = shown && {
-        let mut br = RECT::default();
-        let _ = GetWindowRect(bar, &mut br);
-        util::contains(&br, pt.x, pt.y)
-    };
-    if edge && !shown {
-        show_bar(hwnd);
-    } else if shown && !(edge || in_bar) {
-        match left {
-            None => {
-                with(hwnd, |s| s.bar_left = Some(Instant::now()));
-            }
-            Some(at) if at.elapsed() >= BAR_LINGER => hide_bar(hwnd),
-            _ => {}
-        }
-    } else if shown && left.is_some() {
-        with(hwnd, |s| s.bar_left = None);
-    }
-}
-
-unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_PAINT => {
-            with(bar, |s| s.paint_bar());
-            let mut ps = PAINTSTRUCT::default();
-            BeginPaint(bar, &mut ps);
-            let _ = EndPaint(bar, &ps);
-            LRESULT(0)
-        }
-        WM_ERASEBKGND => LRESULT(1),
-        // Tıklama odağı denetimden almasın.
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_MOUSEMOVE => {
-            let (x, y) = point(lp);
-            let changed = with(bar, |s| {
-                if !s.bar_tracking {
-                    s.bar_tracking = true;
-                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: bar, dwHoverTime: 0 };
-                    let _ = TrackMouseEvent(&mut t);
-                }
-                let h = s.bar_hit(x, y);
-                std::mem::replace(&mut s.hover, h) != h
-            });
-            if changed == Some(true) {
-                hub::invalidate(bar);
-            }
-            LRESULT(0)
-        }
-        WM_MOUSELEAVE => {
-            with(bar, |s| {
-                s.bar_tracking = false;
-                s.hover = None;
-            });
-            hub::invalidate(bar);
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
-            let (x, y) = point(lp);
-            with(bar, |s| s.pressed = s.bar_hit(x, y));
-            SetCapture(bar);
-            hub::invalidate(bar);
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            let (x, y) = point(lp);
-            let pressed = with(bar, |s| s.pressed.take()).flatten();
-            let _ = ReleaseCapture();
-            let now = with(bar, |s| s.bar_hit(x, y)).flatten();
-            let frame = GetWindow(bar, GW_OWNER).unwrap_or_default();
-            hub::invalidate(bar);
-            if let (Some(b), true) = (pressed, pressed == now) {
-                act(frame, b);
-            }
-            LRESULT(0)
-        }
-        WM_CAPTURECHANGED => {
-            with(bar, |s| s.pressed = None);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(bar, msg, wp, lp),
+    match b {
+        frame::Btn::Hide => hide(hwnd),
+        frame::Btn::Full if full => {}
+        frame::Btn::Full => full_screen(hwnd),
+        frame::Btn::Close => close(hwnd),
     }
 }
 
@@ -1177,6 +1005,25 @@ mod tests {
         assert_eq!(desktop_size(20000, 9000), (8192, 8192));
         let (w, h) = desktop_size(1366, 767);
         assert!(w % 4 == 0 && h % 4 == 0);
+    }
+
+    /// Gizlenip yeniden gösterilen pencere aynı boyutta açılır: uzak masaüstüne yeni boyut gitmez.
+    #[test]
+    fn showing_again_keeps_the_size() {
+        for (right, bottom) in [(1920, 1032), (1366, 720), (2560, 1392), (3840, 2112)] {
+            let work = RECT { left: 0, top: 0, right, bottom };
+            for pct in [40u32, 63, 80, 99, 100] {
+                let mut aspect = 16.0 / 9.0;
+                let first = macview::bottom_center(&work, pct, aspect, 1.25);
+                for _ in 0..5 {
+                    let (_, _, w, h) = macview::bottom_center(&work, pct, aspect, 1.25);
+                    aspect = steady_aspect(aspect, w & !1, h & !1);
+                    assert_eq!(macview::bottom_center(&work, pct, aspect, 1.25), first, "%{pct} {right}x{bottom}");
+                }
+            }
+        }
+        // Gerçekten değişen oran alınır.
+        assert!((steady_aspect(16.0 / 9.0, 1280, 1024) - 1.25).abs() < 0.001);
     }
 
     #[test]
@@ -1228,6 +1075,10 @@ mod tests {
             println!("RDPPort = 3390, SmartSizing = true");
             for name in ["EnableCredSspSupport", "AuthenticationLevel", "RedirectClipboard", "EnableAutoReconnect", "ClearTextPassword"] {
                 println!("AdvancedSettings2.{name}: {}", if adv.id(name).is_some() { "var" } else { "YOK" });
+            }
+            for settings in ["SecuredSettings", "SecuredSettings2", "SecuredSettings3"] {
+                let found = d.get_disp(settings);
+                println!("{settings}.KeyboardHookMode = {:?}", found.and_then(|s| s.get_i32("KeyboardHookMode")));
             }
             for name in ["Connect", "Disconnect", "FullScreen", "FullScreenTitle", "ConnectingText", "UpdateSessionDisplaySettings", "ExtendedDisconnectReason"] {
                 println!("{name}: {}", if d.id(name).is_some() { "var" } else { "YOK" });

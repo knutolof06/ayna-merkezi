@@ -1,7 +1,7 @@
-# Ekran Eşitliği — Plan (henüz uygulanmadı)
+# Ekran Eşitliği — Plan
 
 **Başlangıç:** 2026-12-16 (v48 yayında)
-**Durum:** planning — kullanıcı "planla ama hemen yapma" dedi. Uygulama kullanıcı başlat deyince.
+**Durum:** implementation — Faz 0 ve Faz 1 bitti (2026-12-19), push onayı bekliyor.
 
 Fikir: Mac, RDP ve Windows ekranları üç ayrı uygulama gibi değil, **aynı çerçevenin üç kanalı** gibi davransın.
 Ortak bir "ekran çerçevesi" katmanı (`src/frame.rs`) kurulur; köşe düğmeleri, sağ tık paneli, boyut, mini
@@ -36,6 +36,16 @@ pencere, tam ekran, geçiş tuşu ve kayıt araçları bir kez yazılır, her t�
 - RDP klavye kancası sırası: `KeyboardHookMode` değeri ve control.rs'in düşük düzey kancasının RDP odaktayken tuşu
   önce görüp görmediği günlükle ölçülür (Faz 5a geçiş tuşu buna bağlı).
 
+**Sonuçlar (2026-12-19):**
+- Her seferinde soru: kodda iki neden var — yerel "Bağlantıyı kes"ten sonra 10 dk askı (`SUSPENDED`) ve IP değişince
+  yeniden onay (`k.ip == ip`). Bu bilgisayarın günlüğünde paylaşım satırı yok, hangisinin yaşandığı ölçülemedi.
+  İkisi de Faz 4'teki güven politikasıyla ele alınır.
+- RDP yenilenmesi: `place()` gizli pencereyi önce 100×100 yapıyordu → WM_SIZE → `UpdateSessionDisplaySettings`.
+- Köşe katmanı: RDP'nin eski şeridi zaten owned popup + imleç yoklamasıydı; pencere kipinde yöntem kanıtlı. Denetimin
+  kendi tam ekranında (ayrı üst pencere) elle deneme bekliyor.
+- `KeyboardHookMode` ölçüldü: varsayılan 2 (yalnız tam ekranda uzağa) → mini/pencere kipi için ek iş yok. control.rs
+  kancasının tam ekrandaki sırası Faz 5a'da ölçülecek.
+
 ### Faz 1 — Hızlı kazançlar (6, 4-hata, 7) → bir sürüm
 - **İkon harfi (6):** RDP/Windows ikonlarındaki renkli nokta kalkar. Sağ altta küçük, yuvarlak köşeli bir rozet içinde
   hesabın adının **ilk harfi** (büyük harf; Türkçe İ/I doğru). Çakışma kuralı, sırayla: (1) ilk harf tekse yalnız o;
@@ -56,7 +66,14 @@ pencere, tam ekran, geçiş tuşu ve kayıt araçları bir kez yazılır, her t�
   yoklamasıyla (düşük düzey fare kancası gerekmez). Faz 0 prototipi geçmeden RDP'ye uygulanmaz.
 - Windows izleyicisinin (pcview) üst şeridi bu düğmelere taşınır; RDP'nin üst şeridi de.
 
+**Uygulanan sayılar:** duyarlı köşe 150×36, düğmeler köşenin 38 birim altında, 120 ms durunca belirir, ayrılınca
+900 ms sonra kaybolur; tam ekran düğmesi eklendi (kalkan şeritte vardı). Fare yutulmaz: düğmeler uzaktaki × ile çakışmaz.
+
 ### Faz 2 — Ortak sağ tık paneli (3) → bir sürüm
+- **Önce yapı (Faz 1 incelemesinden):** çizim ilkelleri (`Canvas`, sdf, `present`) `taskbar.rs`'ten `gfx.rs`'e; `point` ve
+  `WM_MOUSELEAVE` `util`'e. Hesap anahtarı değişince/silinince gizli ikon, harf, boyut ve eşleşmeyi birlikte taşıyan tek
+  `account::rekey/forget`. Panel `frame::Hooks`'a eklenmez: ikonla açılır, pencere henüz yokken de çalışmalı → ayrı
+  (tür, hesap) anahtarlı kanal arabirimi.
 - `macview`'daki boyut paneli (`SizerButton`: ses, bağlantı, tam ekran, mini, ekran ekle, ayarlar, çık + boyut kaydırıcı)
   `frame.rs`'e taşınır ve **cihazdan bağımsız** olur: panel bir "kanal" arabirimine bakar
   (`connected()`, `toggle_connection()`, `speaker()`, `set_size()`, `look(Full|Mini|Window)`, `extra_items()`).
@@ -174,4 +191,6 @@ yine de DPI testleri eklendi.
 - 2026-12-16: Açık soruların beşi de önerildiği gibi yanıtlandı (harf = ad ilk harfi). 8. madde eklendi: dosya sürükle-bırak RDP/Windows'a (Faz 5).
 
 ## Sonraki Adım
-Kullanıcı başlat deyince: Faz 0 doğrulama → Faz 1 (bir sürüm). Faz 4'ten önce decision-council.
+Faz 1 commit edildi (köşe düğmeleri, ikon harfi, RDP yenilenme düzeltmesi; üç inceleme yapıldı). Kullanıcı "push et" derse
+push + CI. Kullanıcı elle denesin: RDP tam ekranında köşe düğmeleri çıkıyor mu, gizle/aç sonrası ekran yenilenmiyor mu.
+Ardından Faz 2: önce yapı (gfx.rs, account::rekey/forget), sonra ortak sağ tık paneli ve mini pencere.

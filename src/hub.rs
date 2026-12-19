@@ -1136,11 +1136,10 @@ impl Hub {
             };
             let (dx, r) = (b[0] + 16.0 * s, 4.5 * s);
             c.draw_in([dx - r - 1.0, cy - r - 1.0, dx + r + 1.0, cy + r + 1.0], color, 1.0, |x, y| fill(((x - dx).powi(2) + (y - cy).powi(2)).sqrt() - r));
-            // Görev çubuğu ikonundaki renk: hangi ikonun hangisi olduğu buradan da görülür.
-            let ax = b[0] + 30.0 * s;
-            c.draw_in([ax - 1.0, cy - 10.0 * s, ax + 4.0 * s, cy + 10.0 * s], taskbar::account_color(&row.key), 1.0, |x, y| {
-                fill(round_rect_sdf(x, y, ax + 1.5 * s, cy, 1.5 * s, 9.0 * s, 1.5 * s))
-            });
+            // Görev çubuğu ikonundaki harf: hangi ikonun hangisi olduğu buradan da görülür.
+            if !row.badge.is_empty() {
+                crate::badge::draw(c, (b[0] + 37.0 * s).round(), cy.round(), s, &row.badge, p.text, p.card);
+            }
             switch(c, row_switch(b, s), row.shown, p.accent, p.switch_off, s);
             if !on {
                 // Ana anahtar kapalı: satır anahtarı soluk (tıklanmaz).
@@ -1182,7 +1181,7 @@ impl Hub {
         let (rows, scroll) = self.list(which);
         for (row, b) in rows.iter().skip(scroll).zip(&l.rows) {
             let cy = (b[1] + b[3]) / 2.0;
-            let (lx, right) = (b[0] + 42.0 * s, row_switch(b, s)[0] - 8.0 * s);
+            let (lx, right) = (b[0] + 54.0 * s, row_switch(b, s)[0] - 8.0 * s);
             let sub = if row.open { format!("{} · {}", row.sub, t("açık", "open")) } else { row.sub.clone() };
             text(mem, f.name, p.text, &row.label, [lx, b[1] + 6.0 * s, right, cy + 1.0 * s], DT_LEFT | DT_END_ELLIPSIS);
             text(mem, f.small, p.secondary, &sub, [lx, cy + 1.0 * s, right, b[3] - 6.0 * s], DT_LEFT | DT_END_ELLIPSIS);
