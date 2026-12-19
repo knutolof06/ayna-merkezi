@@ -2,9 +2,9 @@
  "tr": [
   "Masanda bir Windows var. Yan odada bir Mac.",
   "Ayna, ikisini tek ekranda buluşturur.",
-  "Görev çubuğundaki simgeye tıkla. Mac'in karşında.",
-  "Aynı fare, aynı klavye. Burada kopyala, orada yapıştır. Dosyayı sürükle, bırak.",
-  "Diğer Windows bilgisayarların ve uzak masaüstlerin de bir tık ötede.",
+  "Görev çubuğundaki simgeye tıkla. Mac karşında.",
+  "Aynı fare, aynı klavye. Kopyala, yapıştır, sürükle, bırak.",
+  "Diğer bilgisayarların ve uzak masaüstün de bir tık ötede.",
   "Bulut yok, hesap yok. Her şey kendi ağında ve şifreli.",
   "Ayna. GitHub'dan ücretsiz indir."
  ],
@@ -16,5 +16,15 @@
   "Your other PCs and remote desktops are one click away too.",
   "No cloud. No account. Everything stays on your network, encrypted.",
   "Ayna. Free to download, on GitHub."
- ]
+ ],
+ "okunus": {
+  "tr": {
+   "0": "Masanda bir Windows var. Yan odada bir Mek.",
+   "2": "Görev çubuğundaki simgeye tıkla. Mek karşında."
+  },
+  "en": {
+   "1": "Eye-nah brings them together on one screen.",
+   "6": "Eye-nah. Free to download, on GitHub."
+  }
+ }
 }

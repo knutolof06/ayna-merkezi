@@ -1,4 +1,5 @@
-"""Filmi üretir: seslendirme → karışım → kareler → MP4. Windows, Chrome, Python (playwright, numpy, scipy, Pillow) gerekir.
+"""Filmi üretir: karışım → kareler → MP4. Chrome ve Python (playwright, numpy, scipy, Pillow) gerekir. Seslendirme
+hazırdır (ses/*.wav); metin.json değişirse ses_yz.py ile yeniden okutulur.
 
     python yap.py <çalışma klasörü> [--dil tr,en] [--kare 1.5,7.2 ...] [--cikti ../../site/media]
 
@@ -14,6 +15,7 @@ import json
 import pathlib
 import socketserver
 import subprocess
+import sys
 import threading
 
 from PIL import Image
@@ -46,8 +48,7 @@ def main():
     p.add_argument("--cikti", type=pathlib.Path, default=BURASI / "../../site/media")
     a = p.parse_args()
     if not (a.kare or a.onizleme):
-        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(BURASI / "ses.ps1"), "-Out", str(a.calisma / "ses")], check=True)
-        subprocess.run(["python", str(BURASI / "ses_karis.py"), str(a.calisma / "ses"), str(a.calisma / "karisim")], check=True)
+        subprocess.run([sys.executable, str(BURASI / "ses_karis.py"), str(BURASI / "ses"), str(a.calisma / "karisim"), "--dil", a.dil], check=True)
     Sunucu.ses = a.calisma / "karisim"
     socketserver.ThreadingTCPServer.daemon_threads = True
     srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), functools.partial(Sunucu, directory=str(BURASI)))
