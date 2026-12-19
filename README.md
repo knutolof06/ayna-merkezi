@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>Website</b></a> &nbsp;·&nbsp; <a href="https://knutolof06.github.io/ayna-merkezi/#film"><b>30-second film</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Download for Windows</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac helper</b></a>
+  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>Website</b></a> &nbsp;·&nbsp; <a href="https://youtu.be/WSmlyFI1zSM"><b>30-second film</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Download for Windows</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac helper</b></a>
 </p>
 
 <p align="center">
@@ -30,8 +30,8 @@
 > **Ayna** means *mirror* in Turkish, and *āīnā* (आईना) means the same in Hindi and Urdu. One small word, two of our six languages.
 
 <p align="center">
-  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><img src="assets/readme/film.webp" width="100%" alt="A Windows desktop: clicking the taskbar icon opens the Mac, text copied on Windows is pasted there and a file is dropped into it"></a><br>
-  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><b>▶ Watch the 30-second film with sound</b></a>
+  <a href="https://youtu.be/WSmlyFI1zSM"><img src="assets/readme/film.webp" width="100%" alt="A Windows desktop: clicking the taskbar icon opens the Mac, text copied on Windows is pasted there and a file is dropped into it"></a><br>
+  <a href="https://youtu.be/WSmlyFI1zSM"><b>▶ Watch the 30-second film with sound</b></a>
 </p>
 
 ## What it does

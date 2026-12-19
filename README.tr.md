@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>Web sitesi</b></a> &nbsp;·&nbsp; <a href="https://knutolof06.github.io/ayna-merkezi/#film"><b>30 saniyelik film</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Windows için indir</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac yardımcısı</b></a>
+  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>Web sitesi</b></a> &nbsp;·&nbsp; <a href="https://youtu.be/WSmlyFI1zSM"><b>30 saniyelik film</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Windows için indir</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac yardımcısı</b></a>
 </p>
 
 <p align="center">
@@ -30,8 +30,8 @@
 > **Ayna**, Türkçede bildiğimiz *ayna*; Hintçe ve Urducada *āīnā* (आईना) da aynı anlama gelir. Küçücük bir kelime, altı dilimizden ikisinde ortak.
 
 <p align="center">
-  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=tr#film"><img src="assets/readme/film.webp" width="100%" alt="Bir Windows masaüstü: görev çubuğu simgesi Mac'i açar, Windows'ta kopyalanan metin oraya yapıştırılır, bir dosya içine bırakılır"></a><br>
-  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=tr#film"><b>▶ 30 saniyelik seslendirmeli filmi izleyin</b></a>
+  <a href="https://youtu.be/WSmlyFI1zSM"><img src="assets/readme/film.webp" width="100%" alt="Bir Windows masaüstü: görev çubuğu simgesi Mac'i açar, Windows'ta kopyalanan metin oraya yapıştırılır, bir dosya içine bırakılır"></a><br>
+  <a href="https://youtu.be/WSmlyFI1zSM"><b>▶ 30 saniyelik seslendirmeli filmi izleyin</b></a>
 </p>
 
 ## Ne yapar

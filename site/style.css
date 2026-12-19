@@ -180,7 +180,9 @@ section:not(.oda) { padding: clamp(5rem, 12vh, 9rem) var(--kenar); }
 .sir dd { margin: .4rem 0 0; color: #2b3b3f; }
 
 /* ---------------------------------------------------------------- Film */
-.film h2 { margin-bottom: 2rem; }
+.film h2 { margin-bottom: .9rem; }
+.film-yan { margin-bottom: 2rem; color: var(--soluk); }
+.film-yan a:hover { color: var(--lamba); }
 .perde { max-width: 82rem; margin-inline: auto; -webkit-box-reflect: below 2px linear-gradient(transparent 78%, rgb(0 0 0 / .32)); margin-bottom: clamp(3rem, 9vw, 8rem); }
 .perde video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; }
 

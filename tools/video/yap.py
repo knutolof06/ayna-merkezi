@@ -4,7 +4,7 @@ hazırdır (ses/*.wav); metin.json değişirse ses_yz.py ile yeniden okutulur.
     python yap.py <çalışma klasörü> [--dil tr,en] [--kare 1.5,7.2 ...] [--cikti ../../site/media]
 
 --kare yalnız o saniyelerin resimlerini çalışma klasörüne yazar (deneme). --onizleme, README'deki kısa sessiz
-önizlemeyi (assets/readme/film.webp) ve sitenin paylaşım resmini (site/media/og.jpg) var olan karışımdan üretir.
+önizlemeyi (assets/readme/film.webp), kapakları ve sitenin paylaşım resmini (site/media/og.jpg) var olan karışımdan üretir.
 """
 import argparse
 import base64
@@ -91,9 +91,10 @@ def main():
 
             assert s.evaluate("(b) => film.hazirla(b)", bilgi), "yazı tipi yok"
             if a.onizleme:
+                s.evaluate("film.sozsuz = true")
+                resim(bilgi["an"]["birak"] + 0.5, a.cikti / f"ayna-{dil}.jpg")
                 if dil != "en":
                     continue
-                s.evaluate("film.sozsuz = true")
 
                 def kare(t):
                     return Image.open(io.BytesIO(base64.b64decode(s.evaluate("(t) => { film.ciz(t); return film.tuval.toDataURL('image/png').split(',')[1] }", t)))).convert("RGB")
@@ -118,6 +119,7 @@ def main():
                     k.click();
                     return m.size; }""", [bilgi, a.hiz])
             inen.value.save_as(a.cikti / f"ayna-{dil}.mp4")
+            s.evaluate("film.sozsuz = true")  # kapakta altyazı olmaz
             resim(bilgi["sahne"][1] - 0.15 if a.cift else bilgi["an"]["birak"] + 0.5, a.cikti / f"ayna-{dil}.jpg")
             print(dil, f"{boy / 1e6:.1f} MB")
         b.close()

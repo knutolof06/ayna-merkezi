@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>网站</b></a> &nbsp;·&nbsp; <a href="https://knutolof06.github.io/ayna-merkezi/#film"><b>30 秒短片</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>下载 Windows 版</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac 助手</b></a>
+  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>网站</b></a> &nbsp;·&nbsp; <a href="https://youtu.be/WSmlyFI1zSM"><b>30 秒短片</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>下载 Windows 版</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac 助手</b></a>
 </p>
 
 <p align="center">
@@ -30,8 +30,8 @@
 > **Ayna** 在土耳其语里是 *镜子* 的意思；在印地语和乌尔都语里，*āīnā*（आईना）也是同样的意思。一个小小的词，连起了我们六种语言中的两种。
 
 <p align="center">
-  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><img src="assets/readme/film.webp" width="100%" alt="Windows 桌面：点击任务栏图标打开 Mac，把在 Windows 上复制的文字粘贴过去，再拖入一个文件"></a><br>
-  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><b>▶ 观看 30 秒有声短片（英文）</b></a>
+  <a href="https://youtu.be/WSmlyFI1zSM"><img src="assets/readme/film.webp" width="100%" alt="Windows 桌面：点击任务栏图标打开 Mac，把在 Windows 上复制的文字粘贴过去，再拖入一个文件"></a><br>
+  <a href="https://youtu.be/WSmlyFI1zSM"><b>▶ 观看 30 秒有声短片（英文）</b></a>
 </p>
 
 ## 功能

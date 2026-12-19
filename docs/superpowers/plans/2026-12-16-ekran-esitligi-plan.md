@@ -257,6 +257,7 @@ yine de DPI testleri eklendi.
 - Ortak dil: karanlık oda, ayna çizgisi, fener; Windows mavi (#6aaeff), Mac kehribar (#ffb169), ışık #ffe8ba.
 - `site/`: kütüphanesiz TR/EN sayfa; `.github/workflows/pages.yml` ile GitHub Pages'e çıkar (ilk kez için Pages'in "GitHub
   Actions" kaynağıyla açılması gerekir). Site, README ve film değişikliği uygulama sürümü çıkarmaz (`paths-ignore`).
+- YouTube: https://youtu.be/WSmlyFI1zSM (Burhan Bağcı kanalı, herkese açık, Türkçe + İngilizce ses). Dosyaları `yap.py --cift youtube` üretir.
 - `tools/video/yap.py <klasör>`: 30 sn film (TR/EN); MP4 Chrome'un kodlayıcısıyla.
   Seslendirme (kullanıcı kararı): Chatterbox Multilingual (MIT), `C:\Users\burha\ayna-ses` içinde yerel; seçilen
   cümleler `tools/video/ses/`. Yeniden okutma: `ses_yz.py`. Müzik ve efektler `ses_karis.py`'de hesaplanır.

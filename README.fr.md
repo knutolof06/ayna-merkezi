@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>Site web</b></a> &nbsp;·&nbsp; <a href="https://knutolof06.github.io/ayna-merkezi/#film"><b>Film de 30 secondes</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Télécharger pour Windows</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Assistant Mac</b></a>
+  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>Site web</b></a> &nbsp;·&nbsp; <a href="https://youtu.be/WSmlyFI1zSM"><b>Film de 30 secondes</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Télécharger pour Windows</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Assistant Mac</b></a>
 </p>
 
 <p align="center">
@@ -30,8 +30,8 @@
 > **Ayna** veut dire *miroir* en turc, et *āīnā* (आईना) veut dire la même chose en hindi et en ourdou. Un petit mot, partagé par deux de nos six langues.
 
 <p align="center">
-  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><img src="assets/readme/film.webp" width="100%" alt="Un bureau Windows : l'icône de la barre des tâches ouvre le Mac, un texte copié sous Windows y est collé et un fichier y est déposé"></a><br>
-  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><b>▶ Regardez le film de 30 secondes avec le son (en anglais)</b></a>
+  <a href="https://youtu.be/WSmlyFI1zSM"><img src="assets/readme/film.webp" width="100%" alt="Un bureau Windows : l'icône de la barre des tâches ouvre le Mac, un texte copié sous Windows y est collé et un fichier y est déposé"></a><br>
+  <a href="https://youtu.be/WSmlyFI1zSM"><b>▶ Regardez le film de 30 secondes avec le son (en anglais)</b></a>
 </p>
 
 ## Ce qu'il fait

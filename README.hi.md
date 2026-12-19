@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>वेबसाइट</b></a> &nbsp;·&nbsp; <a href="https://knutolof06.github.io/ayna-merkezi/#film"><b>30 सेकंड की फ़िल्म</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Windows के लिए डाउनलोड</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac सहायक</b></a>
+  <a href="https://knutolof06.github.io/ayna-merkezi/"><b>वेबसाइट</b></a> &nbsp;·&nbsp; <a href="https://youtu.be/WSmlyFI1zSM"><b>30 सेकंड की फ़िल्म</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaMerkezi-Setup.exe"><b>Windows के लिए डाउनलोड</b></a> &nbsp;·&nbsp; <a href="../../releases/latest/download/AynaAjan.dmg"><b>Mac सहायक</b></a>
 </p>
 
 <p align="center">
@@ -30,8 +30,8 @@
 > **Ayna** तुर्की में *आईना* को कहते हैं, और हिन्दी व उर्दू में *āīnā* (आईना) का भी यही अर्थ है। एक छोटा-सा शब्द, जो हमारी छह में से दो भाषाओं का साझा है। यहाँ यह नाम शायद आपको पहले से अपना-सा लगे।
 
 <p align="center">
-  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><img src="assets/readme/film.webp" width="100%" alt="एक Windows डेस्कटॉप: टास्कबार आइकन Mac खोलता है, Windows में कॉपी किया गया टेक्स्ट वहाँ पेस्ट होता है और एक फ़ाइल उसमें छोड़ी जाती है"></a><br>
-  <a href="https://knutolof06.github.io/ayna-merkezi/?dil=en#film"><b>▶ आवाज़ के साथ 30 सेकंड की फ़िल्म देखें (अंग्रेज़ी में)</b></a>
+  <a href="https://youtu.be/WSmlyFI1zSM"><img src="assets/readme/film.webp" width="100%" alt="एक Windows डेस्कटॉप: टास्कबार आइकन Mac खोलता है, Windows में कॉपी किया गया टेक्स्ट वहाँ पेस्ट होता है और एक फ़ाइल उसमें छोड़ी जाती है"></a><br>
+  <a href="https://youtu.be/WSmlyFI1zSM"><b>▶ आवाज़ के साथ 30 सेकंड की फ़िल्म देखें (अंग्रेज़ी में)</b></a>
 </p>
 
 ## यह क्या करता है
