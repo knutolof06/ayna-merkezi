@@ -1,9 +1,12 @@
 """Seslendirme, müzik ve efektleri tek WAV'da birleştirir; sahne zamanlarını film.js için yazar.
 
-    python ses_karis.py <ses klasörü> <çıktı klasörü> [--dil tr,en]
+    python ses_karis.py <ses klasörü> <çıktı klasörü> [--dil tr,en] [--cift]
 
 Müzik ve efektler burada hesaplanır (hazır örnek kullanılmaz, telif yok). 96 vuruş/dk: bir ölçü 2,5 sn, film tam 12
 ölçü. Sahneler müziğin sekizliklerine oturur. Yüksekliği yayın standardına göre ayarlanır (BS.1770, -15 LUFS).
+
+--cift: tek görüntüye iki dil (YouTube'un çoklu ses kanalı). Zamanlama ortaktır, her cümleye uzun olanı kadar yer
+verilir; cift-tr.wav, cift-en.wav ve cift.json yazılır.
 """
 import argparse
 import json
@@ -159,10 +162,9 @@ def stuyo(a):
     return a * db(-17.5 - lufs(a))
 
 
-def zamanla(sesler):
+def zamanla(sureler, son=1.8):
     """Cümlelerin başı: en az boşlukla, sekizliklere oturtulur; artan süre boşluklara dağıtılır."""
-    izgara, bas, son = VURUS / 2, 0.6, 1.8
-    sureler = [len(s) / HZ for s in sesler]
+    izgara, bas = VURUS / 2, 0.6
     for pay in np.arange(1.2, 0.07, -0.02):
         t, yer = bas, []
         for s in sureler:
@@ -337,9 +339,15 @@ def efektler(sahne, an):
 
 
 # ---------------------------------------------------------------- Karışım
-def kur(dil, girdi, cikti):
-    sesler = [stuyo(sikla(oku(girdi / f"{dil}{i}.wav"))) for i in range(7)]
-    yer, pay = zamanla(sesler)
+def cumleler(dil, girdi, es=0.24):
+    return [stuyo(sikla(oku(girdi / f"{dil}{i}.wav"), es)) for i in range(7)]
+
+
+def kur(dil, sesler, cikti, sureler=None, ad=None):
+    global rng
+    rng = np.random.default_rng(11)  # müzik ve efektler her dilde aynı
+    # İki dile ortak zamanda her cümlenin uzunu yer tutar: sondaki pay kısalır.
+    yer, pay = zamanla(sureler, 1.4) if sureler else zamanla([len(s) / HZ for s in sesler])
     sahne = [0.0] + [round(t - 0.22, 4) for t in yer[1:]]
     son = sahne + [SURE]
     ara = lambda i, o: round((sahne[i] + (son[i + 1] - sahne[i]) * o) / (VURUS / 4)) * (VURUS / 4)
@@ -380,14 +388,14 @@ def kur(dil, girdi, cikti):
         hat /= np.minimum.reduce([fazla, np.full(N, 4.0)])
     hat = np.clip(hat, -tavan, tavan)
 
-    with wave.open(str(cikti / f"{dil}.wav"), "wb") as w:
+    with wave.open(str(cikti / f"{ad or dil}.wav"), "wb") as w:
         w.setnchannels(2)
         w.setsampwidth(2)
         w.setframerate(HZ)
         w.writeframes((hat.T * 32767 + rng.uniform(-0.5, 0.5, hat.T.shape)).astype("<i2").tobytes())
     metin = json.loads((pathlib.Path(__file__).parent / "metin.json").read_text(encoding="utf-8"))[dil]
     bilgi = {"dil": dil, "sure": SURE, "sahne": sahne, "soz": [[t, round(t + len(s) / HZ, 3), m] for t, s, m in zip(yer, sesler, metin)], "an": an}
-    (cikti / f"{dil}.json").write_text(json.dumps(bilgi, ensure_ascii=False), encoding="utf-8")
+    (cikti / f"{ad or dil}.json").write_text(json.dumps(bilgi, ensure_ascii=False), encoding="utf-8")
     fark = lufs(soz) - lufs(muzik * db(1.5) * np.where(kisma > 0.5, 1, 0))
     print(f"{dil}: boşluk {pay} sn, {lufs(hat):.1f} LUFS, tepe {20 * np.log10(np.abs(hat).max()):.1f} dB, söz müzikten {fark:.1f} dB yukarıda, sahneler {sahne}")
 
@@ -397,7 +405,10 @@ if __name__ == "__main__":
     p.add_argument("girdi", type=pathlib.Path)
     p.add_argument("cikti", type=pathlib.Path)
     p.add_argument("--dil", default="tr,en")
+    p.add_argument("--cift", action="store_true")
     a = p.parse_args()
     a.cikti.mkdir(parents=True, exist_ok=True)
-    for dil in a.dil.split(","):
-        kur(dil, a.girdi, a.cikti)
+    hepsi = {dil: cumleler(dil, a.girdi, 0.19 if a.cift else 0.24) for dil in (("tr", "en") if a.cift else a.dil.split(","))}
+    ortak = [max(len(s[i]) for s in hepsi.values()) / HZ for i in range(7)] if a.cift else None
+    for dil, sesler in hepsi.items():
+        kur(dil, sesler, a.cikti, ortak, f"cift-{dil}" if a.cift else None)

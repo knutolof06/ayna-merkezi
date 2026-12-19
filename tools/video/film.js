@@ -16,7 +16,8 @@ const cik = (x) => 1 - Math.pow(1 - x, 4);
 const kar = (a, b, x) => a + (b - a) * x;
 /** Hafif taşarak oturan yay. */
 const yay = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.exp(-7 * x) * Math.cos(9 * x) * (1 - x));
-const soz = (tr, en) => (B.dil === "tr" ? tr : en);
+// Çift sesli sürümde ekrandaki yazılar dilden bağımsızdır (verilmişse `cift`, yoksa kısa İngilizce).
+const soz = (tr, en, cift = en) => (B.dil === "cift" ? cift : B.dil === "tr" ? tr : en);
 
 function yazi(m, x, y, boy, { renk = R.gumus, kalin = 640, hiza = "left", aile = "Bricolage Grotesque", aralik = -0.035, alfa = 1 } = {}) {
   c.save();
@@ -205,7 +206,7 @@ function ad(t, a, son) {
   if (son) {
     const q = cik(oran(t, a + 0.9, a + 1.7));
     yazi("github.com/knutolof06/ayna-merkezi", W / 2, 872 + 24 * (1 - q), 50, { hiza: "center", renk: R.lamba, kalin: 560, aralik: -0.01, alfa: q });
-    yazi(soz("Windows 10, 11 ve macOS 13+ · ücretsiz", "Windows 10, 11 and macOS 13+ · free"), W / 2, 930 + 24 * (1 - q), 32, { hiza: "center", renk: R.soluk, kalin: 440, aralik: 0, alfa: q });
+    yazi(soz("Windows 10, 11 ve macOS 13+ · ücretsiz", "Windows 10, 11 and macOS 13+ · free", "Windows 10, 11 · macOS 13+"), W / 2, 930 + 24 * (1 - q), 32, { hiza: "center", renk: R.soluk, kalin: 440, aralik: 0, alfa: q });
   }
 }
 
@@ -307,11 +308,11 @@ function icerik(tur, t) {
       c.shadowColor = "rgba(40,10,20,.4)"; c.shadowBlur = 40; c.shadowOffsetY = 14;
       kutu(700, 360, 400, 210, 14, "#fff6cf");
       c.shadowColor = "transparent";
-      yazi(soz("Not", "Note"), 728, 404, 24, { renk: "#7a6a35", kalin: 600, aralik: 0 });
+      yazi(soz("Not", "Note", "Ayna"), 728, 404, 24, { renk: "#7a6a35", kalin: 600, aralik: 0 });
       const y = cik(oran(t, B.an.yapistir, B.an.yapistir + 0.3));
       if (y > 0) {
         kutu(722, 430, 356 * y, 52, 6, `rgba(255,177,105,${0.75 * (1 - oran(t, B.an.yapistir + 0.4, B.an.yapistir + 1.3))})`);
-        yazi(soz("Toplantı saat 15.00'te", "Meeting at 3 pm"), 732, 466, 31, { renk: "#2a2320", kalin: 560, aralik: -0.02, alfa: y });
+        yazi(soz("Toplantı saat 15.00'te", "Meeting at 3 pm", "15:00  Ayna ✓"), 732, 466, 31, { renk: "#2a2320", kalin: 560, aralik: -0.02, alfa: y });
       }
       c.restore();
     }
@@ -419,7 +420,7 @@ function masaustu(t) {
     c.shadowColor = "transparent";
     kutu(36, 470, 318, 44, [12, 12, 0, 0], "#dce8f4");
     kutu(54, 548, 282 * cik(oran(t, an.kopya - 0.4, an.kopya - 0.05)), 44, 4, "#a9d0ff");
-    yazi(soz("Toplantı saat 15.00'te", "Meeting at 3 pm"), 60, 579, 25.5, { renk: "#14202a", kalin: 480, aralik: -0.02 });
+    yazi(soz("Toplantı saat 15.00'te", "Meeting at 3 pm", "15:00  Ayna ✓"), 60, 579, 25.5, { renk: "#14202a", kalin: 480, aralik: -0.02 });
     c.restore();
   }
 
@@ -475,7 +476,25 @@ function sir(t) {
   c.restore();
   yazi("Mac", W / 2, 806, 34, { hiza: "center", renk: "#3a4c50", kalin: 520, aralik: 0 });
   // Üstü çizilen iki söz.
-  const yok = [[soz("Bulut", "Cloud"), 0.06], [soz("Hesap", "Account"), 0.22]];
+  if (B.dil === "cift") {
+    // Bulut ve hesap simgeleri, üstleri çizili.
+    [[190, 0.06], [W - 190, 0.22]].forEach(([x, o], i) => {
+      const bas = a + (b - a) * o, p = cik(oran(t, bas, bas + 0.35)), k = cik(oran(t, bas + 0.3, bas + 0.6));
+      c.save();
+      c.globalAlpha = p;
+      c.translate(x, 165);
+      c.strokeStyle = "#10191b";
+      c.lineWidth = 11;
+      c.lineCap = c.lineJoin = "round";
+      c.beginPath();
+      if (i) { c.arc(0, -26, 26, 0, 7); c.moveTo(-50, 56); c.bezierCurveTo(-46, 4, 46, 4, 50, 56); c.closePath(); }
+      else { c.moveTo(-44, 42); c.bezierCurveTo(-92, 42, -84, -22, -44, -18); c.bezierCurveTo(-36, -70, 40, -66, 42, -16); c.bezierCurveTo(92, -20, 88, 42, 46, 42); c.closePath(); }
+      c.stroke();
+      if (k > 0) { c.strokeStyle = "#c2371f"; c.lineWidth = 13; c.beginPath(); c.moveTo(-76, 66); c.lineTo(-76 + 152 * k, 66 - 140 * k); c.stroke(); }
+      c.restore();
+    });
+  }
+  const yok = B.dil === "cift" ? [] : [[soz("Bulut", "Cloud"), 0.06], [soz("Hesap", "Account"), 0.22]];
   yok.forEach(([m, o], i) => {
     const bas = a + (b - a) * o, p = cik(oran(t, bas, bas + 0.35));
     const x = i ? W - 130 : 130;
