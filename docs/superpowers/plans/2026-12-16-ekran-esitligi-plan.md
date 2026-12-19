@@ -1,7 +1,7 @@
 # Ekran Eşitliği — Plan
 
 **Başlangıç:** 2026-12-16 (v48 yayında)
-**Durum:** implementation — Faz 0–5 yazıldı (2026-12-19), son inceleme ve push aşamasında.
+**Durum:** tamamlandı — Faz 0–5 v49 ile yayında (1c23bd8, 2026-12-19); kullanıcının elle denemesi bekleniyor.
 
 Fikir: Mac, RDP ve Windows ekranları üç ayrı uygulama gibi değil, **aynı çerçevenin üç kanalı** gibi davransın.
 Ortak bir "ekran çerçevesi" katmanı (`src/frame.rs`) kurulur; köşe düğmeleri, sağ tık paneli, boyut, mini
@@ -203,5 +203,8 @@ yine de DPI testleri eklendi.
 - 2026-12-16: Açık soruların beşi de önerildiği gibi yanıtlandı (harf = ad ilk harfi). 8. madde eklendi: dosya sürükle-bırak RDP/Windows'a (Faz 5).
 
 ## Sonraki Adım
-Kullanıcı "tüm fazları yap test et sonra push et" dedi (push onayı bu işin sonu için verildi). Kalan: Faz 5 güvenlik +
-hata incelemelerinin bulguları → düzelt → tüm testler → push → CI + sürüm. Sonra kullanıcıya elle deneme listesi.
+v49 yayında. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
+RDP tam ekranında köşe düğmeleri ve perde, RDP mini pencere, sabit çözünürlükte ölçekleme, RDP'ye dosya bırakma, geçiş
+tuşları, gösterge/simge/kart, gerçek kilit ve UAC, iki gerçek bilgisayar arasında ses/pano/dosya.
+Bilinen küçükler: RDP/Windows kayıtları sessiz; 25 MB üstü dosya yalnız Ctrl+V ile; kapalı ekran mini açılırken bir an büyük.
+Kalan istekler: Mac→Windows istemcisi, Windows'a mikrofon, GitHub açıklaması (dış yazma, onay ister).
