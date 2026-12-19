@@ -628,7 +628,7 @@ unsafe fn create(code: Option<String>) -> Option<HWND> {
     });
     let _ = AddClipboardFormatListener(hwnd);
     dragout::register_target(hwnd, dragout::Sink { hover: drop_hover, leave: |_| {}, drop: drop_files });
-    frame::attach(hwnd, frame::Hooks { allowed: |_| true, other: frame::no_other, full: corner_full, act: corner_act });
+    frame::attach(hwnd, frame::Hooks { allowed: |_| true, other: frame::no_other, full: corner_full, screen: corner_screen, act: corner_act });
     SetTimer(hwnd, TIMER_TICK, TICK_MS, None);
     show(hwnd);
     update_mode(hwnd);
@@ -851,6 +851,7 @@ unsafe fn hide(hwnd: HWND) {
             v.paused = true;
         }
     });
+    pchost::before_hide(hwnd);
     let _ = ShowWindow(hwnd, SW_HIDE);
     overlay::update(hwnd, "", false);
     // Yeniden açılınca olağan pencere olarak açılır (Mac penceresindeki gibi).
@@ -2133,8 +2134,18 @@ fn corner_full(hwnd: HWND) -> Option<bool> {
     (full || with(hwnd, |v| v.connected()) == Some(true)).then_some(full)
 }
 
+/// Öbür bilgisayarın izlenen monitörü (1'den); tek monitörü varsa yok.
+fn corner_screen(hwnd: HWND) -> Option<u8> {
+    with(hwnd, |v| v.connected().then(|| v.mac.pc_monitors())).flatten().filter(|m| m.1 > 1).map(|m| m.0 + 1)
+}
+
 unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
     match b {
+        frame::Btn::Screen => {
+            if let Some((on, count)) = with(hwnd, |v| v.mac.pc_next_monitor()).flatten() {
+                toast::show(hwnd, &tf("Ekran {}/{}", "Screen {}/{}", &[&(on + 1), &count]));
+            }
+        }
         frame::Btn::Hide => hide(hwnd),
         frame::Btn::Full => toggle_look(hwnd, Look::Full),
         frame::Btn::Close => {

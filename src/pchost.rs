@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
 use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
@@ -79,7 +80,7 @@ const MAX_IN_FRAME: usize = 65_536;
 const MAX_LINE: usize = 1024;
 /// Görüntünün en uzun kenarı ve kare hızı (Mac'in varsayılanı).
 const MAX_EDGE: u32 = 1920;
-/// Yakalanan monitör (`pccapture` sırası; 0 birincil).
+/// Oturum bu monitörle başlar (`pccapture` sırası; 0 birincil); istemci başkasına geçebilir (`Link::monitor_index`).
 const MONITOR: usize = 0;
 const FPS: u32 = 60;
 /// İstemci isterse ve monitör yetiyorsa.
@@ -103,6 +104,10 @@ const LOST_AFTER: Duration = Duration::from_secs(3);
 /// Güvenli masaüstü denetimi ve yönetici penceresi denetimi bundan sık yapılmaz.
 const DESKTOP_EVERY: Duration = Duration::from_millis(200);
 const ELEVATED_EVERY: Duration = Duration::from_millis(300);
+/// İzlenen monitör bundan sık değişmez (her geçiş yakalamayı ve kodlayıcıyı baştan kurar).
+const SWITCH_EVERY: Duration = Duration::from_millis(400);
+/// "Yönetici penceresi" ipucu sürdükçe bu arayla yinelenir.
+const ELEVATED_AGAIN: Duration = Duration::from_secs(20);
 
 // ---------------------------------------------------------------------------------------------
 // Ayarlar (testte kayıt defteri yerine bellek: testler kullanıcının ayarlarına dokunmasın)
@@ -1313,8 +1318,8 @@ fn ask_user(ask: &Ask, stream: &TcpStream, gen: u32) -> Answer {
 fn question(ask: &Ask) -> String {
     let head = match (&ask.known, ask.authenticated) {
         (Some(k), true) if k.ip == ask.ip => tf(
-            "Daha önce eşleştiğiniz “{}” ({}) bu bilgisayarın ekranını görmek, fare ve klavyeyle kontrol etmek istiyor. Kimliği doğrulandı.",
-            "“{}” ({}), which you paired before, wants to see this computer's screen and control it with the mouse and keyboard. Its identity is verified.",
+            "Daha önce eşleştiğiniz “{}” ({}) bu bilgisayarın bütün ekranlarını görmek, fare ve klavyeyle kontrol etmek istiyor. Kimliği doğrulandı.",
+            "“{}” ({}), which you paired before, wants to see all of this computer's screens and control it with the mouse and keyboard. Its identity is verified.",
             &[&ask.name, &ask.ip],
         ),
         (Some(k), true) => tf(
@@ -1328,8 +1333,8 @@ fn question(ask: &Ask) -> String {
             &[&ask.name, &ask.ip, &k.name],
         ),
         (None, _) => tf(
-            "“{}” ({}) bu bilgisayarın ekranını görmek, fare ve klavyeyle kontrol etmek istiyor. İzin verirseniz eşleşir; kutuyu işaretlemezseniz her bağlantıda yeniden sorulur.",
-            "“{}” ({}) wants to see this computer's screen and control it with the mouse and keyboard. If you allow it, it is paired; unless you tick the box, you are asked again for every connection.",
+            "“{}” ({}) bu bilgisayarın bütün ekranlarını görmek, fare ve klavyeyle kontrol etmek istiyor. İzin verirseniz eşleşir; kutuyu işaretlemezseniz her bağlantıda yeniden sorulur.",
+            "“{}” ({}) wants to see all of this computer's screens and control it with the mouse and keyboard. If you allow it, it is paired; unless you tick the box, you are asked again for every connection.",
             &[&ask.name, &ask.ip],
         ),
     };
@@ -1559,8 +1564,13 @@ fn read_loop(reader: &mut BufReader<TcpStream>, aead: &mut Aead, ctx: &Ctx, tx: 
                     input.apply(ev, monitor);
                     drop(input);
                     if press && elevated.due(Instant::now()) && input_out_of_reach() {
-                        elevated.told = true;
-                        util::log("PC paylaşımı: öndeki pencere yönetici izniyle çalışıyor; uzaktan girdi ulaşmıyor.");
+                        if unsafe { pass_front(monitor) } && !ctx.link.blocked() {
+                            // İlk basış yutulmuştu: şimdi ulaşır.
+                            lock(&ctx.input).apply(ev, monitor);
+                            continue;
+                        }
+                        elevated.told = Some(Instant::now());
+                        util::log(&format!("PC paylaşımı: öndeki pencere yönetici izniyle çalışıyor; uzaktan girdi ulaşmıyor ({}).", unsafe { describe_front() }));
                         let _ = tx.send(vec![MSG_PC_STATE, PC_NOTICE, NOTICE_ELEVATED]);
                     }
                 }
@@ -1638,6 +1648,8 @@ fn bitrate(w: u32, h: u32) -> u32 {
 /// iletiyi yok sayar; görüntüsü kilit boyunca donar.
 pub const PC_SCREEN: u8 = 0;
 pub const PC_NOTICE: u8 = 1;
+/// `MSG_PC_STATE` [3][izlenen monitör][monitör sayısı]: değişince ve izleyen başka monitöre geçince.
+pub const PC_MONITORS: u8 = 3;
 /// Öndeki pencere yönetici izniyle çalışıyor: girdi ulaşmaz.
 pub const NOTICE_ELEVATED: u8 = 1;
 /// İstemcinin kopyaladığı dosyalar geldi ama Ctrl+V'nin yeri değişmişti: yeniden basılmalı.
@@ -1747,6 +1759,10 @@ fn capture_loop(ctx: &Ctx, tx: &Sender<Vec<u8>>) {
     let mut fps = FPS;
     let mut refresh = 0;
     let mut desktop_at: Option<Instant> = None;
+    let mut on = MONITOR;
+    let mut switched = Instant::now();
+    let (mut plugged, mut monitors) = (0, 1u8);
+    let mut told = None;
     let mut sent_cursor: Option<(u32, bool)> = None;
     let cursor_k = cursor_factor();
     while ctx.alive() {
@@ -1754,6 +1770,19 @@ fn capture_loop(ctx: &Ctx, tx: &Sender<Vec<u8>>) {
         if desktop_at.map_or(true, |t| now.saturating_duration_since(t) >= DESKTOP_EVERY) {
             desktop_at = Some(now);
             secure = !on_user_desktop();
+            let attached = unsafe { GetSystemMetrics(SM_CMONITORS) };
+            if std::mem::replace(&mut plugged, attached) != attached || cap.is_none() {
+                monitors = pccapture::monitors().map_or(1, |m| m.len().clamp(1, 9)) as u8;
+            }
+        }
+        let want_on = ctx.link.monitor_index.load(Ordering::SeqCst);
+        if want_on != on && switched.elapsed() >= SWITCH_EVERY {
+            switched = Instant::now();
+            on = want_on;
+            cap = None;
+            enc = None;
+            last = None;
+            retry_at = now;
         }
         let locked = pcnotice::locked();
         if let Some(s) = watch.step(locked, secure, cap.is_none(), now) {
@@ -1785,7 +1814,7 @@ fn capture_loop(ctx: &Ctx, tx: &Sender<Vec<u8>>) {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
-            match Capture::new(MONITOR, Some(MAX_EDGE)) {
+            match Capture::new(on, Some(MAX_EDGE)) {
                 Ok(c) => {
                     *lock(&ctx.link.monitor) = c.monitor_rect();
                     refresh = pcshare::refresh_rate(c.monitor_rect());
@@ -1797,6 +1826,11 @@ fn capture_loop(ctx: &Ctx, tx: &Sender<Vec<u8>>) {
                     failing = false;
                     ctx.cursor_dirty.store(true, Ordering::SeqCst);
                 }
+                Err(_) if on != MONITOR && on >= pccapture::monitors().map_or(0, |m| m.len()) => {
+                    // O monitör çıkarılmış: birincile dönülür.
+                    ctx.link.monitor_index.store(MONITOR, Ordering::SeqCst);
+                    continue;
+                }
                 Err(e) => {
                     if !std::mem::replace(&mut failing, true) {
                         util::log(&format!("PC paylaşımı: ekran yakalanamıyor ({e}); yeniden denenecek."));
@@ -1807,6 +1841,9 @@ fn capture_loop(ctx: &Ctx, tx: &Sender<Vec<u8>>) {
             }
         }
         let Some(c) = cap.as_mut() else { continue };
+        if told.replace((on, monitors)) != Some((on, monitors)) {
+            let _ = tx.send(vec![MSG_PC_STATE, PC_MONITORS, on as u8, monitors]);
+        }
         // Ekran istenenden hızlıysa aradaki kareler birleşir: son hâl sırası gelince gider.
         let want = if ctx.link.fast() { refresh.clamp(FPS, MAX_FPS) } else { FPS };
         let interval = Duration::from_secs(1) / want;
@@ -2004,7 +2041,7 @@ fn resize(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
 // ---------------------------------------------------------------------------------------------
 // Girdi
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum InputEvent {
     Move { x: u16, y: u16 },
     Button { button: u8, down: bool, x: u16, y: u16 },
@@ -2131,16 +2168,16 @@ impl Input {
 // Yönetici pencereleri: Ayna yönetici olarak çalışmaz, Windows (UIPI) girdiyi daha yüksek bütünlükteki pencereye
 // ulaştırmaz.
 
-/// İpucu oturum başına bir kez; denetim seyrek.
+/// İpucu `ELEVATED_AGAIN`'de bir; denetim seyrek.
 #[derive(Default)]
 struct ElevatedHint {
-    told: bool,
+    told: Option<Instant>,
     checked: Option<Instant>,
 }
 
 impl ElevatedHint {
     fn due(&mut self, now: Instant) -> bool {
-        if self.told || self.checked.is_some_and(|t| now.saturating_duration_since(t) < ELEVATED_EVERY) {
+        if self.told.is_some_and(|t| now.saturating_duration_since(t) < ELEVATED_AGAIN) || self.checked.is_some_and(|t| now.saturating_duration_since(t) < ELEVATED_EVERY) {
             return false;
         }
         self.checked = Some(now);
@@ -2184,6 +2221,68 @@ unsafe fn window_out_of_reach(hwnd: HWND) -> bool {
     match level {
         Ok(l) => l > own,
         Err(e) => e.code() == E_ACCESSDENIED,
+    }
+}
+
+/// Pencere `monitor`'de görünüyor mu (izleyen onu görebiliyor mu).
+unsafe fn seen_on(hwnd: HWND, monitor: &RECT) -> bool {
+    let mut cloaked = 0u32;
+    let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
+    let (mut r, mut common) = (RECT::default(), RECT::default());
+    let _ = GetWindowRect(hwnd, &mut r);
+    IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && cloaked == 0 && IntersectRect(&mut common, &r, monitor).as_bool()
+}
+
+/// Öndeki yönetici penceresi izlenen ekranda görünmüyorsa (başka monitörde ya da gizli) öne masaüstünü alır: Windows
+/// bütün uzaktan girdiyi öndeki pencereye göre engeller, izleyen nedenini göremeden kilitlenmiş olurdu. Görünen
+/// pencereye dokunulmaz.
+unsafe fn pass_front(monitor: RECT) -> bool {
+    let front = GetForegroundWindow();
+    if !window_out_of_reach(front) || seen_on(front, &monitor) {
+        return false;
+    }
+    let what = describe_front();
+    let _ = SetForegroundWindow(GetShellWindow());
+    let passed = !window_out_of_reach(GetForegroundWindow());
+    util::log(&format!("PC paylaşımı: öndeki yönetici penceresi izlenen ekranda değil ({what}); masaüstü öne {}.", if passed { "alındı" } else { "alınamadı" }));
+    passed
+}
+
+unsafe fn describe_front() -> String {
+    let front = GetForegroundWindow();
+    let mut name = [0u16; 64];
+    let n = GetClassNameW(front, &mut name) as usize;
+    let mut r = RECT::default();
+    let _ = GetWindowRect(front, &mut r);
+    format!("{} {},{} {}×{}", String::from_utf16_lossy(&name[..n]), r.left, r.top, r.right - r.left, r.bottom - r.top)
+}
+
+/// Ayna'nın penceresi gizlenmeden önce çağrılır. Biri bu bilgisayarı izliyorsa sıradaki pencereyi Windows seçmez:
+/// yönetici izniyle çalışan bir program öne geçerse uzaktan girdi bütünüyle engellenir, izleyen kilitlenmiş olurdu.
+/// Öndeyken sırayı vermek serbesttir, sonradan geri almak değildir.
+pub fn before_hide(hwnd: HWND) {
+    unsafe {
+        if GetForegroundWindow() != hwnd || lock(&ACTIVE).is_none() {
+            return;
+        }
+        let everywhere = {
+            let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+            RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) }
+        };
+        let mut next = hwnd;
+        for _ in 0..500 {
+            next = GetWindow(next, GW_HWNDNEXT).unwrap_or_default();
+            if next.is_invalid() {
+                break;
+            }
+            let style = WINDOW_EX_STYLE(GetWindowLongPtrW(next, GWL_EXSTYLE) as u32);
+            let plain = !style.contains(WS_EX_TOOLWINDOW) && !style.contains(WS_EX_NOACTIVATE);
+            if plain && seen_on(next, &everywhere) && !window_out_of_reach(next) {
+                let _ = SetForegroundWindow(next);
+                return;
+            }
+        }
+        let _ = SetForegroundWindow(GetShellWindow());
     }
 }
 
@@ -3023,12 +3122,12 @@ mod tests {
     }
 
     #[test]
-    fn elevated_hint_is_rare_and_told_once() {
+    fn elevated_hint_is_rare() {
         let t0 = Instant::now();
         let mut h = ElevatedHint::default();
         assert!(h.due(t0) && !h.due(t0 + Duration::from_millis(100)) && h.due(t0 + ELEVATED_EVERY));
-        h.told = true;
-        assert!(!h.due(t0 + Duration::from_secs(60)));
+        h.told = Some(t0);
+        assert!(!h.due(t0 + ELEVATED_AGAIN - Duration::from_secs(1)) && h.due(t0 + ELEVATED_AGAIN));
         unsafe {
             assert!(!window_out_of_reach(HWND::default()));
             // Kendi bütünlüğümüz okunur (orta ya da yüksek).

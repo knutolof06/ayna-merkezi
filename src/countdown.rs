@@ -1,7 +1,8 @@
 //! Geçiş tuşu basılı tutulurken Mac penceresinin ortasında büyük bir sayı, kısa açıklama ve boşalan çubuk;
 //! geçişlerde pencerenin üstünde kısa bilgi şeridi. Yalnız Windows'ta görünür, tıklanamaz, odak almaz.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::thread::LocalKey;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -20,14 +21,17 @@ const PILL_H: f32 = 40.0;
 
 thread_local! {
     static WINDOW: Cell<HWND> = Cell::new(HWND::default());
+    static STRIP: Cell<HWND> = Cell::new(HWND::default());
+    /// Şeritte çizili olan: metin, genişlik, yükseklik. Yalnız yeri değişince yeniden çizilmez.
+    static SHOWN: RefCell<(String, i32, i32)> = const { RefCell::new((String::new(), 0, 0)) };
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-unsafe fn ensure() -> HWND {
-    let existing = WINDOW.with(|w| w.get());
+unsafe fn ensure(slot: &'static LocalKey<Cell<HWND>>) -> HWND {
+    let existing = slot.with(|w| w.get());
     if !existing.is_invalid() {
         return existing;
     }
@@ -56,7 +60,7 @@ unsafe fn ensure() -> HWND {
         None,
     )
     .unwrap_or_default();
-    WINDOW.with(|w| w.set(hwnd));
+    slot.with(|w| w.set(hwnd));
     hwnd
 }
 
@@ -81,7 +85,7 @@ pub fn pill(over: HWND, label: &str) {
 
 fn put(over: HWND, w: f32, h: f32, radius: f32, lines: &[Line], part: Option<f32>, top: impl Fn(&RECT, i32) -> i32) {
     unsafe {
-        let hwnd = ensure();
+        let hwnd = ensure(&WINDOW);
         if hwnd.is_invalid() {
             return;
         }
@@ -89,13 +93,43 @@ fn put(over: HWND, w: f32, h: f32, radius: f32, lines: &[Line], part: Option<f32
         let _ = GetWindowRect(over, &mut r);
         let s = util::scale(over);
         let pixels = render(w, h, s, radius, lines, part);
-        let (w, h) = ((w * s) as i32, (h * s) as i32);
+        let (w, h) = ((w * s).round() as i32, (h * s).round() as i32);
         // Dar pencerede monitörün dışına taşmasın.
         let mut m = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromWindow(over, MONITOR_DEFAULTTONEAREST), &mut m);
         let x = ((r.left + r.right - w) / 2).min(m.rcMonitor.right - w).max(m.rcMonitor.left);
         present(hwnd, x, top(&r, h), w, h, &pixels);
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+/// Verilen dikdörtgende tek satırlık şerit (`rdpdrag`); bilgi şeridinden ayrı penceredir.
+pub fn strip(r: &RECT, s: f32, label: &str) {
+    unsafe {
+        let hwnd = ensure(&STRIP);
+        if hwnd.is_invalid() {
+            return;
+        }
+        let (w, h) = (util::width(r), util::height(r));
+        let now = (label.to_string(), w, h);
+        if SHOWN.with(|c| c.replace(now.clone())) != now {
+            let (fw, fh) = (w as f32 / s, h as f32 / s);
+            let lines = [(label, 14.0, FW_SEMIBOLD.0 as i32, [12.0, 0.0, fw - 12.0, fh])];
+            let pixels = render(fw, fh, s, fh / 2.0, &lines, None);
+            if pixels.len() == (w * h) as usize {
+                present(hwnd, r.left, r.top, w, h, &pixels);
+            }
+        }
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+pub fn strip_away() {
+    let hwnd = STRIP.with(|w| w.get());
+    if !hwnd.is_invalid() {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
     }
 }
 
@@ -110,7 +144,7 @@ pub fn hide() {
 
 /// Koyu yarı saydam kart üstüne beyaz metin (önceden çarpılmış BGRA).
 unsafe fn render(w: f32, h: f32, s: f32, radius: f32, lines: &[Line], part: Option<f32>) -> Vec<u32> {
-    let (w, h) = ((w * s) as i32, (h * s) as i32);
+    let (w, h) = ((w * s).round() as i32, (h * s).round() as i32);
     let mut canvas = Canvas::new(w as usize, h as usize);
     card_bg_alpha(&mut canvas, [0.0, 0.0, w as f32, h as f32], [0.08, 0.08, 0.1], radius * s, 0.82);
     if let Some(part) = part {

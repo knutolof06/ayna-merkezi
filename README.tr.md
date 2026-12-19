@@ -103,7 +103,7 @@
 - **Uyandırın:** Ayna bir makineyi bir kez açık gördüğünde ağ adresini hatırlar ve onu Wake-on-LAN ile uyandırabilir.
 - **Bağlanın:** oturum Ayna'nın kendi penceresinde, Mac penceresi gibi ekranın alt ortasında açılır ve aynı boyut ayarını izler. Üç yuvarlak düğme (gizle, tam ekran, kapat) pencerenin sağ üst köşesinin hemen dışında görünmeden durur: imleç yaklaşınca üzerlerine ışık tutulmuş gibi belirirler. Tam ekranda içeride belirirler. Hesabın simgesine sağ tıklayınca Mac'inkiyle aynı panel açılır: boyut, ses, tam ekran, mini pencere. Windows'un kendi Uzak Masaüstü penceresi yedek olarak durur.
 - **Görüntü sizin istediğiniz gibi:** aynı panelde *Görüntü ve özellikler* var: pencereye uy ya da 4K'ya kadar sabit çözünürlük, ölçek, renk derinliği, bağlantı hızı, sesin çalacağı yer, mikrofon ve pano. Birden çok monitörde aynı ekranı her birinde çoğaltın ya da uzak masaüstünü hepsine yayın.
-- **Dosyalar:** pencereye bıraktığınız dosyaları Ayna, oraya tıklayıp Ctrl+V'ye basarak bıraktığınız yere yapıştırır. Dosya getirmek için orada Ctrl+C, burada Ctrl+V'ye basın.
+- **Dosyalar:** pencereye bıraktığınız dosyaları Ayna, oraya tıklayıp Ctrl+V'ye basarak bıraktığınız yere yapıştırır. Dosya getirmek için onu pencerenin yanında beliren kapıdan geçirip istediğiniz klasöre bırakın ya da orada Ctrl+C, burada Ctrl+V'ye basın.
 - **Ekran görüntüsü, kayıt ve son 30 saniye**, tam ekran ve mini pencere: Mac'teki Ctrl+Alt kısayollarıyla, öndeki ekrana uygulanır.
 - **Geçiş tuşu:** her Uzak Masaüstü ya da Windows ekranına kendi tuşunu verin. Basana kadar fare bu bilgisayarda kalır, aynı tuş geri getirir.
 
@@ -114,7 +114,7 @@ Hedef bilgisayarda Uzak Masaüstü açık olmalıdır (Windows Pro, Enterprise y
 Aynı ağdaki başka bir Windows bilgisayarı Mac'i açtığınız gibi açın. Windows Home da olur; baktığınız bilgisayarın ekranı açık kalır.
 
 - **Paylaşın:** o bilgisayarda *Ayarlar → Bu bilgisayarı paylaş*'ı açın (varsayılan kapalı) ve 9 haneli kodu okuyun.
-- **Bağlanın:** burada *Ayarlar → Windows bilgisayarlar*'a ekleyin. Kendi görev çubuğu simgesi, penceresi, boyutu ve mini penceresi olur.
+- **Bağlanın:** burada *Ayarlar → Windows bilgisayarlar*'a ekleyin. Kendi görev çubuğu simgesi, penceresi, boyutu ve mini penceresi olur. Birden çok monitörü varsa pencerenin üstündeki numaralı ekran düğmesi sıradakine geçer.
 - **Karar sizde:** yeni cihazda iki ekranda aynı 6 haneli kod görünür. Sonrasında paylaşılan bilgisayar her seferinde sorar; *Bu cihaza güven*'i işaretlerseniz sormaz.
 - **Her zaman görünür:** biri izlerken üstte kim olduğunu yazan küçük bir gösterge, saatin yanında da bağlantıyı bitiren bir simge durur. Gösterge yoksa bağlantı da yok.
 - **İstediğiniz an kilitleyin:** paylaşılan bilgisayar kilitlenince ya da yönetici izni penceresi açılınca görüntü ve girdi durur; izleyene nedeni yazılır.

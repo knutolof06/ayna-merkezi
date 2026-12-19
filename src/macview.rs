@@ -944,7 +944,7 @@ pub fn create() -> Option<HWND> {
             drop: |_, x, y, paths| drop_files(x, y, paths),
         };
         dragout::register_target(hwnd, sink);
-        frame::attach(hwnd, frame::Hooks { allowed: |_| !locked() && !auto::game(), other: frame::no_other, full: |_| Some(look() == Look::Full), act: corner_act });
+        frame::attach(hwnd, frame::Hooks { allowed: |_| !locked() && !auto::game(), other: frame::no_other, full: |_| Some(look() == Look::Full), screen: |_| None, act: corner_act });
         taskbar::set_target(Device::Mac, hwnd);
         taskbar::set_view(Device::Mac, hwnd);
         taskbar::set_enabled(Device::Mac, enabled());
@@ -1019,6 +1019,7 @@ unsafe fn show(hwnd: HWND) {
 /// Köşe düğmeleri (`frame`): alta al, tam ekran, kapat (bağlantıyı da keser).
 unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
     match b {
+        frame::Btn::Screen => {}
         frame::Btn::Hide => hide(hwnd),
         frame::Btn::Full => toggle_look(Look::Full),
         frame::Btn::Close => {
@@ -1031,6 +1032,7 @@ unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
 unsafe fn hide(hwnd: HWND) {
     frame::dismiss(hwnd);
     with(|v| v.release_input());
+    crate::pchost::before_hide(hwnd);
     let _ = ShowWindow(hwnd, SW_HIDE);
     set_look(hwnd, Look::Normal);
     update_pause();

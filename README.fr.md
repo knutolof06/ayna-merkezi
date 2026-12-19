@@ -103,7 +103,7 @@ L'icône **Bureau à distance** ouvre la liste de vos machines RDP.
 - **La réveiller :** dès qu'Ayna a vu une machine en ligne, il retient son adresse réseau et peut la réveiller par Wake-on-LAN.
 - **Connectez-vous :** la session s'ouvre dans la fenêtre d'Ayna, en bas au milieu de l'écran comme la fenêtre du Mac, et suit le même réglage de taille. Trois boutons ronds (masquer, plein écran, fermer) attendent, invisibles, juste à l'extérieur de son coin supérieur droit : approchez le pointeur et il les éclaire comme une lampe de poche. En plein écran, ils s'éclairent à l'intérieur. Un clic droit sur l'icône du compte ouvre le même panneau que celui du Mac : taille, son, plein écran, mini-fenêtre. La fenêtre Bureau à distance de Windows reste là en secours.
 - **L'image comme vous voulez :** le même panneau propose *Affichage et fonctions* : adapter à la fenêtre ou une résolution fixe jusqu'à la 4K, échelle, profondeur de couleur, vitesse de connexion, sortie du son, micro et presse-papiers. Avec plusieurs moniteurs, dupliquez le même écran sur chacun ou étendez le bureau distant sur tous.
-- **Fichiers :** déposez des fichiers sur la fenêtre et Ayna les colle là où vous les avez déposés, en y cliquant puis en appuyant sur Ctrl+V. Pour rapporter des fichiers, appuyez sur Ctrl+C là-bas et sur Ctrl+V ici.
+- **Fichiers :** déposez des fichiers sur la fenêtre et Ayna les colle là où vous les avez déposés, en y cliquant puis en appuyant sur Ctrl+V. Pour rapporter des fichiers, faites-les passer par la porte qui apparaît à côté de la fenêtre et déposez-les dans un dossier, ou appuyez sur Ctrl+C là-bas et sur Ctrl+V ici.
 - **Capture, enregistrement et 30 dernières secondes**, plein écran et mini-fenêtre avec les mêmes raccourcis Ctrl+Alt que le Mac : ils agissent sur l'écran au premier plan.
 - **Touche de bascule :** donnez une touche à chaque écran Bureau à distance ou Windows. La souris reste sur ce PC tant que vous n'appuyez pas, et la même touche vous ramène.
 
@@ -114,7 +114,7 @@ Le PC cible doit avoir le Bureau à distance activé (Windows Professionnel, Ent
 Ouvrez un autre PC Windows du même réseau comme vous ouvrez le Mac. Windows Famille convient aussi, et l'écran du PC que vous regardez reste allumé.
 
 - **Partagez :** sur ce PC, activez *Paramètres → Partager ce PC* (désactivé par défaut) et lisez son code à 9 chiffres.
-- **Connectez-vous :** ici, ajoutez-le dans *Paramètres → PC Windows*. Il a sa propre icône dans la barre des tâches, sa fenêtre, sa taille et sa mini-fenêtre.
+- **Connectez-vous :** ici, ajoutez-le dans *Paramètres → PC Windows*. Il a sa propre icône dans la barre des tâches, sa fenêtre, sa taille et sa mini-fenêtre. S'il a plusieurs écrans, le bouton d'écran numéroté au-dessus de la fenêtre passe au suivant.
 - **Vous gardez la main :** un nouvel appareil affiche le même code à 6 chiffres sur les deux écrans. Ensuite, le PC partagé demande à chaque fois, sauf si vous cochez que vous faites confiance à l'appareil.
 - **Toujours visible :** quand quelqu'un regarde, une petite pastille en haut indique qui, et une icône près de l'horloge met fin à la session. Pas de pastille, pas de session.
 - **Verrouillez quand vous voulez :** verrouiller le PC partagé ou une demande UAC suspend l'image et toute saisie ; la raison est indiquée à l'observateur.

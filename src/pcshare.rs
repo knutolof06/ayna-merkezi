@@ -4,7 +4,8 @@
 //! - Sunucu oturum başında yeteneklerini bildirir (`MSG_PC_STATE` [2][`CAP_*`]); istemci ancak ondan sonra istek
 //!   yollar. Bunu bilmeyen eski sürümler iki yönde de iletiyi yok sayar: hiçbir şey açılmaz.
 //! - İstemci → sunucu: 0x2D FEATURES (ses 1, hoparlörü sustur 2, dosya panosu 64), 0x28 pano açık, 0x2B kalite
-//!   (≥3: 120 kare/sn), 0x27 pano parçası, 0x20–0x22 dosya, 0x41–0x44 ve 0x24 dosya panosu, 0x51 aktarımı durdur.
+//!   (≥3: 120 kare/sn), 0x27 pano parçası, 0x20–0x22 dosya, 0x41–0x44 ve 0x24 dosya panosu, 0x51 aktarımı durdur,
+//!   0x52 başka monitöre geç.
 //! - Sunucu → istemci: 0x37 ses, 0x27 pano parçası (Mac'in tek parça 0x36'sı yerine: büyük resim görüntüyü
 //!   bekletmez), 0x35 dosya yazıldı, 0x3F/0x40/0x41 ve 0x31–0x34 dosya panosu.
 //!
@@ -62,6 +63,8 @@ const MSG_PASTE_END: u8 = 0x43;
 const MSG_LIST_COPIED: u8 = 0x44;
 /// İstemci kopyalanan dosyaları almaktan vazgeçti.
 pub const MSG_PC_STOP: u8 = 0x51;
+/// İstemci başka bir monitöre bakmak istiyor [sıra].
+pub const MSG_PC_MONITOR: u8 = 0x52;
 // Sunucu → istemci.
 pub const MSG_AUDIO: u8 = 0x37;
 const MSG_DRAG_LIST: u8 = 0x30;
@@ -171,6 +174,8 @@ pub struct Link {
     pub screen: AtomicU8,
     /// Yakalanan monitörün sanal masaüstündeki yeri (fare ve bırakma noktası için).
     pub monitor: Mutex<RECT>,
+    /// İstemcinin bakmak istediği monitör (`pccapture` sırası).
+    pub monitor_index: AtomicUsize,
     /// Yazıcıda bekleyen pano ve dosya baytı.
     queued: AtomicUsize,
     /// Yazıcıda bekleyen ses baytı.
@@ -206,6 +211,7 @@ impl Link {
             stop,
             screen: AtomicU8::new(Screen::Open as u8),
             monitor: Mutex::new(monitor),
+            monitor_index: AtomicUsize::new(0),
             queued: AtomicUsize::new(0),
             audio: AtomicUsize::new(0),
             backlog: AtomicUsize::new(0),
@@ -471,6 +477,7 @@ impl Share {
                     let _ = self.serve().send(Serve::Get(i));
                 }
             }
+            MSG_PC_MONITOR if m.len() >= 2 => self.link.monitor_index.store(m[1] as usize, Ordering::SeqCst),
             MSG_PC_STOP => {
                 self.link.cancelled.fetch_add(1, Ordering::SeqCst);
                 let _ = self.serve().send(Serve::Stop);
@@ -1096,6 +1103,11 @@ fn drop_folder(link: &Link, x: u16, y: u16) -> PathBuf {
     let r = *lock(&link.monitor);
     let at = |n: u16, start: i32, len: i32| start + (n as i64 * (len.max(1) - 1) as i64 / u16::MAX as i64) as i32;
     let pt = POINT { x: at(x, r.left, r.right - r.left), y: at(y, r.top, r.bottom - r.top) };
+    folder_at(pt).unwrap_or_else(util::downloads_dir)
+}
+
+/// Ekrandaki noktada görünen klasör: masaüstü ya da Gezgin penceresinin gösterdiği.
+pub fn folder_at(pt: POINT) -> Option<PathBuf> {
     let (root, class) = unsafe {
         let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
         let mut name = [0u16; 64];
@@ -1103,7 +1115,7 @@ fn drop_folder(link: &Link, x: u16, y: u16) -> PathBuf {
         (root, String::from_utf16_lossy(&name[..n]))
     };
     match class.as_str() {
-        "Progman" | "WorkerW" => util::desktop_dir(),
+        "Progman" | "WorkerW" => Some(util::desktop_dir()),
         "CabinetWClass" => {
             // Gezgin yanıt vermezse beklenmez.
             let (tx, rx) = mpsc::channel();
@@ -1111,9 +1123,9 @@ fn drop_folder(link: &Link, x: u16, y: u16) -> PathBuf {
             std::thread::spawn(move || {
                 let _ = tx.send(unsafe { explorer_folder(HWND(h as _)) });
             });
-            rx.recv_timeout(Duration::from_secs(2)).ok().flatten().unwrap_or_else(util::downloads_dir)
+            rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
         }
-        _ => util::downloads_dir(),
+        _ => None,
     }
 }
 
@@ -1279,6 +1291,8 @@ pub(crate) mod tests {
             assert!(!s.handle(m), "{m:?}");
         }
         assert!(s.handle(&[MSG_GET]) && s.handle(&[MSG_CLIP]) && s.handle(&[MSG_PUT_BEGIN]));
+        assert!(s.handle(&[MSG_PC_MONITOR, 2]) && !s.handle(&[MSG_PC_MONITOR]));
+        assert_eq!(link.monitor_index.load(Ordering::SeqCst), 2);
     }
 
     fn link() -> (Arc<Link>, Receiver<Vec<u8>>) {

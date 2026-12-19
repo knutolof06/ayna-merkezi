@@ -37,7 +37,7 @@ use crate::rdpopts::{self, Link, Options, Screens, Sound};
 use crate::rdp::{self, Pc, Secret};
 use crate::taskbar::{self, Canvas};
 use crate::toast;
-use crate::{clipboard, dragout, keyswitch, mirror, pccapture, screens, wincap};
+use crate::{clipboard, dragout, keyswitch, mirror, pccapture, pchost, rdpdrag, screens, wincap};
 use crate::util::{self, height, width};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakOturum");
@@ -48,6 +48,7 @@ const LCID: u32 = 0x0400;
 const TIMER_STATUS: usize = 1;
 const TIMER_RESIZE: usize = 3;
 const TIMER_PASTE: usize = 4;
+const TIMER_DRAG: usize = 5;
 const STATUS_MS: u32 = 500;
 /// Boyut değişikliği uzak oturuma bu kadar durulunca bildirilir (kaydırıcı sürüklenirken her adımda değil).
 const RESIZE_MS: u32 = 700;
@@ -476,6 +477,8 @@ struct Session {
     /// Denetimin dosya bırakma hedefi yapılmış tam ekran penceresi.
     full_target: isize,
     paste: Option<Paste>,
+    /// Uzaktan buraya sürükleme.
+    drag: rdpdrag::Drag,
     /// Aynasına tıklanarak getirildiği monitör; ikonuna tıklanınca unutulur.
     on: Option<HMONITOR>,
     /// Bağlanınca tam ekrana geçilecek (panelden, bağlantı yokken istendi).
@@ -603,6 +606,18 @@ unsafe fn paste_step(hwnd: HWND) {
             t("Dosyalar uzak panoda: istediğiniz klasörde Ctrl+V'ye basın.", "The files are on the remote clipboard: press Ctrl+V in the folder you want."),
         );
     }
+}
+
+/// Uzak ekrandan dışarı sürükleme (`rdpdrag`): yalnız görünen, bağlı ve panosu açık oturumda.
+unsafe fn drag_step(hwnd: HWND) {
+    let Some(mut drag) = with(hwnd, |s| s.drag) else { return };
+    if rdpdrag::idle(&mut drag) {
+    } else if can_drop(hwnd) && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+        rdpdrag::tick(&mut drag, hwnd, surface(hwnd), !keyswitch::blocked(hwnd));
+    } else {
+        rdpdrag::reset(&mut drag);
+    }
+    with(hwnd, |s| s.drag = drag);
 }
 
 const SINK: dragout::Sink = dragout::Sink { hover: |h, _, _, _, _, _, _| can_drop(h), leave: |_| {}, drop: drop_files };
@@ -910,6 +925,7 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
             again: None,
             full_target: 0,
             paste: None,
+            drag: rdpdrag::Drag::default(),
             on: None,
             want_full: false,
             scale,
@@ -922,8 +938,9 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
     if let Some(Err(e)) = with(hwnd, |s| s.disp.clone()).map(|d| listen(&d, hwnd)) {
         util::log(&format!("Uzak Masaüstü: denetimin olayları dinlenemedi ({:#010x}).", e.code().0));
     }
-    frame::attach(hwnd, frame::Hooks { allowed: corner_allowed, other: is_full_window, full: corner_full, act: corner_act });
+    frame::attach(hwnd, frame::Hooks { allowed: corner_allowed, other: is_full_window, full: corner_full, screen: |_| None, act: corner_act });
     dragout::register_target(hwnd, SINK);
+    SetTimer(hwnd, TIMER_DRAG, rdpdrag::EVERY_MS, None);
     show(hwnd);
     connect(hwnd);
     rdp::sessions_changed();
@@ -989,6 +1006,7 @@ unsafe fn show(hwnd: HWND) {
 unsafe fn hide(hwnd: HWND) {
     frame::dismiss(hwnd);
     mirror::clear(hwnd);
+    pchost::before_hide(hwnd);
     let _ = ShowWindow(hwnd, SW_HIDE);
     set_mini(hwnd, false);
     with(hwnd, |s| s.want_full = false);
@@ -1352,7 +1370,7 @@ fn apply_sound() {
 
 /// Oturum listeden çıkar; önce kendi başvurumuz bırakılır, denetimi pencereyle birlikte ATL bırakır.
 unsafe fn destroy(hwnd: HWND) {
-    let Some(s) = SESSIONS.with(|c| {
+    let Some(mut s) = SESSIONS.with(|c| {
         let mut v = c.try_borrow_mut().ok()?;
         let i = v.iter().position(|s| s.hwnd == hwnd)?;
         Some(v.remove(i))
@@ -1363,9 +1381,10 @@ unsafe fn destroy(hwnd: HWND) {
     mirror::clear(hwnd);
     mirror::reopen(hwnd);
     let _ = RevokeDragDrop(hwnd);
-    for id in [TIMER_STATUS, TIMER_RESIZE, TIMER_PASTE] {
+    for id in [TIMER_STATUS, TIMER_RESIZE, TIMER_PASTE, TIMER_DRAG] {
         let _ = KillTimer(hwnd, id);
     }
+    rdpdrag::reset(&mut s.drag);
     s.fonts.delete();
     drop(s);
     let _ = DestroyWindow(hwnd);
@@ -1488,6 +1507,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             signed_out(hwnd, wp.0 as i32);
             LRESULT(0)
         }
+        rdpdrag::WM_APP_DRAG_FAILED => {
+            rdpdrag::failed(hwnd, lp.0 == 1);
+            LRESULT(0)
+        }
         wincap::WM_APP_CAPTURED => {
             wincap::tell(hwnd);
             LRESULT(0)
@@ -1511,6 +1534,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     resize_session(hwnd);
                 }
                 TIMER_PASTE => paste_step(hwnd),
+                TIMER_DRAG => drag_step(hwnd),
                 _ => {}
             }
             LRESULT(0)
@@ -1658,6 +1682,7 @@ unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
     // Tam ekran ayrı bir penceredir: bırakılmazsa gizle ve kapat onu ekranda bırakırdı.
     let full = leave_full(hwnd);
     match b {
+        frame::Btn::Screen => {}
         frame::Btn::Hide => hide(hwnd),
         frame::Btn::Full if full => {}
         frame::Btn::Full => {

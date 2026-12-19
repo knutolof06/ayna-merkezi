@@ -70,19 +70,24 @@ fn pidl(path: &Path) -> Option<Pidl> {
     (!p.is_null()).then_some(Pidl(p))
 }
 
-/// Aynı klasördeki öğeleri sürükler; fare bırakılınca döner. Bırakıldıysa (iptal değil) true. Kabuk
-/// sürükleme görüntüsünü (simge ve ad) kendisi çizer.
-pub fn drag(hwnd: HWND, items: &[PathBuf]) -> bool {
-    let Some(parent) = items.first().and_then(|p| p.parent()) else { return false };
-    let Some(folder) = pidl(parent) else { return false };
+/// Aynı klasördeki öğelerin Kabuk veri nesnesi.
+pub fn data_object(items: &[PathBuf]) -> Option<IDataObject> {
+    let folder = pidl(items.first()?.parent()?)?;
     let abs: Vec<Pidl> = items.iter().filter_map(|p| pidl(p)).collect();
     if abs.is_empty() {
-        return false;
+        return None;
     }
     unsafe {
         let children: Vec<*const ITEMIDLIST> = abs.iter().map(|p| ILFindLastID(p.0) as *const ITEMIDLIST).collect();
-        let data: windows::core::Result<IDataObject> = SHCreateDataObject(Some(folder.0), Some(&children), None::<&IDataObject>);
-        let Ok(data) = data else { return false };
+        SHCreateDataObject(Some(folder.0), Some(&children), None::<&IDataObject>).ok()
+    }
+}
+
+/// Aynı klasördeki öğeleri sürükler; fare bırakılınca döner. Bırakıldıysa (iptal değil) true. Kabuk
+/// sürükleme görüntüsünü (simge ve ad) kendisi çizer.
+pub fn drag(hwnd: HWND, items: &[PathBuf]) -> bool {
+    let Some(data) = data_object(items) else { return false };
+    unsafe {
         let source: IDropSource = Source.into();
         ACTIVE.with(|a| a.set(true));
         let result = SHDoDragDrop(hwnd, &data, &source, DROPEFFECT_COPY);
@@ -297,7 +302,8 @@ pub fn catch(wait: Duration, found: impl FnOnce(Vec<PathBuf>)) {
     }
 }
 
-unsafe fn pump(wait: Duration) {
+/// İletileri işleyerek en çok `wait` bekler.
+pub unsafe fn pump(wait: Duration) {
     MsgWaitForMultipleObjects(None, false, wait.as_millis() as u32, QS_ALLINPUT);
     let mut msg = MSG::default();
     while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {

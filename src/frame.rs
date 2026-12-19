@@ -51,6 +51,8 @@ const WARM: [f32; 3] = [1.0, 0.95, 0.84];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Btn {
+    /// Uzaktaki sıradaki monitör.
+    Screen,
     Hide,
     Full,
     Close,
@@ -65,7 +67,16 @@ pub struct Hooks {
     pub other: unsafe fn(HWND, HWND) -> bool,
     /// Tam ekranda mı; tam ekran yapılamıyorsa `None` (düğme çıkmaz).
     pub full: fn(HWND) -> Option<bool>,
+    /// Uzakta izlenen monitörün sırası (1'den); tek monitör varsa `None` (düğme çıkmaz).
+    pub screen: fn(HWND) -> Option<u8>,
     pub act: unsafe fn(HWND, Btn),
+}
+
+/// Çıkan düğmeleri belirleyen durum.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct Set {
+    full: Option<bool>,
+    screen: Option<u8>,
 }
 
 /// Ayrı bir tam ekran penceresi olmayanlar için.
@@ -84,7 +95,7 @@ struct Corner {
     visible: bool,
     /// Katman şu an tıklamayı arkasına geçiriyor.
     passing: bool,
-    full: Option<bool>,
+    set: Set,
     vertical: bool,
     hover: Option<Btn>,
     pressed: Option<Btn>,
@@ -97,7 +108,7 @@ struct Drawn {
     x: i32,
     y: i32,
     scale: f32,
-    full: Option<bool>,
+    set: Set,
     vertical: bool,
     /// Işığın (imlecin) katmandaki yeri.
     light: (i32, i32),
@@ -117,16 +128,14 @@ fn with<R>(hwnd: HWND, f: impl FnOnce(&mut Corner) -> R) -> Option<R> {
 // ---------------------------------------------------------------------------------------------
 // Saf hesaplar.
 
-fn buttons(full: Option<bool>) -> Vec<Btn> {
-    match full {
-        Some(_) => vec![Btn::Hide, Btn::Full, Btn::Close],
-        None => vec![Btn::Hide, Btn::Close],
-    }
+fn buttons(set: Set) -> Vec<Btn> {
+    let all = [(Btn::Screen, set.screen.is_some()), (Btn::Hide, true), (Btn::Full, set.full.is_some()), (Btn::Close, true)];
+    all.into_iter().filter(|b| b.1).map(|b| b.0).collect()
 }
 
 /// Düğme şeridinin boyutu ve düğmelerin merkezleri (şeridin sol üstüne göre).
-fn layout(full: Option<bool>, s: f32, vertical: bool) -> (i32, i32, Vec<(Btn, f32, f32)>) {
-    let mut list = buttons(full);
+fn layout(set: Set, s: f32, vertical: bool) -> (i32, i32, Vec<(Btn, f32, f32)>) {
+    let mut list = buttons(set);
     if vertical {
         // Yan kenarda kapat en üstte: köşeye en yakın.
         list.reverse();
@@ -145,8 +154,8 @@ fn layout(full: Option<bool>, s: f32, vertical: bool) -> (i32, i32, Vec<(Btn, f3
 }
 
 /// Şeritteki nokta bir düğmenin üstünde mi.
-fn button_at(full: Option<bool>, s: f32, vertical: bool, x: f32, y: f32) -> Option<Btn> {
-    layout(full, s, vertical).2.into_iter().find(|(_, cx, cy)| (x - cx).hypot(y - cy) <= BUTTON / 2.0 * s).map(|(b, _, _)| b)
+fn button_at(set: Set, s: f32, vertical: bool, x: f32, y: f32) -> Option<Btn> {
+    layout(set, s, vertical).2.into_iter().find(|(_, cx, cy)| (x - cx).hypot(y - cy) <= BUTTON / 2.0 * s).map(|(b, _, _)| b)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -158,17 +167,17 @@ struct Place {
 
 /// Düğmelerin yeri (ekran koordinatı): pencerenin üstünde, sığmazsa sağında, o da olmazsa içeride köşenin altında.
 /// `room`: imlecin gidebildiği alan (monitör; imleç pencerede tutuluyorsa o pencere).
-fn place(r: &RECT, room: &RECT, full: Option<bool>, s: f32, outside: bool) -> Place {
+fn place(r: &RECT, room: &RECT, set: Set, s: f32, outside: bool) -> Place {
     let away = (AWAY * s) as i32;
     let at = |x: i32, y: i32, w: i32, h: i32| RECT { left: x, top: y, right: x + w, bottom: y + h };
     let fits = |b: &RECT| b.left >= room.left && b.top >= room.top && b.right <= room.right && b.bottom <= room.bottom;
-    let (w, h, _) = layout(full, s, false);
+    let (w, h, _) = layout(set, s, false);
     if outside {
         let above = at((r.right - w).max(room.left), r.top - away - h, w, h);
         if fits(&above) {
             return Place { bar: above, vertical: false, inside: false };
         }
-        let (vw, vh, _) = layout(full, s, true);
+        let (vw, vh, _) = layout(set, s, true);
         let beside = at(r.right + away, r.top.max(room.top), vw, vh);
         if fits(&beside) {
             return Place { bar: beside, vertical: true, inside: false };
@@ -243,7 +252,7 @@ pub fn attach(frame: HWND, hooks: Hooks) {
                 level: 0.0,
                 visible: false,
                 passing: true,
-                full: None,
+                set: Set::default(),
                 vertical: false,
                 hover: None,
                 pressed: None,
@@ -308,7 +317,7 @@ unsafe fn monitor_rect(m: HMONITOR) -> RECT {
 }
 
 unsafe fn tick(hwnd: HWND) {
-    let Some((frame, hooks, shown, kept, mut full, pressed)) = with(hwnd, |c| (c.frame, c.hooks, c.visible, c.surface, c.full, c.pressed)) else { return };
+    let Some((frame, hooks, shown, kept, mut set, pressed)) = with(hwnd, |c| (c.frame, c.hooks, c.visible, c.surface, c.set, c.pressed)) else { return };
     if !IsWindowVisible(frame).as_bool() || IsIconic(frame).as_bool() {
         if shown {
             vanish(hwnd);
@@ -353,12 +362,12 @@ unsafe fn tick(hwnd: HWND) {
     let held = [1, 2, 4].iter().any(|b| GetAsyncKeyState(*b) < 0);
     let reach = REACH * s;
     let wanted = |p: &Place| pressed.is_some() || ((!p.inside || on_it) && !held && distance(&p.bar, pt.x, pt.y) < reach);
-    let mut p = place(&r, &room, full, s, own);
+    let mut p = place(&r, &room, set, s, own);
     let allowed = (shown || wanted(&p)) && (hooks.allowed)(frame);
     if allowed {
         // Düğme sayısı yalnız gerekince sorulur: Uzak Masaüstü'nde denetime bir çağrı demek.
-        full = (hooks.full)(frame);
-        p = place(&r, &room, full, s, own);
+        set = Set { full: (hooks.full)(frame), screen: (hooks.screen)(frame) };
+        p = place(&r, &room, set, s, own);
     }
     let near = distance(&p.bar, pt.x, pt.y);
     let target = if !allowed || !wanted(&p) {
@@ -371,9 +380,9 @@ unsafe fn tick(hwnd: HWND) {
     let Some((level, hover)) = with(hwnd, |c| {
         c.surface = surface;
         c.level = ease(c.level, target);
-        c.full = full;
+        c.set = set;
         c.vertical = p.vertical;
-        let on = button_at(full, s, p.vertical, (pt.x - p.bar.left) as f32 + 0.5, (pt.y - p.bar.top) as f32 + 0.5);
+        let on = button_at(set, s, p.vertical, (pt.x - p.bar.left) as f32 + 0.5, (pt.y - p.bar.top) as f32 + 0.5);
         c.hover = on.filter(|_| c.level >= CLICKABLE && target > 0.0);
         (c.level, c.hover)
     }) else {
@@ -392,7 +401,7 @@ unsafe fn tick(hwnd: HWND) {
         x: p.bar.left - halo,
         y: p.bar.top - halo,
         scale: s,
-        full,
+        set,
         vertical: p.vertical,
         light: (pt.x - p.bar.left + halo, pt.y - p.bar.top + halo),
         level,
@@ -420,6 +429,17 @@ unsafe fn tick(hwnd: HWND) {
     set_period(hwnd, if changed { GLOW_MS } else { NEAR_MS });
 }
 
+/// Yedi parçalı rakam (merkeze göre; `w`, `h` yarı boyut).
+fn digit_sdf(n: u8, x: f32, y: f32, w: f32, h: f32) -> f32 {
+    // Üst, sağ üst, sağ alt, alt, sol alt, sol üst, orta.
+    const PARTS: [u8; 10] = [0b0111111, 0b0000110, 0b1011011, 0b1001111, 0b1100110, 0b1101101, 0b1111101, 0b0000111, 0b1111111, 0b1101111];
+    let lines = [((-w, -h), (w, -h)), ((w, -h), (w, 0.0)), ((w, 0.0), (w, h)), ((-w, h), (w, h)), ((-w, 0.0), (-w, h)), ((-w, -h), (-w, 0.0)), ((-w, 0.0), (w, 0.0))];
+    let on = PARTS.get(n as usize).copied().unwrap_or(0);
+    // 1 ortalanır.
+    let x = if n == 1 { x + w } else { x };
+    lines.iter().enumerate().filter(|(i, _)| on & (1 << i) != 0).map(|(_, (a, b))| segment_sdf(x, y, *a, *b)).fold(f32::MAX, f32::min)
+}
+
 /// Katmanın resmi: ışık ve aydınlattığı düğmeler.
 fn render(d: &Drawn, w: i32, h: i32) -> Vec<u32> {
     let s = d.scale;
@@ -434,7 +454,7 @@ fn render(d: &Drawn, w: i32, h: i32) -> Vec<u32> {
         let edge = x.min(y).min(wf - x).min(hf - y) / halo.max(1.0);
         glow((x - lx).hypot(y - ly), spot * 0.8) * edge.clamp(0.0, 1.0)
     });
-    for (b, bx, by) in layout(d.full, s, d.vertical).2 {
+    for (b, bx, by) in layout(d.set, s, d.vertical).2 {
         let (cx, cy) = (bx + halo, by + halo);
         let hot = d.hover == Some(b);
         // Noktanın aydınlığı: üstünde durulan düğme tümüyle, ötekiler ışığa uzaklıklarınca.
@@ -460,12 +480,18 @@ fn render(d: &Drawn, w: i32, h: i32) -> Vec<u32> {
         let line = 1.5 * s;
         let k = 4.4 * s;
         let glyph = |x: f32, y: f32| match b {
+            Btn::Screen => {
+                // Monitör, ayağı ve içinde sırası.
+                let case = round_rect_sdf(x, y, cx, cy - 1.2 * s, 8.0 * s, 6.2 * s, 1.6 * s).abs() - line * 0.4;
+                let foot = segment_sdf(x, y, (cx - 3.4 * s, cy + 7.8 * s), (cx + 3.4 * s, cy + 7.8 * s)) - line * 0.4;
+                fill(case.min(foot).min(digit_sdf(d.set.screen.unwrap_or(0), x - cx, y - cy + 1.2 * s, 1.7 * s, 3.1 * s) - line * 0.36))
+            }
             Btn::Hide => fill(segment_sdf(x, y, (cx - 5.0 * s, cy), (cx + 5.0 * s, cy)) - line / 2.0),
             Btn::Close => {
                 let (p, q) = (segment_sdf(x, y, (cx - k, cy - k), (cx + k, cy + k)), segment_sdf(x, y, (cx - k, cy + k), (cx + k, cy - k)));
                 fill(p.min(q) - line / 2.0)
             }
-            Btn::Full if d.full == Some(true) => {
+            Btn::Full if d.set.full == Some(true) => {
                 // Pencereye dön: öndeki küçük kare ve arkasındakinin görünen iki kenarı.
                 let (k, o) = (3.6 * s, 1.6 * s);
                 let front = fill(round_rect_sdf(x, y, cx - o, cy + o, k, k, 1.0 * s).abs() - line * 0.45);
@@ -486,7 +512,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         with(hwnd, |c| {
             let s = util::scale(c.frame);
             let halo = (HALO * s) as i32;
-            button_at(c.full, s, c.vertical, (x - halo) as f32 + 0.5, (y - halo) as f32 + 0.5)
+            button_at(c.set, s, c.vertical, (x - halo) as f32 + 0.5, (y - halo) as f32 + 0.5)
         })
         .flatten()
     };
@@ -512,7 +538,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let now = at();
             if let Some(b) = pressed.filter(|_| pressed == now) {
                 let target = with(hwnd, |c| (c.frame, c.hooks));
-                vanish(hwnd);
+                // Monitör değiştirirken düğmeler yerinde kalır: art arda basılabilir.
+                if b != Btn::Screen {
+                    vanish(hwnd);
+                }
                 if let Some((frame, hooks)) = target {
                     (hooks.act)(frame, b);
                 }
@@ -540,6 +569,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 mod tests {
     use super::*;
 
+    const THREE: Set = Set { full: Some(false), screen: None };
     const MONITOR: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
 
     fn apart(a: &RECT, b: &RECT) -> bool {
@@ -550,14 +580,14 @@ mod tests {
     fn buttons_sit_outside_the_screen_when_there_is_room() {
         for s in [1.0f32, 1.25, 1.5, 2.0] {
             let r = RECT { left: 300, top: 200, right: 1500, bottom: 1030 };
-            let p = place(&r, &MONITOR, Some(false), s, true);
+            let p = place(&r, &MONITOR, THREE, s, true);
             assert!(!p.inside && !p.vertical && apart(&p.bar, &r));
             // Sağ kenarla hizalı, hemen üstünde.
             assert_eq!(p.bar.right, r.right);
             assert!(r.top - p.bar.bottom >= 0 && r.top - p.bar.bottom <= (AWAY * s).ceil() as i32);
             // Üstte yer yoksa sağda, dikey.
             let tall = RECT { left: 300, top: 10, right: 1500, bottom: 1030 };
-            let p = place(&tall, &MONITOR, Some(false), s, true);
+            let p = place(&tall, &MONITOR, THREE, s, true);
             assert!(!p.inside && p.vertical && apart(&p.bar, &tall));
         }
     }
@@ -565,16 +595,16 @@ mod tests {
     #[test]
     fn a_screen_that_fills_the_monitor_keeps_them_inside() {
         for s in [1.0f32, 1.5, 2.0] {
-            let p = place(&MONITOR, &MONITOR, Some(true), s, true);
+            let p = place(&MONITOR, &MONITOR, Set { full: Some(true), screen: Some(2) }, s, true);
             assert!(p.inside && !apart(&p.bar, &MONITOR));
             // Uzaktaki tam ekran pencerenin başlık düğmeleri (32 birim) örtülmez.
             assert!(p.bar.top >= (32.0 * s) as i32);
         }
         // Geçiş tuşuyla imleç pencerede tutuluyor: dışarıya gidemez, düğmeler içeride.
         let r = RECT { left: 300, top: 200, right: 1500, bottom: 1030 };
-        assert!(place(&r, &r, Some(false), 1.0, true).inside);
+        assert!(place(&r, &r, THREE, 1.0, true).inside);
         // Denetimin ayrı tam ekranında hep içeride.
-        assert!(place(&r, &MONITOR, None, 1.0, false).inside);
+        assert!(place(&r, &MONITOR, Set::default(), 1.0, false).inside);
     }
 
     #[test]
@@ -620,14 +650,14 @@ mod tests {
     #[test]
     fn hits_the_drawn_buttons() {
         for vertical in [false, true] {
-            for full in [None, Some(false), Some(true)] {
-                let (w, h, list) = layout(full, 1.5, vertical);
-                assert_eq!(list.len(), buttons(full).len());
+            for set in [Set::default(), THREE, Set { full: Some(true), screen: Some(3) }] {
+                let (w, h, list) = layout(set, 1.5, vertical);
+                assert_eq!(list.len(), 2 + usize::from(set.full.is_some()) + usize::from(set.screen.is_some()));
                 for (b, cx, cy) in list {
-                    assert_eq!(button_at(full, 1.5, vertical, cx, cy), Some(b));
+                    assert_eq!(button_at(set, 1.5, vertical, cx, cy), Some(b));
                     assert!(cx > 0.0 && cy > 0.0 && cx < w as f32 && cy < h as f32);
                 }
-                assert_eq!(button_at(full, 1.5, vertical, 0.0, 0.0), None);
+                assert_eq!(button_at(set, 1.5, vertical, 0.0, 0.0), None);
             }
         }
     }
@@ -640,15 +670,16 @@ mod tests {
         let dir = std::path::PathBuf::from(std::env::var("AYNA_ONIZLEME").expect("AYNA_ONIZLEME"));
         let s = 2.0;
         let halo = (HALO * s) as i32;
-        let (bw, bh, at) = layout(Some(false), s, false);
+        let set = Set { full: Some(false), screen: Some(2) };
+        let (bw, bh, at) = layout(set, s, false);
         let (w, h) = (bw + 2 * halo, bh + 2 * halo);
         let bar = RECT { left: halo, top: halo, right: halo + bw, bottom: halo + bh };
         let close = at.iter().find(|b| b.0 == Btn::Close).unwrap();
         let spots = [(-90, h + 30), (-40, h - 30), (30, h - 40), (halo + bw / 3, halo + bh + 30), (close.1 as i32 + halo, close.2 as i32 + halo)];
         for (n, light) in spots.into_iter().enumerate() {
             let level = glow(distance(&bar, light.0, light.1), REACH * s);
-            let hover = button_at(Some(false), s, false, (light.0 - halo) as f32, (light.1 - halo) as f32);
-            let d = Drawn { x: 0, y: 0, scale: s, full: Some(false), vertical: false, light, level, hover, pressed: None };
+            let hover = button_at(set, s, false, (light.0 - halo) as f32, (light.1 - halo) as f32);
+            let d = Drawn { x: 0, y: 0, scale: s, set, vertical: false, light, level, hover, pressed: None };
             let began = std::time::Instant::now();
             let px = render(&d, w, h);
             println!("{n}: ışık {light:?}, şiddet {level:.2}, {hover:?}, çizim {:?}", began.elapsed());

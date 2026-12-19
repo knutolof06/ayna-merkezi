@@ -166,7 +166,7 @@ unsafe fn create(s: &Source, monitor: HMONITOR, info: &MONITORINFO) -> Option<HW
     MIRRORS.with(|c| {
         c.borrow_mut().push(Mirror { frame: s.frame, hwnd, monitor, surface: s.surface, thumb, place: RECT::default(), picture: RECT::default(), bring: s.bring })
     });
-    frame::attach(hwnd, frame::Hooks { allowed: |_| true, other: frame::no_other, full: |_| None, act: |h, _| close(h) });
+    frame::attach(hwnd, frame::Hooks { allowed: |_| true, other: frame::no_other, full: |_| None, screen: |_| None, act: |h, _| close(h) });
     Some(hwnd)
 }
 

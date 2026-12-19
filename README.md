@@ -103,7 +103,7 @@ The **Remote Desktop** icon opens a list of your RDP machines.
 - **Wake it up:** once Ayna has seen a machine online it remembers its network address and can wake it with Wake-on-LAN.
 - **Connect:** the session opens in Ayna's own window at the bottom middle of the screen, like the Mac window, and follows the same size setting. Three round buttons (hide, full screen, close) wait unseen just outside its top-right corner: bring the pointer near and it lights them up like a torch. In full screen they light up inside. Right-click the account's icon for the same panel as the Mac's: size, sound, full screen, mini window. Windows' own Remote Desktop window is still there as a fallback.
 - **Picture your way:** the same panel has *Display and features*: fit the window or a fixed resolution up to 4K, scale, colour depth, connection speed, where the sound plays, microphone and clipboard. With several monitors, duplicate the same screen on each of them or spread the remote desktop over all of them.
-- **Files:** drop files on the window and Ayna pastes them where you dropped them, by clicking there and pressing Ctrl+V. To bring files back, press Ctrl+C there and Ctrl+V here.
+- **Files:** drop files on the window and Ayna pastes them where you dropped them, by clicking there and pressing Ctrl+V. To bring files back, drag them out through the gate that appears beside the window and drop them in any folder, or press Ctrl+C there and Ctrl+V here.
 - **Screenshot, recording and the last 30 seconds**, full screen and mini window with the same Ctrl+Alt shortcuts as the Mac: they act on the screen in front.
 - **Switch key:** give any Remote Desktop or Windows screen its own key. The mouse stays on this PC until you press it, and the same key brings you back.
 
@@ -114,7 +114,7 @@ The target PC needs Remote Desktop turned on (Windows Pro, Enterprise or Server)
 Open another Windows PC on the same network the way you open the Mac. Windows Home works too, and the screen of the PC you are viewing stays on.
 
 - **Share:** on that PC turn on *Settings → Share this computer* (off by default) and read its 9-digit code.
-- **Connect:** here, add it under *Settings → Windows computers*. It gets its own taskbar icon, window, size and mini window.
+- **Connect:** here, add it under *Settings → Windows computers*. It gets its own taskbar icon, window, size and mini window. If it has several monitors, the numbered screen button above the window moves to the next one.
 - **You stay in charge:** a new device shows the same 6-digit code on both screens. After that the shared PC asks every time, unless you tick *Trust this device*.
 - **Always visible:** while someone is watching, a small pill at the top says who, and a tray icon by the clock ends the session. No pill, no session.
 - **Lock it any time:** locking the shared PC or a UAC prompt pauses the picture and all input; the viewer is told why.

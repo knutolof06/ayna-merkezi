@@ -312,6 +312,8 @@ struct Shared {
     /// Yalnız `Kind::Pc`: karşıdaki ekranın durumu (`pchost::Screen`), bekleyen ipucu (0 yok) ve bu denemede kayıtlı
     /// eşleşme anahtarı var mı.
     pc_screen: AtomicU8,
+    /// Windows bilgisayarın izlenen monitörü ve monitör sayısı.
+    pc_monitors: Mutex<(u8, u8)>,
     pc_notice: AtomicU8,
     pc_known: AtomicBool,
     /// Yalnız `Kind::Pc`: ses, pano, dosyalar.
@@ -467,6 +469,7 @@ impl Mac {
                 more: Default::default(),
                 kind,
                 pc_screen: AtomicU8::new(0),
+                pc_monitors: Mutex::new((0, 1)),
                 pc_notice: AtomicU8::new(0),
                 pc_known: AtomicBool::new(false),
                 pc: Default::default(),
@@ -896,6 +899,24 @@ impl Mac {
     /// Windows bilgisayarın ekran durumu: kilitliyken görüntü gelmez, bağlantı sürer.
     pub fn pc_screen(&self) -> crate::pchost::Screen {
         crate::pchost::Screen::from_code(self.shared.pc_screen.load(Ordering::SeqCst))
+    }
+
+    /// Windows bilgisayarda izlenen monitör (0'dan) ve monitör sayısı.
+    pub fn pc_monitors(&self) -> (u8, u8) {
+        *self.shared.pc_monitors.lock().unwrap()
+    }
+
+    /// Sıradaki monitöre geçer; tek monitör varsa `None`.
+    pub fn pc_next_monitor(&self) -> Option<(u8, u8)> {
+        let (on, count) = self.pc_monitors();
+        if count < 2 {
+            return None;
+        }
+        let next = (on + 1) % count;
+        self.send(vec![crate::pcshare::MSG_PC_MONITOR, next]);
+        // Yanıt beklenmeden: art arda basılınca ilerlesin (sunucu gerçekte izlenene göre düzeltir).
+        *self.shared.pc_monitors.lock().unwrap() = (next, count);
+        Some((next, count))
     }
 
     /// Windows bilgisayardan gelen, gösterilmemiş ipucu (`pchost::NOTICE_*`).
@@ -1399,6 +1420,7 @@ fn session(code: &str, shared: &Arc<Shared>, attempt: u32, notify: isize) -> Res
         pc::session_opened(shared);
         shared.pc_known.store(key.is_some(), Ordering::SeqCst);
         shared.pc_screen.store(0, Ordering::SeqCst);
+        *shared.pc_monitors.lock().unwrap() = (0, 1);
         shared.pc_notice.store(0, Ordering::SeqCst);
     }
     let proof = match &key {
@@ -1707,6 +1729,7 @@ fn run_session(
             MSG_PC_STATE if !mac => {
                 match plain[1..] {
                     [crate::pchost::PC_SCREEN, v, ..] => shared.pc_screen.store(v, Ordering::SeqCst),
+                    [crate::pchost::PC_MONITORS, on, count, ..] => *shared.pc_monitors.lock().unwrap() = (on, count),
                     [crate::pchost::PC_NOTICE, v, ..] => shared.pc_notice.store(v, Ordering::SeqCst),
                     [crate::pcshare::PC_CAPS, v, ..] => pc::set_caps(shared, v),
                     // Daha yeni bir sürümün iletisi.

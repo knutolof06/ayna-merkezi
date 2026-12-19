@@ -221,8 +221,16 @@ yine de DPI testleri eklendi.
   (Esc + kopyala) pencere taşımayı bozar. Olası yol: uzak oturumda da çalışan Ayna + sanal kanal (yapılmadı, öneri).
 - "Bağlandığım bilgisayardan bu bilgisayara sürükleyemiyorum": Windows'tan Windows'a eklendi (0x23/0x30, `dragout::catch`).
 
+## v52 sonrası (2026-12-19)
+- "Bağlandığım Windows bilgisayarı kilitlendi": yeniden üretme: uzaktan o bilgisayarın Mac simgesine tıkla, sonra alta al.
+  Açıklama (kasanın günlüğüyle kanıtlanmadı): gizlenen pencerenin yerine, izlenmeyen monitördeki bir yönetici penceresi öne
+  geçiyor, UIPI bütün SendInput'u engelliyor. `pchost::before_hide` önler, `pass_front` kurtarır ve günlüğe yazar.
+  Yine olursa kasanın günlüğünde "öndeki yönetici penceresi" satırına bak.
+- "Kasada birden çok ekran var": pencerenin üstünde numaralı ekran düğmesi (0x52, `PC_MONITORS`).
+- "RDP'den sürüklemeyi sunucuda Ayna olmadan yap": `rdpdrag.rs` (kapı → Esc + Ctrl+Insert → ortak pano → bırakılan klasör).
+
 ## Sonraki Adım
-v50 yayında; "v50 sonrası" maddeleri yerelde, push onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
+v52 yayında; "v52 sonrası" maddeleri yerelde, push onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
 RDP tam ekranında köşe düğmeleri ve perde, RDP mini pencere, sabit çözünürlükte ölçekleme, RDP'ye dosya bırakma, geçiş
 tuşları, gösterge/simge/kart, gerçek kilit ve UAC, iki gerçek bilgisayar arasında ses/pano/dosya.
 Bilinen küçükler: RDP/Windows kayıtları sessiz; 25 MB üstü dosya yalnız Ctrl+V ile; kapalı ekran mini açılırken bir an büyük.

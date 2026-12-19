@@ -39,6 +39,7 @@ mod pcshare;
 mod pcview;
 mod panel;
 mod rdp;
+mod rdpdrag;
 mod rdpopts;
 mod rdpview;
 mod record;
