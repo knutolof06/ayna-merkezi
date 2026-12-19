@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod account;
 mod actions;
 mod appview;
 mod audio;
@@ -29,6 +30,7 @@ mod overlay;
 mod pccapture;
 mod pchost;
 mod pcview;
+mod panel;
 mod rdp;
 mod rdpview;
 mod record;

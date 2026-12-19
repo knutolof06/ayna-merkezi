@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use windows::core::Result;
+use windows::core::{Interface, Result, GUID};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
 
@@ -22,6 +22,13 @@ const LIMIT: usize = RATE * 2 * 180 / 1000;
 const DEVICE: u32 = (RATE * 25 / 1000) as u32;
 /// Bu kadar süre ses gelmezse aygıt bırakılır (açık ses akışı bilgisayarın uyumasını engeller).
 const IDLE: Duration = Duration::from_secs(3);
+
+/// Ayna'nın kendi çaldığı sesin oturumu. Uzak Masaüstü denetimi sesini bu süreçte, başka bir oturumda çalar: o
+/// susturulunca (`remote`) Mac'in sesi etkilenmez.
+const SESSION: GUID = GUID::from_u128(0x6d1f0a52_8c3e_4b7a_9f24_51c7e0a9b3d6);
+/// Uzak Masaüstü sesinin oturumu ilk seste doğar ve Windows'un hatırladığı susturmayla gelebilir: bağlıyken bu
+/// aralıkla denetlenir.
+const REMOTE_CHECK: Duration = Duration::from_secs(2);
 
 struct Shared {
     queue: Mutex<VecDeque<i16>>,
@@ -122,7 +129,7 @@ unsafe fn play(s: &Shared) -> Result<()> {
         600_000,
         0,
         &format(2),
-        None,
+        Some(&SESSION),
     )?;
     let size = client.GetBufferSize()?;
     let target = DEVICE.min(size);
@@ -253,6 +260,83 @@ unsafe fn capture(stop: &AtomicBool, send: &impl Fn(Vec<u8>)) -> Result<()> {
     result
 }
 
+// ---------------------------------------------------------------------------------------------
+// Uzak Masaüstü sesini susturma (bu bilgisayarda; uzak oturumun ses ayarı bağlıyken değişmez).
+
+struct Remote {
+    /// Bağlı oturum var mı ve sesi kapalı mı.
+    state: Mutex<(bool, bool)>,
+    wake: Condvar,
+}
+
+static REMOTE: Remote = Remote { state: Mutex::new((false, false)), wake: Condvar::new() };
+static REMOTE_THREAD: std::sync::Once = std::sync::Once::new();
+
+/// Uzak Masaüstü'nün durumu: bağlı oturum varken sesi istenen hâlde tutulur.
+pub fn remote(connected: bool, muted: bool) {
+    *REMOTE.state.lock().unwrap() = (connected, muted);
+    REMOTE.wake.notify_one();
+    if connected {
+        REMOTE_THREAD.call_once(|| {
+            std::thread::spawn(|| {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                loop {
+                    let (connected, muted) = *REMOTE.state.lock().unwrap();
+                    if connected {
+                        // Ses aygıtı yoksa hata verir: sonraki turda yeniden denenir.
+                        let _ = unsafe { mute_others(muted) };
+                    }
+                    let state = REMOTE.state.lock().unwrap();
+                    if *state != (connected, muted) {
+                        continue;
+                    }
+                    if connected {
+                        drop(REMOTE.wake.wait_timeout(state, REMOTE_CHECK).unwrap());
+                    } else {
+                        drop(REMOTE.wake.wait(state).unwrap());
+                    }
+                }
+            });
+        });
+    }
+}
+
+/// Bu sürecin, Ayna'nın kendi sesi dışındaki ses oturumları.
+unsafe fn other_sessions() -> Result<Vec<ISimpleAudioVolume>> {
+    let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    let manager: IAudioSessionManager2 = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+    let list = manager.GetSessionEnumerator()?;
+    let own = format!("{SESSION:?}").to_uppercase();
+    let mut out = Vec::new();
+    for i in 0..list.GetCount()? {
+        let Ok(control) = list.GetSession(i).and_then(|c| c.cast::<IAudioSessionControl2>()) else { continue };
+        if control.GetProcessId().ok() != Some(std::process::id()) {
+            continue;
+        }
+        let id = control.GetSessionIdentifier().ok().filter(|p| !p.is_null()).map(|p| {
+            let s = p.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(p.0 as _));
+            s
+        });
+        if id.is_some_and(|id| !id.to_uppercase().contains(&own)) {
+            out.extend(control.cast().ok());
+        }
+    }
+    Ok(out)
+}
+
+unsafe fn mute_others(on: bool) -> Result<()> {
+    for v in other_sessions()? {
+        // Biri hata verirse (o sırada kapandı) ötekiler atlanmasın.
+        if v.GetMute().is_ok_and(|m| m.as_bool() != on) {
+            let _ = v.SetMute(on, std::ptr::null());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +372,40 @@ mod tests {
         assert!(out.shared.queue.lock().unwrap().len() < LIMIT, "ses aygıtı kuyruğu boşaltmadı");
         std::thread::sleep(Duration::from_millis(300));
         assert!(out.shared.queue.lock().unwrap().len() < START, "kuyruk boşalmadı");
+    }
+
+    /// Elle (ses aygıtı ister, yalnız sessizlik çalar):
+    /// `cargo test --release --locked remote_mute_leaves_our_sound -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn remote_mute_leaves_our_sound() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            // Ayna'nın sesi: kendi oturumunda.
+            let ours = Output::new();
+            let feed = || ours.push(&vec![0u8; START * 2 + 4096]);
+            feed();
+            // Uzak Masaüstü denetimi gibi: sürecin varsayılan oturumunda ikinci bir akış.
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            let device = devices.GetDefaultAudioEndpoint(eRender, eConsole).unwrap();
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 600_000, 0, &format(2), None).unwrap();
+            client.Start().unwrap();
+            let own: IAudioSessionManager = device.Activate(CLSCTX_ALL, None).unwrap();
+            let own = own.GetSimpleAudioVolume(Some(&SESSION), 0).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            feed();
+            assert!(!own.GetMute().unwrap().as_bool());
+            let began = Instant::now();
+            mute_others(true).unwrap();
+            println!("susturma {:?}", began.elapsed());
+            let others = other_sessions().unwrap();
+            println!("başka oturum: {}", others.len());
+            assert!(!others.is_empty() && others.iter().all(|v| v.GetMute().unwrap().as_bool()));
+            assert!(!own.GetMute().unwrap().as_bool(), "Ayna'nın kendi sesi de sustu");
+            mute_others(false).unwrap();
+            assert!(other_sessions().unwrap().iter().all(|v| !v.GetMute().unwrap().as_bool()));
+            client.Stop().unwrap();
+        }
     }
 }

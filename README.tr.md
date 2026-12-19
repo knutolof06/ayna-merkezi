@@ -101,7 +101,7 @@
 - **Ağı tarayın:** Ayna yerel ağınızda Uzak Masaüstü bağlantı noktasından yanıt veren makineleri arar ve eklemeyi önerir.
 - **Canlı durum:** makine yanıt veriyorsa yeşil, vermiyorsa gri nokta.
 - **Uyandırın:** Ayna bir makineyi bir kez açık gördüğünde ağ adresini hatırlar ve onu Wake-on-LAN ile uyandırabilir.
-- **Bağlanın:** oturum Ayna'nın kendi penceresinde, Mac penceresi gibi ekranın alt ortasında açılır ve aynı boyut ayarını izler. İmleci sağ üst köşeye götürünce üç yuvarlak düğme belirir: gizle, tam ekran ve kapat. Windows'un kendi Uzak Masaüstü penceresi yedek olarak durur.
+- **Bağlanın:** oturum Ayna'nın kendi penceresinde, Mac penceresi gibi ekranın alt ortasında açılır ve aynı boyut ayarını izler. İmleci sağ üst köşeye götürünce üç yuvarlak düğme belirir: gizle, tam ekran ve kapat. Hesabın simgesine sağ tıklayınca Mac'inkiyle aynı panel açılır: boyut, ses, tam ekran, mini pencere. Windows'un kendi Uzak Masaüstü penceresi yedek olarak durur.
 
 Hedef bilgisayarda Uzak Masaüstü açık olmalıdır (Windows Pro, Enterprise ya da Server).
 

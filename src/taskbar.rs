@@ -28,6 +28,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_HOVER, TM
 
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::account;
 use crate::badge;
 use crate::i18n::t;
 use crate::util;
@@ -303,7 +304,7 @@ pub fn set_enabled(device: Device, on: bool) {
 
 /// Windows bilgisayar ikonları: ana anahtar, (kod, ad) ve gizlenen bilgisayarlar.
 pub fn set_pcs(on: bool, accounts: Vec<(String, String)>, hidden: Vec<String>) {
-    let badges = badges(&accounts, badge::pc_id);
+    let badges = badges(&accounts, account::pc_id);
     PCS.with(|r| {
         if let Ok(mut r) = r.try_borrow_mut() {
             *r = RdpIcons { on, accounts, badges, hidden };
@@ -314,7 +315,7 @@ pub fn set_pcs(on: bool, accounts: Vec<(String, String)>, hidden: Vec<String>) {
 
 /// Uzak Masaüstü ikonları: ana anahtar, hesaplar (anahtar, ad; listedeki sırayla) ve gizlenen hesaplar.
 pub fn set_rdp(on: bool, accounts: Vec<(String, String)>, hidden: Vec<String>) {
-    let badges = badges(&accounts, badge::rdp_id);
+    let badges = badges(&accounts, account::rdp_id);
     RDP.with(|r| {
         if let Ok(mut r) = r.try_borrow_mut() {
             *r = RdpIcons { on, accounts, badges, hidden };
@@ -619,24 +620,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_RBUTTONUP => {
             hide_tip();
-            // Mac ikonunda sağ tık boyut penceresini açar (menü onun "Ayna" bağlantısında); hesap ikonunda
-            // hesabın menüsü; ekleme ikonunda küçük bir menü.
+            // Ekran ikonunda ortak panel (bütün ekranlarda aynı); ekleme ikonunda küçük bir menü.
             match with(hwnd, |i| (i.device.clone(), i.tray)) {
-                Some((Device::Mac, tray)) => {
-                    set_anchor(&Device::Mac, tray);
-                    let _ = PostMessageW(mac_target(), crate::macview::WM_APP_SIZER, WPARAM(0), LPARAM(0));
-                }
-                Some((device @ Device::Rdp(_), tray)) => {
+                Some((device @ (Device::Mac | Device::Rdp(_) | Device::Pc(_)), tray)) => {
                     set_anchor(&device, tray);
-                    if let Device::Rdp(key) = device {
-                        crate::rdp::account_menu(hwnd, &key, crate::rdp::MenuFrom::Taskbar);
-                    }
-                }
-                Some((device @ Device::Pc(_), tray)) => {
-                    set_anchor(&device, tray);
-                    if let Device::Pc(code) = device {
-                        crate::pcview::account_menu(hwnd, &code, crate::rdp::MenuFrom::Taskbar);
-                    }
+                    crate::panel::show(&device);
                 }
                 _ => show_menu(hwnd),
             }

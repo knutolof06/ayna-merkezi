@@ -101,7 +101,7 @@ El icono de **Escritorio remoto** abre una lista de sus equipos RDP.
 - **Escanear la red:** Ayna busca en su red local equipos que respondan en el puerto de Escritorio remoto y le propone agregarlos.
 - **Estado en directo:** un punto verde cuando un equipo responde, gris cuando no.
 - **Despertarlo:** en cuanto Ayna ha visto un equipo en línea, recuerda su dirección de red y puede despertarlo con Wake-on-LAN.
-- **Conéctese:** la sesión se abre en la propia ventana de Ayna, en la parte inferior central de la pantalla como la ventana del Mac, y sigue el mismo ajuste de tamaño. Al llevar el puntero a la esquina superior derecha aparecen tres botones redondos: ocultar, pantalla completa y cerrar. La ventana de Escritorio remoto de Windows sigue ahí como respaldo.
+- **Conéctese:** la sesión se abre en la propia ventana de Ayna, en la parte inferior central de la pantalla como la ventana del Mac, y sigue el mismo ajuste de tamaño. Al llevar el puntero a la esquina superior derecha aparecen tres botones redondos: ocultar, pantalla completa y cerrar. Con clic derecho en el icono de la cuenta se abre el mismo panel que el del Mac: tamaño, sonido, pantalla completa y miniventana. La ventana de Escritorio remoto de Windows sigue ahí como respaldo.
 
 El PC de destino necesita tener activado Escritorio remoto (Windows Pro, Enterprise o Server).
 

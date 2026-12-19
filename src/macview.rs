@@ -4,7 +4,7 @@
 //! Bağlı değilken içinde kod yazma ekranı; ilk eşleşmede Mac'te onay beklenirken iki ekranda aynı
 //! görünmesi gereken 6 haneli doğrulama kodu; bağlıyken Mac'in görüntüsü. Fare ve klavye Mac'e
 //! gider. Pencere gizlenince bağlantı açık kalır (yalnız görüntü durur); koparsa kendiliğinden
-//! yeniden bağlanır. Mac ikonuna sağ tık boyut penceresini açar.
+//! yeniden bağlanır. Mac ikonuna sağ tık ortak paneli açar (`panel`).
 
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
@@ -38,12 +38,13 @@ use crate::ghost;
 use crate::history;
 use crate::gst::{self, Player};
 use crate::toast;
-use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, slider, text, to_rect, Fonts};
+use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, text, to_rect, Fonts};
 use crate::launcher;
 use crate::mac::{self, Mac, State};
 use crate::macextra::{self, Power};
 use crate::macscreens;
 use crate::overlay;
+use crate::panel;
 use crate::taskbar::{self, draw_mac, Canvas, Device, WM_APP_DISCONNECT, WM_APP_PLACE, WM_APP_SHOW, WM_APP_TOGGLE};
 use crate::tray;
 use crate::util::{self, height, width};
@@ -51,9 +52,6 @@ use crate::wol;
 
 pub const CLASS: PCWSTR = w!("iPhoneAyna.Mac");
 pub const VIDEO_CLASS: PCWSTR = w!("iPhoneAyna.MacGoruntu");
-const SIZER_CLASS: PCWSTR = w!("iPhoneAyna.MacBoyut");
-/// Mac ikonuna sağ tık: boyut penceresi.
-pub const WM_APP_SIZER: u32 = WM_APP + 25;
 /// Kod alanında Enter.
 const WM_APP_GO: u32 = WM_APP + 26;
 /// Uygulamanın içinden açılış (Ayarlar düğmesi): ikon tıklaması değil, hep asıl pencere.
@@ -68,12 +66,12 @@ const EDIT_ID: usize = 100;
 const ENABLED_SETTING: PCWSTR = w!("MacAcik");
 const SIZE_SETTING: PCWSTR = w!("MacBoyutYuzde");
 const SIZE_DEFAULT: u32 = 70;
-const SIZE_MIN: u32 = 30;
-const SIZE_MAX: u32 = 100;
+pub const SIZE_MIN: u32 = 30;
+pub const SIZE_MAX: u32 = 100;
 /// Ekran boyutu gelene dek kullanılan oran (Mac ekranları çoğunlukla 16:10).
 const DEFAULT_ASPECT: f32 = 16.0 / 10.0;
 /// Çalışma alanı kenar boşluğu (96 DPI'da piksel).
-const MARGIN: f32 = 10.0;
+pub const MARGIN: f32 = 10.0;
 
 /// Pencerenin görünüşü.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -169,7 +167,6 @@ thread_local! {
     static HWND_CELL: Cell<isize> = const { Cell::new(0) };
     static EDIT_PREV: Cell<isize> = const { Cell::new(0) };
     static EDIT_BRUSH: Cell<isize> = const { Cell::new(0) };
-    static SIZER: RefCell<Option<Sizer>> = const { RefCell::new(None) };
 }
 
 fn with<R>(f: impl FnOnce(&mut View) -> R) -> Option<R> {
@@ -731,7 +728,7 @@ pub fn set_enabled(on: bool) {
         with(|v| v.unlock_pointer());
         disconnect();
         unsafe { hide(main_hwnd()) }
-        hide_sizer();
+        panel::hide();
     }
 }
 
@@ -769,7 +766,11 @@ pub fn open() {
 }
 
 pub fn size_percent() -> u32 {
-    util::read_setting(SIZE_SETTING).unwrap_or(SIZE_DEFAULT).clamp(SIZE_MIN, SIZE_MAX)
+    clamp_size(util::read_setting(SIZE_SETTING).unwrap_or(SIZE_DEFAULT))
+}
+
+pub fn clamp_size(pct: u32) -> u32 {
+    pct.clamp(SIZE_MIN, SIZE_MAX)
 }
 
 fn saved_code() -> Option<String> {
@@ -978,7 +979,7 @@ fn refresh(hwnd: HWND) {
 
 /// Pencere açılmadan: eşleşilmiş bir Mac varsa ve bağlı değilse hemen bağlanılır, görüntü başlar.
 unsafe fn prepare() {
-    hide_sizer();
+    panel::hide();
     with(|v| {
         if matches!(v.mac.state(), State::Idle | State::Failed(_)) {
             v.start_connecting(Feature::AutoWake.on());
@@ -1041,10 +1042,8 @@ unsafe fn place(hwnd: HWND) {
         Some((Look::Mini, _)) => {
             let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mut info);
-            let (r, s) = (info.rcWork, util::scale(hwnd));
-            let (w, m) = ((MINI_W * s) as i32, (MARGIN * s) as i32);
-            let h = (w as f32 / aspect) as i32;
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, r.right - m - w, r.bottom - m - h, w, h, SWP_NOACTIVATE);
+            let (x, y, w, h) = mini_corner(&info.rcWork, aspect, util::scale(hwnd));
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
             layout(hwnd);
             return;
         }
@@ -1067,6 +1066,13 @@ unsafe fn place(hwnd: HWND) {
     let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
     square_when_full(hwnd, size_percent());
     layout(hwnd);
+}
+
+/// Mini pencerenin yeri ve boyutu: çalışma alanının sağ altında.
+pub(crate) fn mini_corner(work: &RECT, aspect: f32, scale: f32) -> (i32, i32, i32, i32) {
+    let (w, m) = ((MINI_W * scale) as i32, (MARGIN * scale) as i32);
+    let h = (w as f32 / aspect) as i32;
+    (work.right - m - w, work.bottom - m - h, w, h)
 }
 
 /// %100'de pencere çalışma alanını kaplar: köşeler yuvarlak kalsa ekranın köşelerinde masaüstü görünürdü.
@@ -1179,7 +1185,6 @@ enum After {
     Toggle,
     Place,
     Mode,
-    Sizer,
     Go,
     Decide,
     Paint,
@@ -1296,7 +1301,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_APP_TOGGLE => After::Toggle,
         WM_APP_SHOW | WM_APP_OPEN => After::Show,
         WM_APP_PLACE => After::Place,
-        WM_APP_SIZER => After::Sizer,
         WM_APP_DISCONNECT => {
             disconnect();
             After::Mode
@@ -1528,7 +1532,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             update_mode(hwnd);
             taskbar::refresh();
         }
-        After::Sizer => show_sizer(),
         After::Go => {
             with(|v| v.go());
             update_mode(hwnd);
@@ -2422,166 +2425,45 @@ unsafe fn files_event(hwnd: HWND, what: usize) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Boyut penceresi (Mac ikonuna sağ tık)
+// Sağ tık paneli (`panel`)
 
-struct Sizer {
-    hwnd: HWND,
-    scale: f32,
-    fonts: Fonts,
-    /// Hoparlör simgesi.
-    icons: HFONT,
-    dragging: bool,
-    /// Üstünde durulan düğme (`SizerButton`).
-    hover: Option<SizerButton>,
-}
-
-const SIZER_W: f32 = 300.0;
-const SIZER_H: f32 = 238.0;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SizerButton {
-    /// Mac'in sesini kapat / aç (başlıktaki simge).
-    Speaker,
-    Connection,
-    Full,
-    Mini,
-    /// Çoklu ekran kipinde, ek monitördeki ikondan: bu monitörü Mac'e ekle/kaldır.
-    Screen,
-    Settings,
-    Exit,
-}
-
-thread_local! {
-    /// Menü açılırken hesaplanır (her fare hareketinde monitörler sayılmasın).
-    static SIZER_SCREEN: Cell<bool> = const { Cell::new(false) };
-}
-
-fn icon_font(scale: f32) -> HFONT {
-    let mut lf = LOGFONTW { lfHeight: -(16.0 * scale).round() as i32, lfQuality: ANTIALIASED_QUALITY, ..Default::default() };
-    for (dst, src) in lf.lfFaceName.iter_mut().zip("Segoe MDL2 Assets".encode_utf16()) {
-        *dst = src;
+pub fn panel_info() -> panel::Info {
+    let muted = features::silent();
+    let screen = macscreens::anchor_screen().map(|(_, m)| macscreens::monitor_enabled(&m.name));
+    panel::Info {
+        title: t("Mac ekran boyutu", "Mac screen size").into(),
+        size: size_percent(),
+        sound: panel::Sound { muted: Some(muted), note: if muted { t("Mac sesi kapalı", "Mac sound is off") } else { t("Mac sesi açık", "Mac sound is on") } },
+        connected: connected(),
+        open: t("Mac ekranını aç", "Open Mac screen"),
+        // Çoklu ekran kipinde, ek monitördeki ikondan: bu monitörü Mac'e ekle/kaldır.
+        extra: screen.map(|on| {
+            if on {
+                t("Bu monitörü Mac'ten kaldır", "Remove this monitor from the Mac")
+            } else {
+                t("Bu monitörü Mac'e ekle", "Add this monitor to the Mac")
+            }
+        }),
     }
-    unsafe { CreateFontIndirectW(&lf) }
 }
 
-/// Menüde ek monitör düğmesi var mı (çoklu ekran kipi ve ikon ek monitörde).
-fn sizer_screen_row() -> bool {
-    SIZER_SCREEN.with(|c| c.get())
-}
-
-fn sizer_height() -> f32 {
-    SIZER_H + if sizer_screen_row() { 44.0 } else { 0.0 }
-}
-
-/// Kaydırıcı ve düğmeler: hoparlör simgesi, bağlantı, tam | mini, (ek monitör), ayarlar | çık.
-fn sizer_layout(s: f32) -> ([f32; 4], Vec<(SizerButton, [f32; 4])>) {
-    let slider = [20.0 * s, 64.0 * s, (SIZER_W - 20.0) * s, 84.0 * s];
-    let mid = SIZER_W / 2.0;
-    let row = |top: f32| [16.0 * s, top * s, (SIZER_W - 16.0) * s, (top + 34.0) * s];
-    let speaker = [(SIZER_W - 50.0) * s, 11.0 * s, (SIZER_W - 16.0) * s, 41.0 * s];
-    let mut buttons = vec![(SizerButton::Speaker, speaker), (SizerButton::Connection, row(102.0))];
-    let mut y = 146.0;
-    buttons.push((SizerButton::Full, [16.0 * s, y * s, (mid - 5.0) * s, (y + 34.0) * s]));
-    buttons.push((SizerButton::Mini, [(mid + 5.0) * s, y * s, (SIZER_W - 16.0) * s, (y + 34.0) * s]));
-    y += 44.0;
-    if sizer_screen_row() {
-        buttons.push((SizerButton::Screen, row(y)));
-        y += 44.0;
-    }
-    buttons.push((SizerButton::Settings, [16.0 * s, y * s, (mid - 5.0) * s, (y + 34.0) * s]));
-    buttons.push((SizerButton::Exit, [(mid + 5.0) * s, y * s, (SIZER_W - 16.0) * s, (y + 34.0) * s]));
-    (slider, buttons)
-}
-
-fn sizer_button_at(s: f32, x: i32, y: i32) -> Option<SizerButton> {
-    sizer_layout(s).1.into_iter().find(|(_, b)| hit(b, x, y)).map(|(k, _)| k)
-}
-
-fn hide_sizer() {
-    if let Some(h) = SIZER.with(|c| c.try_borrow().ok().and_then(|o| o.as_ref().map(|z| z.hwnd))) {
-        unsafe {
-            let _ = ShowWindow(h, SW_HIDE);
+pub fn panel_act(a: panel::Act) {
+    match a {
+        panel::Act::Size(pct) => set_size(pct),
+        panel::Act::Sound => {
+            features::set_silent(!features::silent());
+            with(|v| v.mac.apply_features());
         }
-    }
-}
-
-unsafe fn show_sizer() {
-    SIZER_SCREEN.with(|c| c.set(macscreens::anchor_screen().is_some()));
-    let existing = SIZER.with(|c| c.borrow().as_ref().map(|z| z.hwnd));
-    let hwnd = match existing {
-        Some(h) => h,
-        None => {
-            let Ok(module) = GetModuleHandleW(None) else { return };
-            let instance: HINSTANCE = module.into();
-            let wc = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: CS_DROPSHADOW,
-                lpfnWndProc: Some(sizer_proc),
-                hInstance: instance,
-                hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
-                lpszClassName: SIZER_CLASS,
-                ..Default::default()
-            };
-            RegisterClassExW(&wc);
-            let Ok(h) = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                SIZER_CLASS,
-                w!("Mac"),
-                WS_POPUP,
-                0,
-                0,
-                300,
-                150,
-                main_hwnd(),
-                HMENU::default(),
-                instance,
-                None,
-            ) else {
-                return;
-            };
-            let corner = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4);
-            let dark = BOOL::from(true);
-            let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
-            let scale = util::scale(h);
-            SIZER.with(|c| *c.borrow_mut() = Some(Sizer { hwnd: h, scale, fonts: Fonts::new(scale), icons: icon_font(scale), dragging: false, hover: None }));
-            h
-        }
-    };
-    // İkonun üstünde, sol kenarı ikonla hizalı.
-    let anchor = taskbar::icon_rect_for(Device::Mac).unwrap_or_default();
-    let mon = MonitorFromRect(&anchor, MONITOR_DEFAULTTOPRIMARY);
-    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let _ = GetMonitorInfoW(mon, &mut info);
-    let work = info.rcWork;
-    let _ = SetWindowPos(hwnd, HWND_TOPMOST, anchor.left, work.bottom - 200, 100, 100, SWP_NOACTIVATE);
-    let s = util::scale(hwnd);
-    SIZER.with(|c| {
-        if let Some(z) = c.borrow_mut().as_mut() {
-            z.dragging = false;
-            z.hover = None;
-            if (z.scale - s).abs() > 0.01 {
-                z.fonts.delete();
-                z.fonts = Fonts::new(s);
-                let _ = DeleteObject(std::mem::replace(&mut z.icons, icon_font(s)));
-                z.scale = s;
+        panel::Act::Connection if connected() => disconnect(),
+        panel::Act::Connection => open(),
+        panel::Act::Full => toggle_look(Look::Full),
+        panel::Act::Mini => toggle_look(Look::Mini),
+        panel::Act::Extra => {
+            if let Some((_, m)) = macscreens::anchor_screen() {
+                macscreens::set_monitor_enabled(&m.name, !macscreens::monitor_enabled(&m.name));
             }
         }
-    });
-    let (w, h) = ((SIZER_W * s) as i32, (sizer_height() * s) as i32);
-    let m = (MARGIN * s) as i32;
-    let x = anchor.left.clamp(work.left + m, (work.right - m - w).max(work.left + m));
-    let y = work.bottom - m - h;
-    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
-    let _ = SetForegroundWindow(hwnd);
-    hub::invalidate(hwnd);
-}
-
-fn sizer_value(s: f32, x: i32) -> u32 {
-    let (sl, _) = sizer_layout(s);
-    let t = ((x as f32 - sl[0]) / (sl[2] - sl[0])).clamp(0.0, 1.0);
-    let v = SIZE_MIN as f32 + t * (SIZE_MAX - SIZE_MIN) as f32;
-    ((v / 5.0).round() as u32 * 5).clamp(SIZE_MIN, SIZE_MAX)
+    }
 }
 
 fn set_size(pct: u32) {
@@ -2593,179 +2475,6 @@ fn set_size(pct: u32) {
         let _ = PostMessageW(main_hwnd(), WM_APP_PLACE, WPARAM(0), LPARAM(0));
     }
     macscreens::replace();
-}
-
-unsafe extern "system" fn sizer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let s = util::scale(hwnd);
-    match msg {
-        WM_PAINT => {
-            paint_sizer(hwnd, s);
-            let mut ps = PAINTSTRUCT::default();
-            BeginPaint(hwnd, &mut ps);
-            let _ = EndPaint(hwnd, &ps);
-            LRESULT(0)
-        }
-        WM_ERASEBKGND => LRESULT(1),
-        WM_ACTIVATE => {
-            if wp.0 & 0xFFFF == 0 {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            }
-            LRESULT(0)
-        }
-        WM_KEYDOWN if wp.0 == 0x1B => {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
-            let (x, y) = point(lp);
-            let (sl, _) = sizer_layout(s);
-            let grab = [sl[0] - 12.0 * s, sl[1] - 10.0 * s, sl[2] + 12.0 * s, sl[3] + 10.0 * s];
-            if hit(&grab, x, y) {
-                SIZER.with(|c| c.borrow_mut().as_mut().map(|z| z.dragging = true));
-                SetCapture(hwnd);
-                set_size(sizer_value(s, x));
-                hub::invalidate(hwnd);
-                return LRESULT(0);
-            }
-            let Some(button) = sizer_button_at(s, x, y) else { return LRESULT(0) };
-            if button == SizerButton::Speaker {
-                // Menü açık kalır, simge değişir.
-                features::set_silent(!features::silent());
-                with(|v| v.mac.apply_features());
-                hub::invalidate(hwnd);
-                return LRESULT(0);
-            }
-            let _ = ShowWindow(hwnd, SW_HIDE);
-            match button {
-                SizerButton::Speaker => {}
-                SizerButton::Connection => {
-                    if connected() {
-                        disconnect();
-                    } else {
-                        open();
-                    }
-                }
-                SizerButton::Screen => {
-                    if let Some((_, m)) = macscreens::anchor_screen() {
-                        macscreens::set_monitor_enabled(&m.name, !macscreens::monitor_enabled(&m.name));
-                    }
-                }
-                SizerButton::Full => toggle_look(Look::Full),
-                SizerButton::Mini => toggle_look(Look::Mini),
-                SizerButton::Settings => taskbar::open_hub(),
-                SizerButton::Exit => taskbar::quit(),
-            }
-            LRESULT(0)
-        }
-        WM_MOUSEMOVE => {
-            let (x, y) = point(lp);
-            let dragging = SIZER.with(|c| c.borrow().as_ref().is_some_and(|z| z.dragging));
-            if dragging {
-                set_size(sizer_value(s, x));
-                hub::invalidate(hwnd);
-            } else {
-                let mut track = TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                let _ = TrackMouseEvent(&mut track);
-                let over = sizer_button_at(s, x, y);
-                let changed = SIZER.with(|c| {
-                    c.borrow_mut().as_mut().is_some_and(|z| {
-                        let ch = z.hover != over;
-                        z.hover = over;
-                        ch
-                    })
-                });
-                if changed {
-                    hub::invalidate(hwnd);
-                }
-            }
-            LRESULT(0)
-        }
-        hub::WM_MOUSELEAVE => {
-            SIZER.with(|c| c.borrow_mut().as_mut().map(|z| z.hover = None));
-            hub::invalidate(hwnd);
-            LRESULT(0)
-        }
-        WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            SIZER.with(|c| c.borrow_mut().as_mut().map(|z| z.dragging = false));
-            if msg == WM_LBUTTONUP {
-                let _ = ReleaseCapture();
-            }
-            hub::invalidate(hwnd);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, wp, lp),
-    }
-}
-
-unsafe fn paint_sizer(hwnd: HWND, s: f32) {
-    let mut rc = RECT::default();
-    let _ = GetClientRect(hwnd, &mut rc);
-    let (w, h) = (width(&rc), height(&rc));
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let p = palette(false);
-    let pct = size_percent();
-    let (sl, buttons) = sizer_layout(s);
-    let (dragging, hover) = SIZER.with(|c| c.borrow().as_ref().map_or((false, None), |z| (z.dragging, z.hover)));
-    let is_connected = connected();
-    let mut c = Canvas::new(w as usize, h as usize);
-    c.fill_background(p.card, 1.0);
-    let frac = (pct - SIZE_MIN) as f32 / (SIZE_MAX - SIZE_MIN) as f32;
-    slider(&mut c, sl, frac, true, &p, s, dragging);
-    let muted = features::silent();
-    let mut labels: Vec<(&str, [f32; 4], [f32; 3])> = Vec::new();
-    for (kind, b) in buttons {
-        let (fill_color, label, text_color) = match kind {
-            SizerButton::Speaker if muted => (p.accent, "\u{E74F}", [1.0, 1.0, 1.0]),
-            SizerButton::Speaker => (p.field, "\u{E767}", p.text),
-            SizerButton::Connection => (
-                if is_connected { p.danger } else { p.accent },
-                if is_connected { t("Bağlantıyı kes", "Disconnect") } else { t("Mac ekranını aç", "Open Mac screen") },
-                [1.0, 1.0, 1.0],
-            ),
-            SizerButton::Full => (p.field, actions::Action::Full.title(), p.text),
-            SizerButton::Mini => (p.field, actions::Action::Mini.title(), p.text),
-            SizerButton::Settings => (p.field, t("Ayarları aç", "Settings"), p.text),
-            SizerButton::Exit => (p.field, t("Çık", "Quit"), p.text),
-            SizerButton::Screen => (
-                p.field,
-                if macscreens::anchor_screen().is_some_and(|(_, m)| macscreens::monitor_enabled(&m.name)) {
-                    t("Bu monitörü Mac'ten kaldır", "Remove this monitor from the Mac")
-                } else {
-                    t("Bu monitörü Mac'e ekle", "Add this monitor to the Mac")
-                },
-                p.text,
-            ),
-        };
-        let alpha = if hover == Some(kind) { 0.8 } else { 1.0 };
-        card_bg_alpha(&mut c, b, fill_color, 10.0 * s, alpha);
-        labels.push((label, b, text_color));
-    }
-    SIZER.with(|cell| {
-        if let Some(z) = cell.borrow().as_ref() {
-            hub::blit(hwnd, w, h, &c, |mem| {
-                let head = [20.0 * s, 14.0 * s, w as f32 - 60.0 * s, 38.0 * s];
-                if hover == Some(SizerButton::Speaker) {
-                    // Simgenin ne olduğu başlıkta yazar.
-                    let state = if muted { t("Mac sesi kapalı", "Mac sound is off") } else { t("Mac sesi açık", "Mac sound is on") };
-                    text(mem, z.fonts.name, p.text, state, head, DT_LEFT);
-                } else {
-                    text(mem, z.fonts.name, p.text, t("Mac ekran boyutu", "Mac screen size"), head, DT_LEFT);
-                    text(mem, z.fonts.body, p.secondary, &crate::i18n::tf("%{}", "{}%", &[&pct]), head, DT_RIGHT);
-                }
-                for (i, (label, b, color)) in labels.iter().enumerate() {
-                    // İlk düğme hoparlör simgesidir.
-                    text(mem, if i == 0 { z.icons } else { z.fonts.body }, *color, label, *b, DT_CENTER);
-                }
-            });
-        }
-    });
 }
 
 #[cfg(test)]

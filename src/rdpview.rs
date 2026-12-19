@@ -23,6 +23,8 @@ use windows::Win32::System::Variant::VT_DISPATCH;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::account;
+use crate::audio;
 use crate::frame;
 use crate::hub::{self, card_bg_alpha, hit, palette, point, text, Fonts, WM_MOUSELEAVE};
 use crate::i18n::t;
@@ -300,6 +302,10 @@ struct Session {
     aspect: f32,
     /// Uzak oturuma en son bildirilen boyut ve ölçek: aynısı yeniden gönderilmez (her bildirim uzak ekranı yeniler).
     sent: Option<(i32, i32, i32, i32)>,
+    /// Mini pencere: sağ altta küçük, hep üstte; uzak masaüstünün boyutu değişmez, görüntü küçülür.
+    mini: bool,
+    /// Bağlanınca tam ekrana geçilecek (panelden, bağlantı yokken istendi).
+    want_full: bool,
     scale: f32,
     fonts: Fonts,
     hover: Option<Btn>,
@@ -326,9 +332,62 @@ pub fn frame(key: &str) -> Option<HWND> {
     find(key).filter(|h| unsafe { IsWindowVisible(*h).as_bool() })
 }
 
-/// Oturum penceresi görünür ve önde mi (ikona tıklamak onu gizler).
+/// Oturum penceresi görünür ve önde mi ya da mini mi (hep üsttedir): ikona tıklamak onu gizler.
 pub fn is_front(key: &str) -> bool {
-    frame(key).is_some_and(|h| unsafe { GetForegroundWindow() == h })
+    frame(key).is_some_and(|h| unsafe { GetForegroundWindow() == h } || with(h, |s| s.mini) == Some(true))
+}
+
+/// Oturum sürüyor ya da kuruluyor mu (kopuk pencere sayılmaz).
+pub fn is_live(key: &str) -> bool {
+    find(key).and_then(|h| with(h, |s| s.conn != Conn::Down)).unwrap_or(false)
+}
+
+/// Boyut ayarı değişti: görünen pencere yeniden yerleşir.
+pub fn replace(key: &str) {
+    if let Some(h) = frame(key) {
+        unsafe { place(h) };
+    }
+}
+
+/// Tam ekran ya da pencere. Bağlantı henüz yoksa kurulunca tam ekrana geçilir.
+pub fn toggle_full(key: &str) {
+    let Some(h) = find(key) else { return };
+    unsafe {
+        if leave_full(h) {
+            return;
+        }
+        show(h);
+        if connected_or_later(h) {
+            full_screen(h);
+        }
+    }
+}
+
+/// Bağlıysa `true`; kuruluyorsa tam ekran bağlanınca yapılmak üzere not edilir (kopukken edilmez).
+fn connected_or_later(hwnd: HWND) -> bool {
+    with(hwnd, |s| {
+        s.want_full = s.conn == Conn::Connecting;
+        s.conn == Conn::Connected
+    })
+    .unwrap_or(false)
+}
+
+/// Mini pencere; zaten öyleyse olağan pencere.
+pub fn toggle_mini(key: &str) {
+    let Some(h) = find(key) else { return };
+    unsafe {
+        if IsWindowVisible(h).as_bool() && with(h, |s| s.mini) == Some(true) {
+            show(h);
+            return;
+        }
+        leave_full(h);
+        with(h, |s| s.want_full = false);
+        set_mini(h, true);
+        place(h);
+        // Çalışılan pencerenin odağı alınmaz.
+        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        taskbar::refresh();
+    }
 }
 
 /// Hesabın oturum penceresini gizler; oturum sürer.
@@ -497,6 +556,8 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
             closing: None,
             aspect,
             sent: None,
+            mini: false,
+            want_full: false,
             scale,
             fonts: Fonts::new(scale),
             hover: None,
@@ -511,7 +572,7 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
     true
 }
 
-/// Mac penceresi gibi: ikonun monitöründe alt ortada, Mac'in boyut ayarıyla; %100'de köşesiz.
+/// Mac penceresi gibi: ikonun monitöründe alt ortada, hesabın boyut ayarıyla (yoksa Mac'inkiyle); %100'de köşesiz.
 unsafe fn place(hwnd: HWND) {
     let Some(key) = with(hwnd, |s| s.key.clone()) else { return };
     let Some(info) = monitor_info(&key) else { return };
@@ -522,23 +583,38 @@ unsafe fn place(hwnd: HWND) {
         let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
     let scale = util::scale(hwnd);
-    let Some(aspect) = with(hwnd, |s| {
+    let Some((aspect, mini)) = with(hwnd, |s| {
         if (s.scale - scale).abs() > 0.01 {
             s.fonts.delete();
             s.fonts = Fonts::new(scale);
             s.scale = scale;
         }
-        s.aspect
+        (s.aspect, s.mini)
     }) else {
         return;
     };
-    let pct = macview::size_percent();
+    if mini {
+        let (x, y, w, h) = macview::mini_corner(&work, aspect, scale);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+        macview::square_when_full(hwnd, 0);
+        return;
+    }
+    let pct = account::size(&account::rdp_id(&key));
     let (x, y, w, h) = macview::bottom_center(&work, pct, aspect, scale);
     let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
     macview::square_when_full(hwnd, pct);
 }
 
+unsafe fn set_mini(hwnd: HWND, on: bool) {
+    if with(hwnd, |s| std::mem::replace(&mut s.mini, on)) == Some(!on) {
+        let level = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let _ = SetWindowPos(hwnd, level, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// Olağan pencere olarak gösterir ve öne alır.
 unsafe fn show(hwnd: HWND) {
+    set_mini(hwnd, false);
     place(hwnd);
     let _ = ShowWindow(hwnd, SW_SHOW);
     util::bring_front(hwnd);
@@ -549,6 +625,8 @@ unsafe fn show(hwnd: HWND) {
 unsafe fn hide(hwnd: HWND) {
     frame::dismiss(hwnd);
     let _ = ShowWindow(hwnd, SW_HIDE);
+    set_mini(hwnd, false);
+    with(hwnd, |s| s.want_full = false);
     taskbar::refresh();
 }
 
@@ -558,6 +636,21 @@ unsafe fn focus(hwnd: HWND) {
     if conn != Conn::Down && GetForegroundWindow() == hwnd {
         let _ = SetFocus(ax);
     }
+}
+
+/// Uzak masaüstünün kaplayacağı alan: pencerenin içi; mini pencerede olağan pencereninki (uzaktaki pencereler
+/// küçücük bir masaüstüne sıkışmasın).
+unsafe fn session_area(hwnd: HWND) -> (i32, i32) {
+    let mini = with(hwnd, |s| s.mini.then(|| (s.key.clone(), s.aspect, s.scale))).flatten();
+    if let Some((key, aspect, scale)) = mini {
+        if let Some(info) = monitor_info(&key) {
+            let (_, _, w, h) = macview::bottom_center(&info.rcWork, account::size(&account::rdp_id(&key)), aspect, scale);
+            return (w, h);
+        }
+    }
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    (width(&rc), height(&rc))
 }
 
 /// Bağlantı ayarlarını yazar ve bağlanır. Her denemede yeniden: parola her seferinde Kimlik Bilgisi
@@ -572,9 +665,8 @@ unsafe fn connect(hwnd: HWND) {
     }) else {
         return;
     };
-    let mut rc = RECT::default();
-    let _ = GetClientRect(hwnd, &mut rc);
-    let (dw, dh) = desktop_size(width(&rc), height(&rc));
+    let (w, h) = session_area(hwnd);
+    let (dw, dh) = desktop_size(w, h);
     let _ = ShowWindow(ax, SW_SHOW);
     hub::invalidate(hwnd);
 
@@ -646,6 +738,10 @@ unsafe fn poll(hwnd: HWND) {
             resize_session(hwnd);
             focus(hwnd);
             hub::invalidate(hwnd);
+            apply_sound();
+            if with(hwnd, |s| std::mem::take(&mut s.want_full)) == Some(true) && IsWindowVisible(hwnd).as_bool() {
+                full_screen(hwnd);
+            }
         }
         2 if conn == Conn::Connected => {
             // Denetim kendiliğinden yeniden bağlanıyor (kısa ağ kopması).
@@ -657,7 +753,11 @@ unsafe fn poll(hwnd: HWND) {
         0 if conn != Conn::Down && started.elapsed() > GRACE => {
             let reason = d.get_i32("ExtendedDisconnectReason").unwrap_or(0);
             util::log(&format!("Uzak Masaüstü oturumu kapandı (ek neden {reason})."));
-            with(hwnd, |s| s.conn = Conn::Down);
+            with(hwnd, |s| {
+                s.conn = Conn::Down;
+                s.want_full = false;
+            });
+            apply_sound();
             if GetFocus() == ax || IsChild(ax, GetFocus()).as_bool() {
                 let _ = SetFocus(hwnd);
             }
@@ -675,9 +775,8 @@ unsafe fn resize_session(hwnd: HWND) {
     if conn != Conn::Connected {
         return;
     }
-    let mut rc = RECT::default();
-    let _ = GetClientRect(hwnd, &mut rc);
-    let (w, h) = (width(&rc).clamp(200, 8192) & !1, height(&rc).clamp(200, 8192) & !1);
+    let (w, h) = session_area(hwnd);
+    let (w, h) = (w.clamp(200, 8192) & !1, h.clamp(200, 8192) & !1);
     let (desktop, device) = scale_factors(scale);
     if sent == Some((w, h, desktop, device)) {
         return;
@@ -703,6 +802,8 @@ unsafe fn resize_session(hwnd: HWND) {
 
 /// "Bağlantıyı kes": pencere hemen gizlenir, oturum kapanınca (ya da en geç 5 sn sonra) kaldırılır.
 unsafe fn close(hwnd: HWND) {
+    // Denetimin tam ekranı ayrı bir pencere: oturum kapanana dek ekranda asılı kalmasın.
+    leave_full(hwnd);
     let Some(disp) = with(hwnd, |s| {
         s.closing = Some(Instant::now());
         s.disp.clone()
@@ -720,6 +821,24 @@ unsafe fn close(hwnd: HWND) {
     }
 }
 
+const MUTED_SETTING: PCWSTR = w!("RdpSessiz");
+
+/// Uzak Masaüstü sesi bu bilgisayarda kapalı mı (bütün hesaplar: denetimler sesi ortak çalar).
+pub fn muted() -> bool {
+    util::read_setting(MUTED_SETTING) == Some(1)
+}
+
+pub fn set_muted(on: bool) {
+    util::write_setting(MUTED_SETTING, u32::from(on));
+    apply_sound();
+}
+
+fn apply_sound() {
+    // Liste o an ödünçteyse eski durum sürer ("bağlı değil" sanılmasın).
+    let Some(connected) = SESSIONS.with(|c| c.try_borrow().ok().map(|v| v.iter().any(|s| s.conn != Conn::Down))) else { return };
+    audio::remote(connected, muted());
+}
+
 /// Oturum listeden çıkar; önce kendi başvurumuz bırakılır, denetimi pencereyle birlikte ATL bırakır.
 unsafe fn destroy(hwnd: HWND) {
     let Some(s) = SESSIONS.with(|c| {
@@ -735,6 +854,7 @@ unsafe fn destroy(hwnd: HWND) {
     s.fonts.delete();
     drop(s);
     let _ = DestroyWindow(hwnd);
+    apply_sound();
     rdp::sessions_changed();
     taskbar::refresh();
 }
@@ -978,18 +1098,27 @@ unsafe fn is_full_window(hwnd: HWND, root: HWND) -> bool {
     covers && !frame::is_frame(root) && control_full(hwnd)
 }
 
-unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
-    let full = control_full(hwnd);
-    // Tam ekran ayrı bir penceredir: bırakılmazsa gizle ve kapat onu ekranda bırakırdı.
-    if full {
-        if let Some(disp) = with(hwnd, |s| s.disp.clone()) {
-            Disp(disp).set("FullScreen", false);
-        }
+/// Denetimin tam ekranından çıkar; tam ekranda değilse `false`.
+unsafe fn leave_full(hwnd: HWND) -> bool {
+    if !control_full(hwnd) {
+        return false;
     }
+    if let Some(disp) = with(hwnd, |s| s.disp.clone()) {
+        Disp(disp).set("FullScreen", false);
+    }
+    true
+}
+
+unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
+    // Tam ekran ayrı bir penceredir: bırakılmazsa gizle ve kapat onu ekranda bırakırdı.
+    let full = leave_full(hwnd);
     match b {
         frame::Btn::Hide => hide(hwnd),
         frame::Btn::Full if full => {}
-        frame::Btn::Full => full_screen(hwnd),
+        frame::Btn::Full => {
+            show(hwnd);
+            full_screen(hwnd);
+        }
         frame::Btn::Close => close(hwnd),
     }
 }
@@ -1076,7 +1205,7 @@ mod tests {
             for name in ["EnableCredSspSupport", "AuthenticationLevel", "RedirectClipboard", "EnableAutoReconnect", "ClearTextPassword"] {
                 println!("AdvancedSettings2.{name}: {}", if adv.id(name).is_some() { "var" } else { "YOK" });
             }
-            for settings in ["SecuredSettings", "SecuredSettings2", "SecuredSettings3"] {
+            for settings in ["SecuredSettings2"] {
                 let found = d.get_disp(settings);
                 println!("{settings}.KeyboardHookMode = {:?}", found.and_then(|s| s.get_i32("KeyboardHookMode")));
             }

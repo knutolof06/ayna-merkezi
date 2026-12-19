@@ -689,7 +689,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         Action::Menu(which, k) => {
             match which {
                 L::Rdp => rdp::account_menu(hwnd, &k, MenuFrom::Hub),
-                L::Pc => pcview::account_menu(hwnd, &k, MenuFrom::Hub),
+                L::Pc => pcview::account_menu(hwnd, &k),
             }
             refresh_now(hwnd);
         }

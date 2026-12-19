@@ -1,7 +1,7 @@
 //! Windows'tan Windows'a: başka bir bilgisayardaki Ayna'nın paylaştığı ekranı izleyen pencere (sunucu `pchost`).
 //!
 //! Mac penceresi gibi çerçevesiz ve yuvarlak köşeli, görev çubuğundaki ikonun monitöründe alt ortada,
-//! Mac'in boyut ayarıyla. Her bilgisayarın kendi penceresi ve kendi bağlantısı (`mac::Mac`, `Kind::Pc`)
+//! bilgisayarın boyut ayarıyla (yoksa Mac'inkiyle). Her bilgisayarın kendi penceresi ve kendi bağlantısı (`mac::Mac`, `Kind::Pc`)
 //! var. Bağlı değilken pencerede form (ad, 9 haneli kod); ilk eşleşmede iki ekranda aynı görünen doğrulama
 //! kodu. Bağlıyken görüntü, fare, tekerlek ve (pencere öndeyken) klavye karşıya gider; imleç karşının
 //! şeklini alır. Köşe düğmeleri ortak (`frame`).
@@ -24,14 +24,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::account;
 use crate::badge;
 use crate::frame;
 use crate::gst::{self, Player};
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, text, to_rect, Fonts, WM_MOUSELEAVE};
 use crate::i18n::{t, tf};
 use crate::mac::{self, Kind, Mac, State};
-use crate::macview;
-use crate::rdp::{self, MenuFrom, Row};
+use crate::macview::{self, Look};
+use crate::panel;
+use crate::rdp::{self, Row};
 use crate::taskbar::{self, draw_pc, Canvas, Device};
 use crate::util::{self, height, width};
 
@@ -249,8 +251,7 @@ struct View {
     /// İlk eşleşmede "Kodlar aynı" denildi.
     decided: bool,
     seen: Option<State>,
-    /// Tam ekrandan önceki pencere yeri.
-    full: Option<RECT>,
+    look: Look,
     error: String,
     /// Görüntü duraklatıldı (pencere gizli): görünür olunca sürer.
     paused: bool,
@@ -286,7 +287,8 @@ pub fn setup_window() -> HWND {
 pub fn icon_click(code: &str, moved: bool) {
     unsafe {
         match find(code) {
-            Some(h) if !moved && visible(h) && GetForegroundWindow() == h => hide(h),
+            // Mini pencere hep üsttedir: öndeki gibi gizlenir.
+            Some(h) if !moved && visible(h) && (GetForegroundWindow() == h || look(h) == Look::Mini) => hide(h),
             Some(h) => {
                 show(h);
                 start(h);
@@ -498,7 +500,7 @@ unsafe fn create(code: Option<String>) -> Option<HWND> {
             backoff: Duration::from_secs(3),
             decided: false,
             seen: None,
-            full: None,
+            look: Look::Normal,
             error: String::new(),
             paused: false,
         })
@@ -524,14 +526,18 @@ unsafe fn monitor_info(code: Option<&str>) -> Option<MONITORINFO> {
     GetMonitorInfoW(mon, &mut info).as_bool().then_some(info)
 }
 
-/// Mac penceresi gibi: alt ortada, Mac'in boyut ayarıyla, görüntünün oranında; %100'de köşesiz. Tam ekranda monitör.
+/// Mac penceresi gibi: alt ortada, bilgisayarın boyut ayarıyla (yoksa Mac'inkiyle), görüntünün oranında; %100'de köşesiz. Tam ekranda monitör.
 unsafe fn place(hwnd: HWND) {
-    let Some((code, aspect, full)) = with(hwnd, |v| (v.code.clone(), v.mac.screen().map(|(w, h)| w as f32 / h.max(1) as f32), v.full.is_some())) else {
+    let Some((code, aspect, look)) = with(hwnd, |v| (v.code.clone(), v.mac.screen().map(|(w, h)| w as f32 / h.max(1) as f32), v.look)) else {
         return;
     };
-    if full {
+    if look == Look::Full {
+        // Pencere neredeyse o monitörde; gizliyse ikonunkinde.
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+        if let Some(icon) = monitor_info(code.as_deref()).filter(|_| !visible(hwnd)) {
+            info = icon;
+        }
         let r = info.rcMonitor;
         let _ = SetWindowPos(hwnd, HWND_TOP, r.left, r.top, width(&r), height(&r), util::place_flags(hwnd));
         macview::square_when_full(hwnd, 100);
@@ -547,7 +553,14 @@ unsafe fn place(hwnd: HWND) {
     rescale(hwnd, scale);
     let m = info.rcMonitor;
     let aspect = aspect.unwrap_or(width(&m) as f32 / height(&m).max(1) as f32);
-    let pct = macview::size_percent();
+    if look == Look::Mini {
+        let (x, y, w, h) = macview::mini_corner(&work, aspect, scale);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+        macview::square_when_full(hwnd, 0);
+        layout(hwnd);
+        return;
+    }
+    let pct = code.as_deref().map_or_else(macview::size_percent, |c| account::size(&account::pc_id(c)));
     let (x, y, w, h) = macview::bottom_center(&work, pct, aspect, scale);
     let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, util::place_flags(hwnd));
     macview::square_when_full(hwnd, pct);
@@ -682,9 +695,16 @@ unsafe fn update_mode(hwnd: HWND) {
 }
 
 unsafe fn show(hwnd: HWND) {
+    if look(hwnd) == Look::Mini {
+        set_look(hwnd, Look::Normal);
+    }
     place(hwnd);
     let _ = ShowWindow(hwnd, SW_SHOW);
     util::bring_front(hwnd);
+    resume(hwnd);
+}
+
+unsafe fn resume(hwnd: HWND) {
     // Gizliyken duran görüntü sürer (son kare anahtar kareyle gelir).
     with(hwnd, |v| {
         if v.mac.connected() {
@@ -706,6 +726,8 @@ unsafe fn hide(hwnd: HWND) {
         }
     });
     let _ = ShowWindow(hwnd, SW_HIDE);
+    // Yeniden açılınca olağan pencere olarak açılır (Mac penceresindeki gibi).
+    set_look(hwnd, Look::Normal);
     taskbar::refresh();
 }
 
@@ -783,7 +805,7 @@ unsafe fn go(hwnd: HWND) {
                 if keys.contains(&e.code) {
                     write_hidden(rdp::rekey_hidden(&keys, &e.code, &code));
                 }
-                badge::rekey(&badge::pc_id(&e.code), &badge::pc_id(&code));
+                account::rekey(&account::pc_id(&e.code), &account::pc_id(&code));
             }
             *e = Entry { name, code: code.clone() };
         }
@@ -1340,23 +1362,90 @@ unsafe fn after_state(hwnd: HWND) {
     taskbar::refresh();
 }
 
-unsafe fn toggle_full(hwnd: HWND) {
-    let mut r = RECT::default();
-    let _ = GetWindowRect(hwnd, &mut r);
-    let was = with(hwnd, |v| match v.full.take() {
-        Some(prev) => Some(prev),
-        None => {
-            v.full = Some(r);
-            None
-        }
-    })
-    .flatten();
-    if was.is_some() {
-        // Pencereye dönüş: Mac penceresi gibi yeniden yerleşir.
+fn look(hwnd: HWND) -> Look {
+    with(hwnd, |v| v.look).unwrap_or(Look::Normal)
+}
+
+unsafe fn set_look(hwnd: HWND, next: Look) {
+    let was = with(hwnd, |v| std::mem::replace(&mut v.look, next)).unwrap_or(next);
+    if (was == Look::Mini) != (next == Look::Mini) {
+        let level = if next == Look::Mini { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let _ = SetWindowPos(hwnd, level, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// Tam ekran ya da mini görünüm; zaten öyleyse olağan görünüme döner (Mac penceresindeki gibi).
+unsafe fn toggle_look(hwnd: HWND, want: Look) {
+    let next = if visible(hwnd) && look(hwnd) == want { Look::Normal } else { want };
+    set_look(hwnd, next);
+    if next == Look::Mini {
         place(hwnd);
+        // Çalışılan pencerenin odağı alınmaz.
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        resume(hwnd);
     } else {
-        place(hwnd);
-        util::bring_front(hwnd);
+        show(hwnd);
+    }
+}
+
+// Görev çubuğu ikonunun sağ tık paneli (`panel`).
+
+/// Bağlı, bağlanıyor ya da yeniden bağlanmayı bekliyor: panel "Bağlantıyı kes" gösterir.
+fn live(code: &str) -> Option<HWND> {
+    find(code).filter(|h| with(*h, |v| v.reconnect_at.is_some() || !matches!(v.mac.state(), State::Idle | State::Failed(_))) == Some(true))
+}
+
+pub fn panel_info(code: &str) -> Option<panel::Info> {
+    let entry = list().into_iter().find(|e| e.code == code)?;
+    Some(panel::Info {
+        title: tf("{} ekran boyutu", "{} screen size", &[&entry.label()]),
+        size: account::size(&account::pc_id(code)),
+        sound: panel::Sound { muted: None, note: t("Bu ekranda ses henüz yok", "No sound on this screen yet") },
+        connected: live(code).is_some(),
+        open: t("Bağlan", "Connect"),
+        extra: None,
+    })
+}
+
+pub fn panel_act(code: &str, a: panel::Act) {
+    // Pencere yoksa açılır; bağlı değilse bağlanılır.
+    let open = || unsafe {
+        let h = find(code).or_else(|| create(Some(code.to_string())));
+        if let Some(h) = h {
+            start(h);
+        }
+        h
+    };
+    unsafe {
+        match a {
+            panel::Act::Size(pct) => {
+                account::set_size(&account::pc_id(code), pct);
+                if let Some(h) = frame(code) {
+                    place(h);
+                }
+            }
+            panel::Act::Connection => match live(code) {
+                Some(h) => {
+                    disconnect(h);
+                    // Mini ya da tam ekranda boş bir form kalmasın.
+                    if visible(h) && look(h) != Look::Normal {
+                        set_look(h, Look::Normal);
+                        place(h);
+                    }
+                }
+                None => {
+                    if let Some(h) = open() {
+                        show(h);
+                    }
+                }
+            },
+            panel::Act::Full | panel::Act::Mini => {
+                if let Some(h) = open() {
+                    toggle_look(h, if a == panel::Act::Full { Look::Full } else { Look::Mini });
+                }
+            }
+            panel::Act::Sound | panel::Act::Extra => {}
+        }
     }
 }
 
@@ -1374,17 +1463,16 @@ unsafe fn disconnect(hwnd: HWND) {
 // Köşe düğmeleri (`frame`).
 
 fn corner_full(hwnd: HWND) -> Option<bool> {
-    with(hwnd, |v| (v.connected() || v.full.is_some()).then_some(v.full.is_some())).flatten()
+    let full = look(hwnd) == Look::Full;
+    (full || with(hwnd, |v| v.connected()) == Some(true)).then_some(full)
 }
 
 unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
     match b {
         frame::Btn::Hide => hide(hwnd),
-        frame::Btn::Full => toggle_full(hwnd),
+        frame::Btn::Full => toggle_look(hwnd, Look::Full),
         frame::Btn::Close => {
             disconnect(hwnd);
-            // Yeniden açılınca pencere olarak açılır.
-            with(hwnd, |v| v.full = None);
             hide(hwnd);
         }
     }
@@ -1393,19 +1481,15 @@ unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
 // ---------------------------------------------------------------------------------------------
 // Menü ve silme.
 
-/// Bilgisayarın menüsü. Görev çubuğunda: Bağlan / Bağlantıyı kes, Düzenle, Ayarlar, Görev çubuğundan kaldır.
-/// Ayarlar'da: Bağlan, Düzenle, İkon harfi, Sil.
-pub fn account_menu(owner: HWND, code: &str, from: MenuFrom) {
+/// Bilgisayarın Ayarlar'daki menüsü: Bağlan / Bağlantıyı kes, Düzenle, İkon harfi, Sil.
+pub fn account_menu(owner: HWND, code: &str) {
     unsafe {
         let Ok(popup) = CreatePopupMenu() else { return };
         let connected = find(code).and_then(|h| with(h, |v| v.connected())).unwrap_or(false);
-        let taskbar_menu = from == MenuFrom::Taskbar;
         let labels = [
             t("Bağlan", "Connect"),
             t("Bağlantıyı kes", "Disconnect"),
             t("Düzenle", "Edit"),
-            t("Ayarlar", "Settings"),
-            t("Görev çubuğundan kaldır", "Remove from the taskbar"),
             t("Sil", "Delete"),
             t("İkon harfi…", "Icon letter…"),
         ];
@@ -1418,24 +1502,12 @@ pub fn account_menu(owner: HWND, code: &str, from: MenuFrom) {
             let _ = SetMenuDefaultItem(popup, 1, 0);
         }
         let _ = AppendMenuW(popup, MF_STRING, 3, item(2));
-        if taskbar_menu {
-            let _ = AppendMenuW(popup, MF_STRING, 4, item(3));
-            let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(popup, MF_STRING, 5, item(4));
-        } else {
-            let _ = AppendMenuW(popup, MF_STRING, 7, item(6));
-            let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(popup, MF_STRING, 6, item(5));
-        }
+        let _ = AppendMenuW(popup, MF_STRING, 7, item(4));
+        let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(popup, MF_STRING, 6, item(3));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
-        if taskbar_menu {
-            let _ = SetForegroundWindow(owner);
-        }
         let picked = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner, None).0;
-        if taskbar_menu {
-            let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
-        }
         let _ = DestroyMenu(popup);
         match picked {
             1 => icon_click(code, false),
@@ -1445,12 +1517,10 @@ pub fn account_menu(owner: HWND, code: &str, from: MenuFrom) {
                 }
             }
             3 => open_edit(code),
-            4 => taskbar::open_hub(),
-            5 => set_icon_shown(code, false),
             6 => delete(owner, code),
             7 => {
                 let name = list().into_iter().find(|e| e.code == code).map(|e| e.label()).unwrap_or_default();
-                if badge::ask(owner, &badge::pc_id(code), &name) {
+                if badge::ask(owner, &account::pc_id(code), &name) {
                     push_taskbar();
                 }
             }
@@ -1470,7 +1540,7 @@ unsafe fn delete(owner: HWND, code: &str) {
         destroy(h);
     }
     Mac::forget_as(Kind::Pc, code);
-    badge::set(&badge::pc_id(code), "");
+    account::forget(&account::pc_id(code));
     let mut keys = hidden();
     if keys.iter().any(|k| k == code) {
         keys.retain(|k| k != code);

@@ -4,6 +4,10 @@
 
 /// 中文（简体）
 pub static ZH: &[(&str, &str)] = &[
+    ("Remote Desktop sound is off", "远程桌面声音已关闭"),
+    ("Remote Desktop sound is on", "远程桌面声音已开启"),
+    ("No sound on this screen yet", "此屏幕暂不支持声音"),
+    ("{} screen size", "{} 屏幕大小"),
     ("Letter on the “{}” icon (1–2 characters). Leave it empty to use the name.", "“{}”图标上的字母（1–2 个字符）。留空则使用名称。"),
     ("Icon letter…", "图标字母…"),
     ("+ Add a computer", "+ 添加电脑"),
@@ -257,7 +261,6 @@ pub static ZH: &[(&str, &str)] = &[
     ("Reliable on Ethernet, varies on Wi-Fi", "有线网络下稳定，Wi-Fi 下不一定"),
     ("Remote Desktop", "远程桌面"),
     ("Remove from history", "从历史记录中删除"),
-    ("Remove from the taskbar", "从任务栏中删除"),
     ("Remove this monitor from the Mac", "从 Mac 移除此显示器"),
     ("Remove “{}” from the list?", "要从列表中删除“{}”吗？"),
     ("Restart the Mac", "重启 Mac"),
@@ -388,6 +391,10 @@ pub static ZH: &[(&str, &str)] = &[
 
 /// हिन्दी
 pub static HI: &[(&str, &str)] = &[
+    ("Remote Desktop sound is off", "रिमोट डेस्कटॉप की ध्वनि बंद है"),
+    ("Remote Desktop sound is on", "रिमोट डेस्कटॉप की ध्वनि चालू है"),
+    ("No sound on this screen yet", "इस स्क्रीन पर अभी ध्वनि नहीं है"),
+    ("{} screen size", "{} स्क्रीन का आकार"),
     ("Letter on the “{}” icon (1–2 characters). Leave it empty to use the name.", "“{}” आइकन पर अक्षर (1–2 वर्ण)। नाम से लेने के लिए खाली छोड़ें।"),
     ("Icon letter…", "आइकन का अक्षर…"),
     ("+ Add a computer", "+ कंप्यूटर जोड़ें"),
@@ -641,7 +648,6 @@ pub static HI: &[(&str, &str)] = &[
     ("Reliable on Ethernet, varies on Wi-Fi", "Ethernet पर भरोसेमंद, Wi-Fi पर बदलता है"),
     ("Remote Desktop", "रिमोट डेस्कटॉप"),
     ("Remove from history", "इतिहास से हटाएँ"),
-    ("Remove from the taskbar", "टास्कबार से हटाएँ"),
     ("Remove this monitor from the Mac", "यह मॉनिटर Mac से हटाएँ"),
     ("Remove “{}” from the list?", "“{}” को सूची से हटाएँ?"),
     ("Restart the Mac", "Mac रीस्टार्ट करें"),
@@ -772,6 +778,10 @@ pub static HI: &[(&str, &str)] = &[
 
 /// Español
 pub static ES: &[(&str, &str)] = &[
+    ("Remote Desktop sound is off", "Sonido de Escritorio remoto desactivado"),
+    ("Remote Desktop sound is on", "Sonido de Escritorio remoto activado"),
+    ("No sound on this screen yet", "Esta pantalla aún no tiene sonido"),
+    ("{} screen size", "Tamaño de pantalla de {}"),
     ("Letter on the “{}” icon (1–2 characters). Leave it empty to use the name.", "Letra del icono «{}» (1 o 2 caracteres). Déjela vacía para usar el nombre."),
     ("Icon letter…", "Letra del icono…"),
     ("+ Add a computer", "+ Añadir un PC"),
@@ -1025,7 +1035,6 @@ pub static ES: &[(&str, &str)] = &[
     ("Reliable on Ethernet, varies on Wi-Fi", "Fiable por Ethernet, variable por Wi-Fi"),
     ("Remote Desktop", "Escritorio remoto"),
     ("Remove from history", "Quitar del historial"),
-    ("Remove from the taskbar", "Quitar de la barra de tareas"),
     ("Remove this monitor from the Mac", "Quitar este monitor del Mac"),
     ("Remove “{}” from the list?", "¿Quitar “{}” de la lista?"),
     ("Restart the Mac", "Reiniciar el Mac"),
@@ -1156,6 +1165,10 @@ pub static ES: &[(&str, &str)] = &[
 
 /// Français
 pub static FR: &[(&str, &str)] = &[
+    ("Remote Desktop sound is off", "Son du Bureau à distance coupé"),
+    ("Remote Desktop sound is on", "Son du Bureau à distance activé"),
+    ("No sound on this screen yet", "Pas encore de son sur cet écran"),
+    ("{} screen size", "Taille de l’écran {}"),
     ("Letter on the “{}” icon (1–2 characters). Leave it empty to use the name.", "Lettre sur l’icône « {} » (1 ou 2 caractères). Laissez vide pour utiliser le nom."),
     ("Icon letter…", "Lettre de l’icône…"),
     ("+ Add a computer", "+ Ajouter un PC"),
@@ -1409,7 +1422,6 @@ pub static FR: &[(&str, &str)] = &[
     ("Reliable on Ethernet, varies on Wi-Fi", "Fiable en Ethernet, variable en Wi-Fi"),
     ("Remote Desktop", "Bureau à distance"),
     ("Remove from history", "Retirer de l'historique"),
-    ("Remove from the taskbar", "Supprimer de la barre des tâches"),
     ("Remove this monitor from the Mac", "Retirer ce moniteur du Mac"),
     ("Remove “{}” from the list?", "Retirer « {} » de la liste ?"),
     ("Restart the Mac", "Redémarrer le Mac"),

@@ -4,28 +4,19 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
-use windows::core::{w, PCWSTR};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::account::{self, Setting};
 use crate::i18n::{lang, t, tf, Lang};
 use crate::taskbar::{fill, round_rect_sdf, Canvas};
 use crate::util;
 
-/// Satır başına "tür:anahtar\tetiket".
-const SETTING: PCWSTR = w!("IkonEtiketleri");
 const MAX_CHARS: usize = 2;
-
-pub fn rdp_id(key: &str) -> String {
-    format!("rdp:{key}")
-}
-
-pub fn pc_id(code: &str) -> String {
-    format!("pc:{code}")
-}
 
 // ---------------------------------------------------------------------------------------------
 // Saf işlevler.
@@ -45,19 +36,6 @@ fn upper(c: char, turkish: bool) -> char {
 /// Kullanıcının yazdığı etiket: en çok iki harf/rakam, büyük.
 pub fn clean(text: &str, turkish: bool) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).take(MAX_CHARS).map(|c| upper(c, turkish)).collect()
-}
-
-fn parse(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .filter_map(|l| {
-            let (id, label) = l.trim_end_matches('\r').split_once('\t')?;
-            (!id.is_empty() && !label.is_empty() && label.chars().count() <= MAX_CHARS).then(|| (id.to_string(), label.to_string()))
-        })
-        .collect()
-}
-
-fn serialize(list: &[(String, String)]) -> String {
-    list.iter().map(|(id, label)| format!("{id}\t{label}")).collect::<Vec<_>>().join("\n")
 }
 
 /// Hesapların etiketleri (listedeki sırayla). `accounts`: (kimlik, ad); `custom`: kullanıcının verdikleri.
@@ -101,45 +79,9 @@ pub fn compute(accounts: &[(String, String)], custom: &[(String, String)], turki
 // ---------------------------------------------------------------------------------------------
 // Kullanıcının etiketleri.
 
-thread_local! {
-    static CUSTOM: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
-}
-
+/// Kayıttaki geçerli etiketler (elle bozulmuş uzun değer ikona sığmaz).
 fn custom() -> Vec<(String, String)> {
-    if let Some(v) = CUSTOM.with(|c| c.borrow().clone()) {
-        return v;
-    }
-    let v = util::read_text_setting(SETTING).map(|s| parse(&s)).unwrap_or_default();
-    CUSTOM.with(|c| *c.borrow_mut() = Some(v.clone()));
-    v
-}
-
-fn save(list: Vec<(String, String)>) {
-    if !util::write_text_setting(SETTING, &serialize(&list)) {
-        util::log("İkon etiketleri kaydedilemedi.");
-    }
-    CUSTOM.with(|c| *c.borrow_mut() = Some(list));
-}
-
-/// Hesabın etiketini değiştirir; boşsa addan hesaplanana döner.
-pub fn set(id: &str, label: &str) {
-    let mut list = custom();
-    let had = list.iter().any(|c| c.0 == id);
-    list.retain(|c| c.0 != id);
-    if !label.is_empty() {
-        list.push((id.to_string(), label.to_string()));
-    } else if !had {
-        return;
-    }
-    save(list);
-}
-
-/// Hesabın kimliği değişti (düzenlendi): etiketi onunla gider.
-pub fn rekey(old: &str, new: &str) {
-    if let Some(label) = custom().into_iter().find(|c| c.0 == old).map(|c| c.1) {
-        set(old, "");
-        set(new, &label);
-    }
+    account::all(Setting::Label).into_iter().filter(|c| c.1.chars().count() <= MAX_CHARS).collect()
 }
 
 /// Güncel etiketler.
@@ -288,7 +230,7 @@ pub fn ask(owner: HWND, id: &str, name: &str) -> bool {
     if !ok || after == before {
         return false;
     }
-    set(id, &after);
+    account::set(Setting::Label, id, &after);
     true
 }
 
@@ -402,13 +344,6 @@ mod tests {
         assert_eq!(clean(" ab c", true), "AB");
         assert_eq!(clean("i2", true), "İ2");
         assert_eq!(clean("-*", true), "");
-    }
-
-    #[test]
-    fn labels_setting_round_trips() {
-        let list = vec![("rdp:burak@ofis".to_string(), "OF".to_string()), ("pc:123456789".to_string(), "E".to_string())];
-        assert_eq!(parse(&serialize(&list)), list);
-        assert_eq!(parse("bozuk\n\tX\nrdp:a\tABC\nrdp:b\tB\r\n"), vec![("rdp:b".to_string(), "B".to_string())]);
     }
 
     #[test]

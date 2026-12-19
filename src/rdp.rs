@@ -33,12 +33,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::account;
 use crate::badge;
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, separator, text, Fonts, Palette, WM_MOUSELEAVE};
 use crate::i18n::{t, tf};
 use crate::taskbar::{self, fill, hex, Canvas, WM_APP_SHOW, WM_APP_TOGGLE};
 use crate::util::{self, height, width};
-use crate::{macview, rdpview, wol};
+use crate::{macview, panel, rdpview, wol};
 
 const CLASS: PCWSTR = w!("iPhoneAyna.UzakMasaustu");
 const LIST_SETTING: PCWSTR = w!("RdpListesi");
@@ -1396,7 +1397,7 @@ impl Panel {
                 if hidden.contains(&old.key()) {
                     write_hidden(rekey_hidden(&hidden, &old.key(), &new_key));
                 }
-                badge::rekey(&badge::rdp_id(&old.key()), &badge::rdp_id(&new_key));
+                account::rekey(&account::rdp_id(&old.key()), &account::rdp_id(&new_key));
                 // Eski hedefteki parola yeni hesaba taşınır (yeni parola yazılmadıysa); taşınamazsa silinmez.
                 let moved = match read_password(&old.addr, &old.user) {
                     Some(s) if !typed && !user.is_empty() => save_password(&addr, &user, &s),
@@ -1735,6 +1736,52 @@ pub fn icon_click(account: &str, moved: bool) {
     unsafe { connect_pc(&pc, false) };
 }
 
+// Görev çubuğu ikonunun sağ tık paneli (`panel`).
+
+pub fn panel_info(key: &str) -> Option<panel::Info> {
+    let pc = with(|p| p.pcs.iter().find(|x| x.key() == key).cloned()).flatten()?;
+    let muted = rdpview::muted();
+    Some(panel::Info {
+        title: tf("{} ekran boyutu", "{} screen size", &[&pc.label()]),
+        size: account::size(&account::rdp_id(key)),
+        sound: panel::Sound {
+            muted: Some(muted),
+            note: if muted { t("Uzak Masaüstü sesi kapalı", "Remote Desktop sound is off") } else { t("Uzak Masaüstü sesi açık", "Remote Desktop sound is on") },
+        },
+        connected: rdpview::is_live(key),
+        open: t("Bağlan", "Connect"),
+        extra: Some(t("Hesap ekle", "Add account")),
+    })
+}
+
+pub fn panel_act(key: &str, a: panel::Act) {
+    let open = || {
+        if !rdpview::is_live(key) {
+            if let Some(pc) = with(|p| p.pcs.iter().find(|x| x.key() == key).cloned()).flatten() {
+                unsafe { connect_pc(&pc, false) };
+            }
+        }
+    };
+    match a {
+        panel::Act::Size(pct) => {
+            account::set_size(&account::rdp_id(key), pct);
+            rdpview::replace(key);
+        }
+        panel::Act::Sound => rdpview::set_muted(!rdpview::muted()),
+        panel::Act::Connection if rdpview::is_live(key) => rdpview::close_key(key),
+        panel::Act::Connection => open(),
+        panel::Act::Full => {
+            open();
+            rdpview::toggle_full(key);
+        }
+        panel::Act::Mini => {
+            open();
+            rdpview::toggle_mini(key);
+        }
+        panel::Act::Extra => open_setup(None),
+    }
+}
+
 /// Ayna'nın penceresinde (`mstsc` false) ya da Windows'un istemcisinde bağlanır. Denetim kurulamazsa
 /// (mstscax kayıtlı değil, atl.dll yok) Windows'un istemcisine düşülür.
 unsafe fn connect_pc(pc: &Pc, mstsc: bool) {
@@ -1752,8 +1799,8 @@ unsafe fn connect_pc(pc: &Pc, mstsc: bool) {
     }
 }
 
-/// Giriş ekranı: yeni hesap (`edit` yok) ya da o hesabı düzenleme. Görev çubuğundaki ekleme ikonu, hesap menüsü
-/// ve Ayarlar açar.
+/// Giriş ekranı: yeni hesap (`edit` yok) ya da o hesabı düzenleme. Görev çubuğundaki ekleme ikonu,
+/// paneldeki "Hesap ekle" ve Ayarlar açar.
 pub fn open_setup(edit: Option<&str>) {
     unsafe { open_form_window(edit, None) };
 }
@@ -1892,19 +1939,17 @@ pub fn check_if_due() {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuFrom {
     Panel,
-    Taskbar,
     Hub,
 }
 
-/// Hesabın menüsü. Panelde ve Ayarlar'da: bağlan, Windows'un istemcisinde bağlan, uyandır, düzenle, sil.
-/// Görev çubuğunda: bağlan / bağlantıyı kes, uyandır, düzenle, ayarlar, görev çubuğundan kaldır.
+/// Hesabın menüsü (panelde ve Ayarlar'da): bağlan, Windows'un istemcisinde bağlan, uyandır, düzenle, ikon harfi, sil.
 pub fn account_menu(owner: HWND, account: &str, from: MenuFrom) {
     unsafe { account_menu_inner(owner, account, from) }
 }
 
-unsafe fn account_menu_inner(owner: HWND, account: &str, from: MenuFrom) {
+unsafe fn account_menu_inner(owner: HWND, id: &str, from: MenuFrom) {
     let Some((index, pc, ip)) = with(|p| {
-        let i = p.pcs.iter().position(|x| x.key() == account)?;
+        let i = p.pcs.iter().position(|x| x.key() == id)?;
         let pc = p.pcs[i].clone();
         let ip = p.ips.get(&key(&pc.addr)).copied();
         Some((i, pc, ip))
@@ -1914,54 +1959,30 @@ unsafe fn account_menu_inner(owner: HWND, account: &str, from: MenuFrom) {
     };
     let Ok(popup) = CreatePopupMenu() else { return };
     let mac = wol::parse(&pc.mac);
-    let open = rdpview::is_open(account);
-    let taskbar_menu = from == MenuFrom::Taskbar;
     let labels = [
         t("Bağlan", "Connect"),
         t("Windows'un penceresinde bağlan", "Connect in Windows' own window"),
         t("Uyandır", "Wake"),
         t("Düzenle", "Edit"),
         t("Sil", "Delete"),
-        t("Bağlantıyı kes", "Disconnect"),
-        t("Ayarlar", "Settings"),
-        t("Görev çubuğundan kaldır", "Remove from the taskbar"),
         t("İkon harfi…", "Icon letter…"),
     ];
     // Menü metinleri menü yaşadıkça bellekte kalmalı.
     let wide: Vec<Vec<u16>> = labels.iter().map(|l| util::wide(l)).collect();
     let item = |n: usize| PCWSTR(wide[n].as_ptr());
-    if taskbar_menu && open {
-        let _ = AppendMenuW(popup, MF_STRING, 7, item(5));
-    } else {
-        let _ = AppendMenuW(popup, MF_STRING, 1, item(0));
-        let _ = SetMenuDefaultItem(popup, 1, 0);
-    }
-    if !taskbar_menu {
-        let _ = AppendMenuW(popup, MF_STRING, 2, item(1));
-    }
+    let _ = AppendMenuW(popup, MF_STRING, 1, item(0));
+    let _ = SetMenuDefaultItem(popup, 1, 0);
+    let _ = AppendMenuW(popup, MF_STRING, 2, item(1));
     let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
     if mac.is_some() {
         let _ = AppendMenuW(popup, MF_STRING, 4, item(2));
     }
     let _ = AppendMenuW(popup, MF_STRING, 5, item(3));
-    if taskbar_menu {
-        let _ = AppendMenuW(popup, MF_STRING, 8, item(6));
-        let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(popup, MF_STRING, 9, item(7));
-    } else {
-        let _ = AppendMenuW(popup, MF_STRING, 10, item(8));
-        let _ = AppendMenuW(popup, MF_STRING, 6, item(4));
-    }
+    let _ = AppendMenuW(popup, MF_STRING, 10, item(5));
+    let _ = AppendMenuW(popup, MF_STRING, 6, item(4));
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
-    // Görev çubuğu ikonu etkinleşmez: menü dışarı tıklanınca kapansın diye önce öne alınır.
-    if taskbar_menu {
-        let _ = SetForegroundWindow(owner);
-    }
     let picked = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner, None).0;
-    if taskbar_menu {
-        let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
-    }
     let _ = DestroyMenu(popup);
     let panel = panel_hwnd();
     match picked {
@@ -1971,7 +1992,6 @@ unsafe fn account_menu_inner(owner: HWND, account: &str, from: MenuFrom) {
             }
             connect_pc(&pc, picked == 2);
         }
-        7 => rdpview::close_key(account),
         4 => {
             if let Some(m) = mac {
                 let ip = ip.or_else(|| split_addr(&pc.addr).and_then(|(h, _)| h.parse().ok()));
@@ -1984,17 +2004,15 @@ unsafe fn account_menu_inner(owner: HWND, account: &str, from: MenuFrom) {
             }
         }
         5 if from == MenuFrom::Panel => run(panel, Act::Form(Some(index))),
-        5 => open_form_window(Some(account), None),
+        5 => open_form_window(Some(id), None),
         6 => delete_account(owner, &pc, from),
-        8 => taskbar::open_hub(),
-        9 => set_icon_shown(account, false),
         10 => {
             // Panel, odak soru penceresine geçince kapanmasın.
             let modal = from == MenuFrom::Panel;
             if modal {
                 MODAL.with(|m| m.set(true));
             }
-            let changed = badge::ask(owner, &badge::rdp_id(account), &pc.label());
+            let changed = badge::ask(owner, &account::rdp_id(id), &pc.label());
             if modal {
                 MODAL.with(|m| m.set(false));
             }
@@ -2018,10 +2036,10 @@ unsafe fn delete_account(owner: HWND, pc: &Pc, from: MenuFrom) {
         MODAL.with(|m| m.set(false));
     }
     if answer == IDYES {
-        let account = pc.key();
+        let key = pc.key();
         let removed = with(|p| {
             let before = p.pcs.len();
-            p.pcs.retain(|x| x.key() != account);
+            p.pcs.retain(|x| x.key() != key);
             let removed = p.pcs.len() != before;
             if removed {
                 save(&p.pcs);
@@ -2032,11 +2050,11 @@ unsafe fn delete_account(owner: HWND, pc: &Pc, from: MenuFrom) {
         .unwrap_or(false);
         if removed {
             delete_password(&pc.addr, &pc.user);
-            badge::set(&badge::rdp_id(&account), "");
-            rdpview::close_key(&account);
+            account::forget(&account::rdp_id(&key));
+            rdpview::close_key(&key);
             let _ = std::fs::remove_file(rdp_path(pc));
-            if !icon_shown(&account) {
-                set_icon_shown(&account, true);
+            if !icon_shown(&key) {
+                set_icon_shown(&key, true);
             }
         }
         let h = panel_hwnd();

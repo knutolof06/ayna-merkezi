@@ -1,7 +1,7 @@
 # Ekran Eşitliği — Plan
 
 **Başlangıç:** 2026-12-16 (v48 yayında)
-**Durum:** implementation — Faz 0 ve Faz 1 bitti (2026-12-19), push onayı bekliyor.
+**Durum:** implementation — Faz 0, 1 ve 2 bitti (2026-12-19), push onayı bekliyor.
 
 Fikir: Mac, RDP ve Windows ekranları üç ayrı uygulama gibi değil, **aynı çerçevenin üç kanalı** gibi davransın.
 Ortak bir "ekran çerçevesi" katmanı (`src/frame.rs`) kurulur; köşe düğmeleri, sağ tık paneli, boyut, mini
@@ -70,10 +70,11 @@ pencere, tam ekran, geçiş tuşu ve kayıt araçları bir kez yazılır, her t�
 900 ms sonra kaybolur; tam ekran düğmesi eklendi (kalkan şeritte vardı). Fare yutulmaz: düğmeler uzaktaki × ile çakışmaz.
 
 ### Faz 2 — Ortak sağ tık paneli (3) → bir sürüm
-- **Önce yapı (Faz 1 incelemesinden):** çizim ilkelleri (`Canvas`, sdf, `present`) `taskbar.rs`'ten `gfx.rs`'e; `point` ve
-  `WM_MOUSELEAVE` `util`'e. Hesap anahtarı değişince/silinince gizli ikon, harf, boyut ve eşleşmeyi birlikte taşıyan tek
-  `account::rekey/forget`. Panel `frame::Hooks`'a eklenmez: ikonla açılır, pencere henüz yokken de çalışmalı → ayrı
-  (tür, hesap) anahtarlı kanal arabirimi.
+- **Uygulandı:** `src/panel.rs` (üç ekranın ortak paneli; bilgi ve işi ekranın modülü verir: `panel_info`/`panel_act`),
+  `src/account.rs` (hesap başına harf ve boyut; `rekey`/`forget` tek yerde). Çizim ilkeleri `gfx.rs`'e TAŞINMADI:
+  yalnız düzen, on dosya değişirdi. RDP sesi süreçteki tüm denetimlerin ortak oturumu → susturma bütün RDP
+  hesaplarında birlikte (`RdpSessiz`); Mac sesi kendi oturum GUID'inde, ölçüldü. RDP mini: uzak çözünürlük değişmez.
+  Bilinen küçük: kapalı ekranı panelden doğrudan mini açınca pencere bir an büyük görünür.
 - `macview`'daki boyut paneli (`SizerButton`: ses, bağlantı, tam ekran, mini, ekran ekle, ayarlar, çık + boyut kaydırıcı)
   `frame.rs`'e taşınır ve **cihazdan bağımsız** olur: panel bir "kanal" arabirimine bakar
   (`connected()`, `toggle_connection()`, `speaker()`, `set_size()`, `look(Full|Mini|Window)`, `extra_items()`).
@@ -191,6 +192,6 @@ yine de DPI testleri eklendi.
 - 2026-12-16: Açık soruların beşi de önerildiği gibi yanıtlandı (harf = ad ilk harfi). 8. madde eklendi: dosya sürükle-bırak RDP/Windows'a (Faz 5).
 
 ## Sonraki Adım
-Faz 1 commit edildi (köşe düğmeleri, ikon harfi, RDP yenilenme düzeltmesi; üç inceleme yapıldı). Kullanıcı "push et" derse
-push + CI. Kullanıcı elle denesin: RDP tam ekranında köşe düğmeleri çıkıyor mu, gizle/aç sonrası ekran yenilenmiyor mu.
-Ardından Faz 2: önce yapı (gfx.rs, account::rekey/forget), sonra ortak sağ tık paneli ve mini pencere.
+Faz 1 + Faz 2 commit edildi. Kullanıcı "push et" derse push + CI. Elle denenecekler: RDP tam ekranında köşe düğmeleri;
+gizle/aç sonrası ekran yenilenmiyor; RDP mini pencere; iki RDP'den biri miniyken öbürü normal duruyor mu; RDP sesi kapat.
+Ardından Faz 3 (RDP çözünürlüğü), Faz 4 (güven + gösterge + simge; önce decision-council), Faz 5.
