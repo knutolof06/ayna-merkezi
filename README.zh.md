@@ -36,14 +36,14 @@
 
 ## 功能
 
-| | |
-|---|---|
-| <img src="assets/readme/simge/mac.svg" width="40" align="left" alt=""> **窗口里的 Mac** | Mac 的屏幕实时传到 Windows（H.264；4K 时使用 HEVC，约 100 fps）。鼠标、键盘、剪贴板、文件和声音都是双向的。Mac 上不需要远程桌面服务器，只需一个小小的菜单栏助手。 |
-| <img src="assets/readme/simge/uzak.svg" width="40" align="left" alt=""> **井井有条的远程桌面** | 你的 RDP 账户：在线状态用实时圆点显示，网络扫描替你找到电脑，支持 Wake-on-LAN。会话像 Mac 一样在 Ayna 自己的窗口里打开。每个账户的密码只保存在 Windows 凭据管理器中。 |
-| <img src="assets/readme/simge/cubuk.svg" width="40" align="left" alt=""> **常驻任务栏** | 每种连接都有自己的图标，位于每台显示器上“开始”按钮的左侧。点击打开，再点一次隐藏。 |
-| <img src="assets/readme/simge/dil.svg" width="40" align="left" alt=""> **六种语言** | English, 中文, हिन्दी, Español, Français, Türkçe。默认使用你的 Windows 语言。 |
-| <img src="assets/readme/simge/sir.svg" width="40" align="left" alt=""> **隐私从设计开始** | 仅限局域网，没有云端，不需要账户。每次会话都使用全新的密钥（ECDH P-256 + AES-256-GCM）；新设备需要在两边屏幕上确认。 |
-| <img src="assets/readme/simge/yeni.svg" width="40" align="left" alt=""> **自动更新** | 每个版本都经过签名；应用在替换自身之前会先校验签名。 |
+| | | |
+|---|---|---|
+| <img src="assets/readme/simge/mac.svg" width="40" alt=""> | **窗口里的 Mac** | Mac 的屏幕实时传到 Windows（H.264；4K 时使用 HEVC，约 100 fps）。鼠标、键盘、剪贴板、文件和声音都是双向的。Mac 上不需要远程桌面服务器，只需一个小小的菜单栏助手。 |
+| <img src="assets/readme/simge/uzak.svg" width="40" alt=""> | **井井有条的远程桌面** | 你的 RDP 账户：在线状态用实时圆点显示，网络扫描替你找到电脑，支持 Wake-on-LAN。会话像 Mac 一样在 Ayna 自己的窗口里打开。每个账户的密码只保存在 Windows 凭据管理器中。 |
+| <img src="assets/readme/simge/cubuk.svg" width="40" alt=""> | **常驻任务栏** | 每种连接都有自己的图标，位于每台显示器上“开始”按钮的左侧。点击打开，再点一次隐藏。 |
+| <img src="assets/readme/simge/dil.svg" width="40" alt=""> | **六种语言** | English, 中文, हिन्दी, Español, Français, Türkçe。默认使用你的 Windows 语言。 |
+| <img src="assets/readme/simge/sir.svg" width="40" alt=""> | **隐私从设计开始** | 仅限局域网，没有云端，不需要账户。每次会话都使用全新的密钥（ECDH P-256 + AES-256-GCM）；新设备需要在两边屏幕上确认。 |
+| <img src="assets/readme/simge/yeni.svg" width="40" alt=""> | **自动更新** | 每个版本都经过签名；应用在替换自身之前会先校验签名。 |
 
 <p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 

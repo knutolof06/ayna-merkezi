@@ -263,7 +263,7 @@ yine de DPI testleri eklendi.
   `--onizleme`: README önizlemesi ve paylaşım resmi. `tools/readme_gorsel.py`: README'nin SVG'leri.
 
 ## Sonraki Adım
-v56 yayında; tanıtım işi yerelde, push ve GitHub Pages onayı bekliyor. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
+v56 ve tanıtım sitesi (https://knutolof06.github.io/ayna-merkezi/) yayında. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
 RDP tam ekranında köşe düğmeleri ve perde, RDP mini pencere, sabit çözünürlükte ölçekleme, RDP'ye dosya bırakma, geçiş
 tuşları, gösterge/simge/kart, gerçek kilit ve UAC, iki gerçek bilgisayar arasında ses/pano/dosya.
 Bilinen küçükler: RDP/Windows kayıtları sessiz; 25 MB üstü dosya yalnız Ctrl+V ile; kapalı ekran mini açılırken bir an büyük.

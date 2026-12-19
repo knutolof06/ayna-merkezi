@@ -36,14 +36,14 @@
 
 ## What it does
 
-| | |
-|---|---|
-| <img src="assets/readme/simge/mac.svg" width="40" align="left" alt=""> **Mac in a window** | Your Mac's screen streams to Windows in real time (H.264, or HEVC at 4K for ~100 fps). Mouse, keyboard, clipboard, files and sound go both ways. No remote-desktop server on the Mac, just a tiny menu-bar helper. |
-| <img src="assets/readme/simge/uzak.svg" width="40" align="left" alt=""> **Remote Desktop, organised** | Your RDP accounts with live online dots, a network scan that finds machines for you and Wake-on-LAN. Sessions open in Ayna's own window, just like the Mac. Each account keeps its own password in Windows Credential Manager. |
-| <img src="assets/readme/simge/cubuk.svg" width="40" align="left" alt=""> **Lives on the taskbar** | Each kind of connection has its own icon left of Start, on every monitor. Click to open, click again to hide. |
-| <img src="assets/readme/simge/dil.svg" width="40" align="left" alt=""> **Six languages** | English, 中文, हिन्दी, Español, Français, Türkçe. Picks your Windows language by default. |
-| <img src="assets/readme/simge/sir.svg" width="40" align="left" alt=""> **Private by design** | Local network only, no cloud, no account. Every session uses fresh keys (ECDH P-256 + AES-256-GCM); new devices are approved on both screens. |
-| <img src="assets/readme/simge/yeni.svg" width="40" align="left" alt=""> **Updates itself** | Every release is signed; the apps check the signature before they replace themselves. |
+| | | |
+|---|---|---|
+| <img src="assets/readme/simge/mac.svg" width="40" alt=""> | **Mac in a window** | Your Mac's screen streams to Windows in real time (H.264, or HEVC at 4K for ~100 fps). Mouse, keyboard, clipboard, files and sound go both ways. No remote-desktop server on the Mac, just a tiny menu-bar helper. |
+| <img src="assets/readme/simge/uzak.svg" width="40" alt=""> | **Remote Desktop, organised** | Your RDP accounts with live online dots, a network scan that finds machines for you and Wake-on-LAN. Sessions open in Ayna's own window, just like the Mac. Each account keeps its own password in Windows Credential Manager. |
+| <img src="assets/readme/simge/cubuk.svg" width="40" alt=""> | **Lives on the taskbar** | Each kind of connection has its own icon left of Start, on every monitor. Click to open, click again to hide. |
+| <img src="assets/readme/simge/dil.svg" width="40" alt=""> | **Six languages** | English, 中文, हिन्दी, Español, Français, Türkçe. Picks your Windows language by default. |
+| <img src="assets/readme/simge/sir.svg" width="40" alt=""> | **Private by design** | Local network only, no cloud, no account. Every session uses fresh keys (ECDH P-256 + AES-256-GCM); new devices are approved on both screens. |
+| <img src="assets/readme/simge/yeni.svg" width="40" alt=""> | **Updates itself** | Every release is signed; the apps check the signature before they replace themselves. |
 
 <p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 

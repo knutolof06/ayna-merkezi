@@ -36,14 +36,14 @@
 
 ## Qué hace
 
-| | |
-|---|---|
-| <img src="assets/readme/simge/mac.svg" width="40" align="left" alt=""> **El Mac en una ventana** | La pantalla de su Mac llega a Windows en tiempo real (H.264, o HEVC en 4K para unos 100 fps). Ratón, teclado, portapapeles, archivos y sonido van en los dos sentidos. No hace falta ningún servidor de escritorio remoto en el Mac, solo un pequeño asistente en la barra de menús. |
-| <img src="assets/readme/simge/uzak.svg" width="40" align="left" alt=""> **Escritorio remoto, ordenado** | Sus cuentas RDP con un punto que indica en directo si están en línea, un escaneo de red que encuentra los equipos por usted y Wake-on-LAN. Las sesiones se abren en la propia ventana de Ayna, igual que el Mac. Cada cuenta guarda su propia contraseña en el Administrador de credenciales de Windows. |
-| <img src="assets/readme/simge/cubuk.svg" width="40" align="left" alt=""> **Vive en la barra de tareas** | Cada tipo de conexión tiene su propio icono a la izquierda de Inicio, en cada monitor. Un clic para abrir, otro para ocultar. |
-| <img src="assets/readme/simge/dil.svg" width="40" align="left" alt=""> **Seis idiomas** | English, 中文, हिन्दी, Español, Français, Türkçe. Por defecto usa el idioma de Windows. |
-| <img src="assets/readme/simge/sir.svg" width="40" align="left" alt=""> **Privado desde el diseño** | Solo red local: sin nube y sin cuenta. Cada sesión usa claves nuevas (ECDH P-256 + AES-256-GCM); los dispositivos nuevos se aprueban en las dos pantallas. |
-| <img src="assets/readme/simge/yeni.svg" width="40" align="left" alt=""> **Se actualiza solo** | Cada versión va firmada; las aplicaciones comprueban la firma antes de reemplazarse. |
+| | | |
+|---|---|---|
+| <img src="assets/readme/simge/mac.svg" width="40" alt=""> | **El Mac en una ventana** | La pantalla de su Mac llega a Windows en tiempo real (H.264, o HEVC en 4K para unos 100 fps). Ratón, teclado, portapapeles, archivos y sonido van en los dos sentidos. No hace falta ningún servidor de escritorio remoto en el Mac, solo un pequeño asistente en la barra de menús. |
+| <img src="assets/readme/simge/uzak.svg" width="40" alt=""> | **Escritorio remoto, ordenado** | Sus cuentas RDP con un punto que indica en directo si están en línea, un escaneo de red que encuentra los equipos por usted y Wake-on-LAN. Las sesiones se abren en la propia ventana de Ayna, igual que el Mac. Cada cuenta guarda su propia contraseña en el Administrador de credenciales de Windows. |
+| <img src="assets/readme/simge/cubuk.svg" width="40" alt=""> | **Vive en la barra de tareas** | Cada tipo de conexión tiene su propio icono a la izquierda de Inicio, en cada monitor. Un clic para abrir, otro para ocultar. |
+| <img src="assets/readme/simge/dil.svg" width="40" alt=""> | **Seis idiomas** | English, 中文, हिन्दी, Español, Français, Türkçe. Por defecto usa el idioma de Windows. |
+| <img src="assets/readme/simge/sir.svg" width="40" alt=""> | **Privado desde el diseño** | Solo red local: sin nube y sin cuenta. Cada sesión usa claves nuevas (ECDH P-256 + AES-256-GCM); los dispositivos nuevos se aprueban en las dos pantallas. |
+| <img src="assets/readme/simge/yeni.svg" width="40" alt=""> | **Se actualiza solo** | Cada versión va firmada; las aplicaciones comprueban la firma antes de reemplazarse. |
 
 <p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 

@@ -36,14 +36,14 @@
 
 ## Ne yapar
 
-| | |
-|---|---|
-| <img src="assets/readme/simge/mac.svg" width="40" align="left" alt=""> **Pencerede Mac** | Mac'inizin ekranı Windows'a anlık akar (H.264, 4K'da ise yaklaşık 100 fps için HEVC). Fare, klavye, pano, dosyalar ve ses iki yönlü çalışır. Mac'e uzak masaüstü sunucusu kurulmaz, menü çubuğunda küçük bir yardımcı çalışması yeter. |
-| <img src="assets/readme/simge/uzak.svg" width="40" align="left" alt=""> **Derli toplu Uzak Masaüstü** | RDP hesaplarınız: açık olanlar canlı bir noktayla görünür, ağ taraması makineleri sizin yerinize bulur, Wake-on-LAN ile uyandırır. Oturumlar Mac gibi Ayna'nın kendi penceresinde açılır. Her hesap kendi parolasını Windows Kimlik Bilgileri Yöneticisi'nde saklar. |
-| <img src="assets/readme/simge/cubuk.svg" width="40" align="left" alt=""> **Görev çubuğunda durur** | Her bağlantı türünün, her monitörde Başlat'ın solunda kendi simgesi var. Açmak için tıklayın, gizlemek için bir daha tıklayın. |
-| <img src="assets/readme/simge/dil.svg" width="40" align="left" alt=""> **Altı dil** | English, 中文, हिन्दी, Español, Français, Türkçe. Varsayılan olarak Windows'un dilini seçer. |
-| <img src="assets/readme/simge/sir.svg" width="40" align="left" alt=""> **Gizlilik baştan düşünüldü** | Yalnız yerel ağ; bulut yok, hesap yok. Her oturum yeni anahtarlarla açılır (ECDH P-256 + AES-256-GCM); yeni cihazlar iki ekranda da onaylanır. |
-| <img src="assets/readme/simge/yeni.svg" width="40" align="left" alt=""> **Kendini günceller** | Her sürüm imzalıdır; uygulamalar kendilerini yenilemeden önce imzayı kontrol eder. |
+| | | |
+|---|---|---|
+| <img src="assets/readme/simge/mac.svg" width="40" alt=""> | **Pencerede Mac** | Mac'inizin ekranı Windows'a anlık akar (H.264, 4K'da ise yaklaşık 100 fps için HEVC). Fare, klavye, pano, dosyalar ve ses iki yönlü çalışır. Mac'e uzak masaüstü sunucusu kurulmaz, menü çubuğunda küçük bir yardımcı çalışması yeter. |
+| <img src="assets/readme/simge/uzak.svg" width="40" alt=""> | **Derli toplu Uzak Masaüstü** | RDP hesaplarınız: açık olanlar canlı bir noktayla görünür, ağ taraması makineleri sizin yerinize bulur, Wake-on-LAN ile uyandırır. Oturumlar Mac gibi Ayna'nın kendi penceresinde açılır. Her hesap kendi parolasını Windows Kimlik Bilgileri Yöneticisi'nde saklar. |
+| <img src="assets/readme/simge/cubuk.svg" width="40" alt=""> | **Görev çubuğunda durur** | Her bağlantı türünün, her monitörde Başlat'ın solunda kendi simgesi var. Açmak için tıklayın, gizlemek için bir daha tıklayın. |
+| <img src="assets/readme/simge/dil.svg" width="40" alt=""> | **Altı dil** | English, 中文, हिन्दी, Español, Français, Türkçe. Varsayılan olarak Windows'un dilini seçer. |
+| <img src="assets/readme/simge/sir.svg" width="40" alt=""> | **Gizlilik baştan düşünüldü** | Yalnız yerel ağ; bulut yok, hesap yok. Her oturum yeni anahtarlarla açılır (ECDH P-256 + AES-256-GCM); yeni cihazlar iki ekranda da onaylanır. |
+| <img src="assets/readme/simge/yeni.svg" width="40" alt=""> | **Kendini günceller** | Her sürüm imzalıdır; uygulamalar kendilerini yenilemeden önce imzayı kontrol eder. |
 
 <p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 

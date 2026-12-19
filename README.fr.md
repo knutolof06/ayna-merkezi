@@ -36,14 +36,14 @@
 
 ## Ce qu'il fait
 
-| | |
-|---|---|
-| <img src="assets/readme/simge/mac.svg" width="40" align="left" alt=""> **Le Mac dans une fenêtre** | L'écran de votre Mac arrive sur Windows en temps réel (H.264, ou HEVC en 4K pour environ 100 fps). Souris, clavier, presse-papiers, fichiers et son passent dans les deux sens. Aucun serveur de bureau à distance sur le Mac, juste un petit assistant dans la barre des menus. |
-| <img src="assets/readme/simge/uzak.svg" width="40" align="left" alt=""> **Le Bureau à distance, bien rangé** | Vos comptes RDP avec un point qui indique en direct si les machines sont en ligne, une analyse du réseau qui les trouve pour vous et le Wake-on-LAN. Les sessions s'ouvrent dans la fenêtre d'Ayna, comme le Mac. Chaque compte garde son propre mot de passe dans le Gestionnaire d'identification de Windows. |
-| <img src="assets/readme/simge/cubuk.svg" width="40" align="left" alt=""> **Il vit dans la barre des tâches** | Chaque type de connexion a sa propre icône à gauche du bouton Démarrer, sur chaque écran. Un clic pour ouvrir, un autre pour masquer. |
-| <img src="assets/readme/simge/dil.svg" width="40" align="left" alt=""> **Six langues** | English, 中文, हिन्दी, Español, Français, Türkçe. Il prend par défaut la langue de Windows. |
-| <img src="assets/readme/simge/sir.svg" width="40" align="left" alt=""> **Privé par conception** | Réseau local uniquement : pas de cloud, pas de compte. Chaque session utilise des clés neuves (ECDH P-256 + AES-256-GCM) ; les nouveaux appareils sont approuvés sur les deux écrans. |
-| <img src="assets/readme/simge/yeni.svg" width="40" align="left" alt=""> **Il se met à jour tout seul** | Chaque version est signée ; les applications vérifient la signature avant de se remplacer. |
+| | | |
+|---|---|---|
+| <img src="assets/readme/simge/mac.svg" width="40" alt=""> | **Le Mac dans une fenêtre** | L'écran de votre Mac arrive sur Windows en temps réel (H.264, ou HEVC en 4K pour environ 100 fps). Souris, clavier, presse-papiers, fichiers et son passent dans les deux sens. Aucun serveur de bureau à distance sur le Mac, juste un petit assistant dans la barre des menus. |
+| <img src="assets/readme/simge/uzak.svg" width="40" alt=""> | **Le Bureau à distance, bien rangé** | Vos comptes RDP avec un point qui indique en direct si les machines sont en ligne, une analyse du réseau qui les trouve pour vous et le Wake-on-LAN. Les sessions s'ouvrent dans la fenêtre d'Ayna, comme le Mac. Chaque compte garde son propre mot de passe dans le Gestionnaire d'identification de Windows. |
+| <img src="assets/readme/simge/cubuk.svg" width="40" alt=""> | **Il vit dans la barre des tâches** | Chaque type de connexion a sa propre icône à gauche du bouton Démarrer, sur chaque écran. Un clic pour ouvrir, un autre pour masquer. |
+| <img src="assets/readme/simge/dil.svg" width="40" alt=""> | **Six langues** | English, 中文, हिन्दी, Español, Français, Türkçe. Il prend par défaut la langue de Windows. |
+| <img src="assets/readme/simge/sir.svg" width="40" alt=""> | **Privé par conception** | Réseau local uniquement : pas de cloud, pas de compte. Chaque session utilise des clés neuves (ECDH P-256 + AES-256-GCM) ; les nouveaux appareils sont approuvés sur les deux écrans. |
+| <img src="assets/readme/simge/yeni.svg" width="40" alt=""> | **Il se met à jour tout seul** | Chaque version est signée ; les applications vérifient la signature avant de se remplacer. |
 
 <p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
