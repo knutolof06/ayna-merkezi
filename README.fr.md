@@ -128,14 +128,26 @@ Le PC cible doit avoir le Bureau à distance activé (Windows Professionnel, Ent
 
 Ouvrez un autre PC Windows du même réseau comme vous ouvrez le Mac. Windows Famille convient aussi, et l'écran du PC que vous regardez reste allumé.
 
-- **Partagez :** sur ce PC, activez *Paramètres → Partager ce PC* (désactivé par défaut) et lisez son code à 9 chiffres.
-- **Connectez-vous :** ici, ajoutez-le dans *Paramètres → PC Windows*. Il a sa propre icône dans la barre des tâches, sa fenêtre, sa taille et sa mini-fenêtre. S'il a plusieurs écrans, le bouton d'écran numéroté au-dessus de la fenêtre passe au suivant. Les écrans branchés mais éteints du PC partagé sont ignorés pendant la connexion : aucune fenêtre ne se cache sur un écran invisible ; la disposition revient ensuite (désactivable dans les paramètres). Certains écrans se disent allumés même éteints : le bouton à côté du bouton numéroté ne garde que l'écran que vous regardez, puis ramène les autres.
+- **Partagez :** sur ce PC, activez *Paramètres → Partage* (désactivé par défaut) et lisez son code à 9 chiffres.
+- **Connectez-vous :** ici, ajoutez-le dans *Paramètres → Ordinateurs*. Il a sa propre icône dans la barre des tâches, sa fenêtre, sa taille et sa mini-fenêtre. S'il a plusieurs écrans, le bouton d'écran numéroté au-dessus de la fenêtre passe au suivant. Les écrans branchés mais éteints du PC partagé sont ignorés pendant la connexion : aucune fenêtre ne se cache sur un écran invisible ; la disposition revient ensuite (désactivable dans les paramètres). Certains écrans se disent allumés même éteints : le bouton à côté du bouton numéroté ne garde que l'écran que vous regardez, puis ramène les autres.
 - **Vous gardez la main :** un nouvel appareil affiche le même code à 6 chiffres sur les deux écrans. Ensuite, le PC partagé demande à chaque fois, sauf si vous cochez que vous faites confiance à l'appareil.
 - **Toujours visible :** quand quelqu'un regarde, une petite pastille en haut indique qui, et une icône près de l'horloge met fin à la session. Pas de pastille, pas de session.
 - **Verrouillez quand vous voulez :** verrouiller le PC partagé ou une demande UAC suspend l'image et toute saisie ; la raison est indiquée à l'observateur.
 - **Son, presse-papiers et fichiers :** le son de ce PC est lu ici, le texte et les images se copient dans les deux sens, et les fichiers déposés vont dans le dossier de l'Explorateur sous le pointeur (sinon sur le bureau ou dans Téléchargements). Pour rapporter des fichiers, faites-les glisser hors de la fenêtre, ou Ctrl+C là-bas puis Ctrl+V ici. Les fichiers reçus ne sont jamais ouverts et n'écrasent rien ; le PC partagé peut désactiver cette fonction.
 
 Ouvrir un PC Windows depuis le Mac est prévu.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
+## Tout dans une seule fenêtre
+
+<p align="center"><img src="assets/readme/ayarlar.png" width="860" alt="La fenêtre d'Ayna : ce PC d'un côté du miroir, le Mac de l'autre"></p>
+
+- **Vue d'ensemble :** ce PC d'un côté du miroir, le Mac de l'autre. La ligne qui les sépare s'allume tant qu'ils sont connectés ; vos ordinateurs sont juste en dessous, à un clic.
+- **Scènes :** *Travail*, *Fluide*, *Présentation* et *Silence* changent plusieurs réglages à la fois. Cliquez à nouveau sur la même et vos réglages reviennent. Aucune scène n'active le micro, les notifications ni quoi que ce soit de privé.
+- **Il suffit d'écrire :** taper dans la fenêtre cherche parmi les réglages, les outils et les ordinateurs ; Entrée sélectionne le premier résultat, Entrée à nouveau le lance. Tab, Entrée et Ctrl+1–7 fonctionnent partout.
+- **Les raccourcis** sont dessinés sur un clavier : les touches éclairées fonctionnent avec Ctrl+Alt et sont cliquables.
+- **Sombre, clair** ou comme Windows.
 
 <p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
@@ -152,7 +164,7 @@ Les détails du protocole se trouvent en tête de [`src/mac.rs`](src/mac.rs) et 
 
 ## Langues
 
-Windows : Paramètres → Langue (English, 中文, हिन्दी, Español, Français, Türkçe). Par défaut, elle suit la langue d'affichage de Windows. L'assistant Mac suit la langue de macOS.
+Windows : Paramètres → Général → Langue (English, 中文, हिन्दी, Español, Français, Türkçe). Par défaut, elle suit la langue d'affichage de Windows. L'assistant Mac suit la langue de macOS.
 
 Les traductions se trouvent dans [`src/i18n_data.rs`](src/i18n_data.rs) ; un test échoue s'il manque la traduction d'un texte de l'interface. Les corrections sont les bienvenues.
 

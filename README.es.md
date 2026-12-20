@@ -128,14 +128,26 @@ El PC de destino necesita tener activado Escritorio remoto (Windows Pro, Enterpr
 
 Abra otro PC con Windows de la misma red igual que abre el Mac. También sirve Windows Home, y la pantalla del PC que está viendo sigue encendida.
 
-- **Comparta:** en ese PC active *Configuración → Compartir este PC* (desactivado de serie) y lea su código de 9 cifras.
-- **Conéctese:** aquí, añádalo en *Configuración → PC con Windows*. Tendrá su propio icono en la barra de tareas, ventana, tamaño y miniventana. Si tiene varios monitores, el botón de pantalla numerado sobre la ventana pasa al siguiente. Los monitores conectados pero apagados del PC compartido se omiten mientras está conectado, así ninguna ventana queda en una pantalla que no puede ver; después vuelve la disposición anterior (se puede desactivar en la configuración). Algunos monitores dicen estar encendidos aunque no lo estén: el botón junto al numerado deja solo la pantalla que está viendo y, al pulsarlo otra vez, recupera las demás.
+- **Comparta:** en ese PC active *Configuración → Compartir* (desactivado de serie) y lea su código de 9 cifras.
+- **Conéctese:** aquí, añádalo en *Configuración → Ordenadores*. Tendrá su propio icono en la barra de tareas, ventana, tamaño y miniventana. Si tiene varios monitores, el botón de pantalla numerado sobre la ventana pasa al siguiente. Los monitores conectados pero apagados del PC compartido se omiten mientras está conectado, así ninguna ventana queda en una pantalla que no puede ver; después vuelve la disposición anterior (se puede desactivar en la configuración). Algunos monitores dicen estar encendidos aunque no lo estén: el botón junto al numerado deja solo la pantalla que está viendo y, al pulsarlo otra vez, recupera las demás.
 - **Usted decide:** un dispositivo nuevo muestra el mismo código de 6 cifras en ambas pantallas. Después, el PC compartido pregunta cada vez, salvo que marque que confía en ese dispositivo.
 - **Siempre a la vista:** mientras alguien mira, un pequeño indicador arriba dice quién es y un icono junto al reloj termina la sesión. Sin indicador no hay sesión.
 - **Bloquéelo cuando quiera:** al bloquear el PC compartido o al aparecer un aviso de UAC se detienen la imagen y la entrada, y se explica el motivo a quien mira.
 - **Sonido, portapapeles y archivos:** el sonido de ese PC suena aquí, el texto y las imágenes se copian en ambos sentidos y los archivos que suelte van a la carpeta del Explorador bajo el puntero (o al escritorio, o a Descargas). Para traer archivos, arrástrelos fuera de la ventana o pulse Ctrl+C allí y Ctrl+V aquí. Los archivos recibidos nunca se abren ni sobrescriben otros, y el PC compartido puede desactivarlo.
 
 Abrir un PC con Windows desde el Mac está previsto.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
+## Todo en una ventana
+
+<p align="center"><img src="assets/readme/ayarlar.png" width="860" alt="La ventana de Ayna: este PC a un lado del espejo, el Mac al otro"></p>
+
+- **Resumen:** este PC a un lado del espejo y el Mac al otro. La línea que los separa se ilumina mientras están conectados; sus ordenadores están justo debajo, a un clic.
+- **Escenas:** *Trabajo*, *Fluido*, *Presentación* y *Silencio* cambian varios ajustes a la vez. Pulse la misma otra vez y vuelven los suyos. Ninguna escena activa el micrófono, las notificaciones ni nada privado.
+- **Solo escriba:** al escribir en la ventana se buscan ajustes, herramientas y ordenadores; Intro selecciona el primer resultado y otra vez Intro lo ejecuta. Tab, Intro y Ctrl+1–7 funcionan en todas partes.
+- **Los atajos** aparecen sobre un teclado: las teclas iluminadas funcionan con Ctrl+Alt y también se pueden pulsar con el ratón.
+- **Oscuro, claro** o como Windows.
 
 <p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
@@ -152,7 +164,7 @@ Los detalles del protocolo están al principio de [`src/mac.rs`](src/mac.rs) y d
 
 ## Idiomas
 
-Windows: Configuración → Idioma (English, 中文, हिन्दी, Español, Français, Türkçe). Por defecto sigue el idioma de visualización de Windows. El asistente del Mac sigue el idioma de macOS.
+Windows: Configuración → General → Idioma (English, 中文, हिन्दी, Español, Français, Türkçe). Por defecto sigue el idioma de visualización de Windows. El asistente del Mac sigue el idioma de macOS.
 
 Las traducciones están en [`src/i18n_data.rs`](src/i18n_data.rs); una prueba falla si a algún texto de la interfaz le falta la traducción. Las correcciones son muy bienvenidas.
 

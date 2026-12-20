@@ -263,7 +263,16 @@ yine de DPI testleri eklendi.
   cümleler `tools/video/ses/`. Yeniden okutma: `ses_yz.py`. Müzik ve efektler `ses_karis.py`'de hesaplanır.
   `--onizleme`: README önizlemesi ve paylaşım resmi. `tools/readme_gorsel.py`: README'nin SVG'leri.
 
+## Ayarlar'ın yeni tasarımı (2026-12-20)
+- Kullanıcı isteği: "ayarlar kısmını güzel, yaratıcı tasarla, yeni özellikler ekle, full kontrol et". Dil, site ve filmle aynı.
+- `look.rs` renkler/yazı/çizim (bütün pencereler), `pages.rs` sayfalar (durumdan üretilen parça listesi: çizim, tıklama ve
+  klavye aynı listeden), `hub.rs` pencere, `scenes.rs` sahneler. `featview.rs` silindi: Özellikler artık bir sayfa.
+- Yeni: genel bakış (ayna), sahneler (başlatıcıda da), arama, klavye haritası, tema, sorun günlüğü düğmesi, tam klavye kullanımı.
+- `hub::patch` yalnız üstüne gelinen parçayı çizer; `gallery` testi (elle) bunun tam çizimle aynı olduğunu denetler ve bütün
+  sayfaları ekranda açmadan resme döker. Yeni metin eklerken `texts_fit_in_every_language` taşmayı yakalar.
+
 ## Sonraki Adım
+Yeni Ayarlar tasarımı v57 olarak yayına gönderildi (9ad0f73, Mac'te Ctrl+Q ile birlikte). Gerçek kullanımda denenmedi: kullanıcının izlenimini bekle.
 v56 ve tanıtım sitesi (https://knutolof06.github.io/ayna-merkezi/) yayında. İki bilgisayar da yeni sürüm olmalı. Kullanıcının deneme sonuçlarını bekle; hata bildirirse önce `%TEMP%\\iPhoneAyna.log`. Elle denenmemiş olanlar:
 RDP tam ekranında köşe düğmeleri ve perde, RDP mini pencere, sabit çözünürlükte ölçekleme, RDP'ye dosya bırakma, geçiş
 tuşları, gösterge/simge/kart, gerçek kilit ve UAC, iki gerçek bilgisayar arasında ses/pano/dosya.

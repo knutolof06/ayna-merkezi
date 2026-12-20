@@ -128,14 +128,26 @@ The target PC needs Remote Desktop turned on (Windows Pro, Enterprise or Server)
 
 Open another Windows PC on the same network the way you open the Mac. Windows Home works too, and the screen of the PC you are viewing stays on.
 
-- **Share:** on that PC turn on *Settings → Share this computer* (off by default) and read its 9-digit code.
-- **Connect:** here, add it under *Settings → Windows computers*. It gets its own taskbar icon, window, size and mini window. If it has several monitors, the numbered screen button above the window moves to the next one. Monitors of the shared PC that are plugged in but switched off are left out while you are connected, so no window hides on a screen you cannot see; the layout comes back afterwards (you can turn this off in Settings). Some monitors claim to be on even when they are not: the button next to the numbered one keeps only the screen you are looking at, and brings the others back.
+- **Share:** on that PC turn on *Settings → Sharing* (off by default) and read its 9-digit code.
+- **Connect:** here, add it under *Settings → Computers*. It gets its own taskbar icon, window, size and mini window. If it has several monitors, the numbered screen button above the window moves to the next one. Monitors of the shared PC that are plugged in but switched off are left out while you are connected, so no window hides on a screen you cannot see; the layout comes back afterwards (you can turn this off in Settings). Some monitors claim to be on even when they are not: the button next to the numbered one keeps only the screen you are looking at, and brings the others back.
 - **You stay in charge:** a new device shows the same 6-digit code on both screens. After that the shared PC asks every time, unless you tick *Trust this device*.
 - **Always visible:** while someone is watching, a small pill at the top says who, and a tray icon by the clock ends the session. No pill, no session.
 - **Lock it any time:** locking the shared PC or a UAC prompt pauses the picture and all input; the viewer is told why.
 - **Sound, clipboard and files:** the PC's sound plays here, text and images copy both ways, and files you drop land in the Explorer folder under the pointer (or the desktop, or Downloads). To bring files back, drag them out of the window, or press Ctrl+C there and Ctrl+V here. Received files are never opened or overwritten, and the shared PC can switch this off.
 
 Opening a Windows PC from the Mac is planned.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
+## One window for everything
+
+<p align="center"><img src="assets/readme/ayarlar.png" width="860" alt="The Ayna window: this PC on one side of the mirror, the Mac on the other"></p>
+
+- **Overview:** this PC on one side of the mirror, the Mac on the other. The line between them lights up while they are connected; your computers are one click below.
+- **Scenes:** *Work*, *Smooth*, *Presentation* and *Quiet* change several settings at once. Click the same one again and your own settings come back. A scene never turns on the microphone, notifications or anything else private.
+- **Just type:** typing anywhere in the window searches settings, tools and computers; Enter selects the first result, Enter again runs it. Tab, Enter and Ctrl+1–7 work everywhere.
+- **Shortcuts** are drawn on a keyboard: lit keys work with Ctrl+Alt, and you can click them.
+- **Dark, light** or like Windows.
 
 <p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
@@ -152,7 +164,7 @@ Protocol details are at the top of [`src/mac.rs`](src/mac.rs) and [`mac-agent/So
 
 ## Languages
 
-Windows: Settings → Language (English, 中文, हिन्दी, Español, Français, Türkçe). The default follows the Windows display language. The Mac helper follows the macOS language.
+Windows: Settings → General → Language (English, 中文, हिन्दी, Español, Français, Türkçe). The default follows the Windows display language. The Mac helper follows the macOS language.
 
 Translations live in [`src/i18n_data.rs`](src/i18n_data.rs); a test fails if any interface text is missing a translation. Corrections are very welcome.
 

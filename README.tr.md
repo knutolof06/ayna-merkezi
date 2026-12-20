@@ -128,14 +128,26 @@ Hedef bilgisayarda Uzak Masaüstü açık olmalıdır (Windows Pro, Enterprise y
 
 Aynı ağdaki başka bir Windows bilgisayarı Mac'i açtığınız gibi açın. Windows Home da olur; baktığınız bilgisayarın ekranı açık kalır.
 
-- **Paylaşın:** o bilgisayarda *Ayarlar → Bu bilgisayarı paylaş*'ı açın (varsayılan kapalı) ve 9 haneli kodu okuyun.
-- **Bağlanın:** burada *Ayarlar → Windows bilgisayarlar*'a ekleyin. Kendi görev çubuğu simgesi, penceresi, boyutu ve mini penceresi olur. Birden çok monitörü varsa pencerenin üstündeki numaralı ekran düğmesi sıradakine geçer. Paylaşan bilgisayarın takılı ama kapalı monitörleri siz bağlıyken devre dışı kalır, hiçbir pencere göremediğiniz bir ekranda kaybolmaz; sonra eski düzen geri gelir (Ayarlar'dan kapatılabilir). Bazı monitörler kapalıyken de açık olduğunu bildirir: numaralı düğmenin yanındaki düğme yalnız baktığınız ekranı bırakır, bir daha basınca ötekileri geri getirir.
+- **Paylaşın:** o bilgisayarda *Ayarlar → Paylaşım*'ı açın (varsayılan kapalı) ve 9 haneli kodu okuyun.
+- **Bağlanın:** burada *Ayarlar → Bilgisayarlar*'a ekleyin. Kendi görev çubuğu simgesi, penceresi, boyutu ve mini penceresi olur. Birden çok monitörü varsa pencerenin üstündeki numaralı ekran düğmesi sıradakine geçer. Paylaşan bilgisayarın takılı ama kapalı monitörleri siz bağlıyken devre dışı kalır, hiçbir pencere göremediğiniz bir ekranda kaybolmaz; sonra eski düzen geri gelir (Ayarlar'dan kapatılabilir). Bazı monitörler kapalıyken de açık olduğunu bildirir: numaralı düğmenin yanındaki düğme yalnız baktığınız ekranı bırakır, bir daha basınca ötekileri geri getirir.
 - **Karar sizde:** yeni cihazda iki ekranda aynı 6 haneli kod görünür. Sonrasında paylaşılan bilgisayar her seferinde sorar; *Bu cihaza güven*'i işaretlerseniz sormaz.
 - **Her zaman görünür:** biri izlerken üstte kim olduğunu yazan küçük bir gösterge, saatin yanında da bağlantıyı bitiren bir simge durur. Gösterge yoksa bağlantı da yok.
 - **İstediğiniz an kilitleyin:** paylaşılan bilgisayar kilitlenince ya da yönetici izni penceresi açılınca görüntü ve girdi durur; izleyene nedeni yazılır.
 - **Ses, pano ve dosyalar:** o bilgisayarın sesi burada çalar, metin ve resim iki yönde kopyalanır; bıraktığınız dosyalar imlecin altındaki Gezgin klasörüne (yoksa masaüstüne ya da İndirilenler'e) gider. Dosya getirmek için pencereden dışarı sürükleyin ya da orada Ctrl+C, burada Ctrl+V'ye basın. Gelen dosya açılmaz, var olanın üstüne yazılmaz; paylaşan bilgisayar bunu kapatabilir.
 
 Mac'ten bir Windows bilgisayarı açmak planda.
+
+<p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
+
+## Her şey tek pencerede
+
+<p align="center"><img src="assets/readme/ayarlar.png" width="860" alt="Ayna penceresi: aynanın bir yüzünde bu bilgisayar, öbür yüzünde Mac"></p>
+
+- **Genel bakış:** aynanın bir yüzünde bu bilgisayar, öbür yüzünde Mac. Bağlıyken aradaki çizgi yanar; bilgisayarlarınız hemen altında, bir tık ötede.
+- **Sahneler:** *Çalışma*, *Akıcı*, *Sunum* ve *Sessiz* birkaç ayarı birden değiştirir. Aynısına yeniden tıklayınca kendi ayarlarınız geri gelir. Hiçbir sahne mikrofonu, bildirimleri ya da özel bir şeyi açmaz.
+- **Yazmanız yeter:** pencerede yazmaya başlayınca ayarlar, araçlar ve bilgisayarlar aranır; Enter ilk sonucu seçer, bir daha basınca çalıştırır. Tab, Enter ve Ctrl+1–7 her yerde işler.
+- **Kısayollar** bir klavyenin üstünde: aydınlık tuşlar Ctrl+Alt ile çalışır, tıklayabilirsiniz de.
+- **Koyu, açık** ya da Windows gibi.
 
 <p align="center"><img src="assets/readme/cizgi.svg" width="100%" alt=""></p>
 
@@ -152,7 +164,7 @@ Protokolün ayrıntıları [`src/mac.rs`](src/mac.rs) ve [`mac-agent/Sources/mai
 
 ## Diller
 
-Windows: Ayarlar → Dil (English, 中文, हिन्दी, Español, Français, Türkçe). Varsayılan dil Windows'un görüntü dilini izler. Mac yardımcısı macOS'un dilini izler.
+Windows: Ayarlar → Genel → Dil (English, 中文, हिन्दी, Español, Français, Türkçe). Varsayılan dil Windows'un görüntü dilini izler. Mac yardımcısı macOS'un dilini izler.
 
 Çeviriler [`src/i18n_data.rs`](src/i18n_data.rs) dosyasında; arayüzdeki herhangi bir metnin çevirisi eksikse bir test başarısız olur. Düzeltmelerinizi memnuniyetle bekliyoruz.
 
