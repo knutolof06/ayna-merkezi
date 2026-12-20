@@ -1117,6 +1117,7 @@ final class Injector {
             e?.type = .flagsChanged
             e?.flags = flags
             e?.post(tap: .cghidEventTap)
+            if !flags.contains(.maskCommand) { holdControl(false) }
             return
         }
         if code == 0x39 { // Caps Lock: basışta durum değişir, flagsChanged olarak gider
@@ -1134,6 +1135,16 @@ final class Injector {
                 finderCut = nil
                 swallowed.insert(code)
                 return
+            }
+            // Ctrl+Q Windows'ta uygulamayı kapatmaz, Mac'te Cmd+Q kapatır: uygulamaya hiç gitmez.
+            // Minecraft'ta Ctrl+Q elindeki yığını atar.
+            if code == Injector.kQ, mapped[code] == nil, flags.contains(.maskCommand),
+               flags.isDisjoint(with: [.maskAlternate, .maskControl]) {
+                guard !switching, Injector.javaInFront() else {
+                    swallowed.insert(code)
+                    return
+                }
+                holdControl(true)
             }
         } else if swallowed.remove(code) != nil {
             return
@@ -1153,6 +1164,24 @@ final class Injector {
         let e = CGEvent(keyboardEventSource: source, virtualKey: m.code, keyDown: down)
         e?.flags = f
         e?.post(tap: .cghidEventTap)
+    }
+
+    /// Java oyunları (Minecraft) Ctrl'yi olayın bayrağından değil tuşun durumundan okur: Ctrl+Q'dan sonra
+    /// Ctrl (Mac'e gelen Cmd) bırakılana dek gerçek Control da basılı tutulur. Cmd'ye atanmış eğilme sürer.
+    private var controlHeld = false
+    private func holdControl(_ down: Bool) {
+        guard controlHeld != down else { return }
+        controlHeld = down
+        let e = CGEvent(keyboardEventSource: source, virtualKey: 0x3B, keyDown: down)
+        e?.type = .flagsChanged
+        e?.flags = down ? flags.union(.maskControl) : flags
+        e?.post(tap: .cghidEventTap)
+    }
+
+    /// Öndeki uygulama doğrudan java ile mi çalışıyor (Minecraft)?
+    private static func javaInFront() -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
+        return app.executableURL?.lastPathComponent == "java" || app.bundleIdentifier?.hasPrefix("com.azul.zulu") == true
     }
 
     /// Beklenen dosyalar panoya kondu: yutulan Cmd+V şimdi basılır.
@@ -1181,6 +1210,7 @@ final class Injector {
     private static let kLeft: UInt16 = 0x7B, kRight: UInt16 = 0x7C, kDown: UInt16 = 0x7D, kUp: UInt16 = 0x7E
     private static let kC: UInt16 = 0x08, kD: UInt16 = 0x02, kI: UInt16 = 0x22, kV: UInt16 = 0x09, kW: UInt16 = 0x0D
     private static let kX: UInt16 = 0x07, kY: UInt16 = 0x10, kZ: UInt16 = 0x06, kOpenBracket: UInt16 = 0x21, kCloseBracket: UInt16 = 0x1E
+    private static let kQ: UInt16 = 0x0C, kH: UInt16 = 0x04, kM: UInt16 = 0x2E
     /// Finder'da dosya işlemine çevrilen tuşlar (öbür tuşlarda odak sorulmaz).
     private static let finderKeys: Set<UInt16> = [kDelete, kD, kReturn, kEnter, kF2, kBackspace, kUp, kX, kC, kV]
 
@@ -1239,6 +1269,11 @@ final class Injector {
              K.kBackspace where cmd && !opt, K.kDelete where cmd && !opt:
             // Ctrl+ok / Ctrl+Backspace / Ctrl+Delete: kelime kelime.
             return Mapping(code, add: [.maskAlternate], remove: [.maskCommand])
+        case K.kQ where cmd && !opt && K.javaInFront():
+            return Mapping(code, add: [.maskControl], remove: [.maskCommand])
+        case K.kH where cmd && !opt && K.javaInFront(), K.kM where cmd && !opt && K.javaInFront():
+            // Oyunda Ctrl ile eğilirken harita vb. tuşlar pencereyi gizlemesin (Cmd+H / Cmd+M).
+            return Mapping(code, remove: [.maskCommand])
         case K.kY where cmd && !opt && !shift:
             return Mapping(K.kZ, add: [.maskShift])
         case K.kTab where cmd && !opt:
@@ -1321,6 +1356,7 @@ final class Injector {
         keys.removeAll()
         mapped.removeAll()
         swallowed.removeAll()
+        holdControl(false)
     }
 }
 
