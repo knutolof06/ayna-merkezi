@@ -24,6 +24,7 @@ use crate::i18n::{t, tf};
 use crate::mac::FoundFile;
 use crate::macextra::{App, ICON};
 use crate::macview;
+use crate::scenes::{self, Scene};
 use crate::shortcut;
 use crate::taskbar::Canvas;
 use crate::util::{self, height, width};
@@ -64,6 +65,7 @@ const COMMANDS: [Action; 16] = [
 enum Item {
     App(App),
     Do(Action),
+    Scene(Scene),
     /// Mac'te açılacak web adresi ve görünen ad.
     Web(String, String),
     /// Mac'te bulunan dosya: aramanın numarası, sırası.
@@ -102,7 +104,7 @@ fn with<R>(f: impl FnOnce(&mut Launcher) -> R) -> Option<R> {
 }
 
 /// Küçük harf, Türkçe harfler ASCII karşılığıyla ("Müzik" = "muzik", "İ" = "i").
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     s.chars()
         .filter_map(|c| match c {
             'ı' | 'İ' | 'I' => Some('i'),
@@ -169,6 +171,9 @@ fn search(query: &str, apps: &[App], (serial, files): &(u32, Vec<FoundFile>), co
     }
     if !q.is_empty() || apps.is_empty() || !connected {
         found.extend(COMMANDS.iter().filter(|a| connected || !a.needs_mac()).filter_map(|a| Some((score(a.title(), &q)?, Item::Do(*a)))));
+        if !q.is_empty() {
+            found.extend(scenes::ALL.into_iter().filter_map(|s| Some((score(s.title(), &q).or_else(|| score(t("Sahneler", "Scenes"), &q))?, Item::Scene(s)))));
+        }
     }
     if connected {
         // Adı aynı başlayan uygulama dosyanın önünde, zayıf eşleşen arkasında.
@@ -340,6 +345,11 @@ unsafe fn choose(hwnd: HWND, index: Option<usize>) {
     let _ = ShowWindow(hwnd, SW_HIDE);
     match item {
         Item::Do(a) => actions::run(a),
+        Item::Scene(s) => {
+            scenes::toggle(s);
+            let on = scenes::active() == Some(s);
+            macview::say(&if on { tf("Sahne açık: {}", "Scene on: {}", &[&s.title()]) } else { t("Önceki ayarlara dönüldü.", "Back to your previous settings.").into() });
+        }
         Item::App(a) => {
             macview::with_mac(|m| m.open_on_mac(&a.path, false));
             macview::bring();
@@ -592,16 +602,17 @@ impl Launcher {
                     Mode::Launch => t("Mac'te uygulama, dosya, komut ya da adres…", "Mac app, file, command or address…"),
                     Mode::History => t("Pano geçmişinde ara…", "Search clipboard history…"),
                 };
-                text(mem, f.title, p.secondary, hint, field, DT_LEFT);
+                text(mem, f.title, p.secondary, hint.trim_end_matches('…'), field, DT_LEFT);
             } else {
                 text(mem, f.title, p.text, &format!("{}|", self.query), field, DT_LEFT | DT_END_ELLIPSIS);
             }
             for (i, b) in &rows {
                 let on = *i == self.selected;
-                let (color, dim) = if on { ([1.0; 3], [0.9; 3]) } else { (p.text, p.secondary) };
+                let (color, dim) = if on { (p.on_accent, p.on_accent) } else { (p.text, p.secondary) };
                 let (name, hint) = match &self.items[*i] {
                     Item::App(a) => (a.name.as_str(), String::new()),
                     Item::Do(a) => (a.title(), if Feature::Hotkeys.on() { a.shortcut() } else { "" }.into()),
+                    Item::Scene(x) => (x.title(), if scenes::active() == Some(*x) { t("Geri al", "Undo") } else { t("Sahneler", "Scenes") }.into()),
                     Item::Web(_, label) => (label.as_str(), String::new()),
                     Item::File(_, _, f) => (f.name(), f.place()),
                     Item::Clip(i) => (i.label.as_str(), if i.mac { "Mac" } else { "Windows" }.into()),
@@ -665,6 +676,20 @@ impl Launcher {
                 }
             };
             text(mem, f.small, p.secondary, foot, [20.0 * s, h as f32 - FOOT * s, wf - 20.0 * s, h as f32], DT_LEFT);
+        });
+    }
+}
+
+/// Galeri.
+#[cfg(test)]
+pub(crate) fn sample() {
+    unsafe {
+        let hwnd = with(|l| l.hwnd).or_else(|| create()).unwrap();
+        let s = util::scale(hwnd);
+        let _ = SetWindowPos(hwnd, HWND::default(), 0, 0, (W * s) as i32, ((FIELD + ROWS as f32 * ROW + FOOT) * s) as i32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+        with(|l| {
+            l.refresh();
+            l.paint();
         });
     }
 }

@@ -45,7 +45,7 @@ use crate::pcdisplay;
 use crate::pcfront;
 use crate::pcnotice;
 use crate::pcshare::{self, Link, Share};
-use crate::util::{self, rgb, wide};
+use crate::util::{self, wide};
 
 /// UDP (bulma) ve TCP (oturum) bağlantı noktası: Mac ajanınınkiyle (21130) çakışmasın.
 pub const PORT: u16 = 21131;
@@ -2645,23 +2645,25 @@ unsafe fn paint_question(hwnd: HWND, dc: HDC) {
 }
 
 unsafe fn draw_question(q: &Question, dc: HDC, c: RECT) {
-    let bg = CreateSolidBrush(rgb(0x2C, 0x2C, 0x2E));
+    let p = crate::look::palette(false);
+    let of = crate::look::colorref;
+    let bg = CreateSolidBrush(of(p.card));
     FillRect(dc, &c, bg);
     let _ = DeleteObject(bg);
-    let frame = CreateSolidBrush(rgb(0x5A, 0x5A, 0x5E));
+    let frame = CreateSolidBrush(of(p.switch_off));
     FrameRect(dc, &c, frame);
     let _ = DeleteObject(frame);
-    draw_text(dc, q.title_font, &q.title, q.title_rect, rgb(0xFF, 0xFF, 0xFF), DT_WORDBREAK);
-    draw_text(dc, q.font, &q.text, q.body, rgb(0xD1, 0xD1, 0xD6), DT_WORDBREAK);
+    draw_text(dc, q.title_font, &q.title, q.title_rect, of(p.text), DT_WORDBREAK);
+    draw_text(dc, q.font, &q.text, q.body, of(p.text), DT_WORDBREAK);
 
     // Güven kutucuğu; pasifken soluk.
     let r = q.trust_row;
     let side = r.bottom - r.top;
     let square = RECT { left: r.left, top: r.top, right: r.left + side, bottom: r.bottom };
-    let (blue, gray) = (rgb(0x0A, 0x84, 0xFF), rgb(0x8E, 0x8E, 0x93));
-    fill_round(dc, square, side / 3, if q.trust { blue } else if q.ready { gray } else { rgb(0x5A, 0x5A, 0x5E) });
+    let (blue, gray) = (of(p.accent), of(p.secondary));
+    fill_round(dc, square, side / 3, if q.trust { blue } else if q.ready { gray } else { of(p.switch_off) });
     if q.trust {
-        let pen = CreatePen(PS_SOLID, (side / 9).max(2), rgb(0xFF, 0xFF, 0xFF));
+        let pen = CreatePen(PS_SOLID, (side / 9).max(2), of(p.on_accent));
         let old = SelectObject(dc, pen);
         let at = |x: i32, y: i32| POINT { x: square.left + side * x / 20, y: square.top + side * y / 20 };
         let _ = Polyline(dc, &[at(5, 10), at(9, 14), at(15, 6)]);
@@ -2670,19 +2672,19 @@ unsafe fn draw_question(q: &Question, dc: HDC, c: RECT) {
     } else {
         let b = (side / 12).max(1);
         let inner = RECT { left: square.left + b, top: square.top + b, right: square.right - b, bottom: square.bottom - b };
-        fill_round(dc, inner, side / 3, rgb(0x2C, 0x2C, 0x2E));
+        fill_round(dc, inner, side / 3, of(p.card));
     }
     let label = RECT { left: square.right + side / 2, ..r };
-    draw_text(dc, q.font, &q.trust_text, label, if q.ready { rgb(0xF2, 0xF2, 0xF7) } else { gray }, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    draw_text(dc, q.font, &q.trust_text, label, if q.ready { of(p.text) } else { gray }, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
 
     let radius = (q.deny.bottom - q.deny.top) / 2;
-    let deny = if q.pressed == Some(Choice::Deny) { rgb(0x3A, 0x3A, 0x3C) } else { rgb(0x48, 0x48, 0x4A) };
+    let deny = if q.pressed == Some(Choice::Deny) { of(p.field) } else { of(p.switch_off) };
     fill_round(dc, q.deny, radius, deny);
-    draw_text(dc, q.font, &q.deny_text, q.deny, rgb(0xFF, 0xFF, 0xFF), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+    draw_text(dc, q.font, &q.deny_text, q.deny, of(p.text), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
     let (fill, fg) = match (q.ready, q.pressed == Some(Choice::Allow)) {
-        (false, _) => (rgb(0x3A, 0x3A, 0x3C), gray),
-        (true, true) => (rgb(0x00, 0x60, 0xDF), rgb(0xFF, 0xFF, 0xFF)),
-        (true, false) => (blue, rgb(0xFF, 0xFF, 0xFF)),
+        (false, _) => (of(p.field), gray),
+        (true, true) => (of(crate::taskbar::hex(0x4A86CC)), of(p.on_accent)),
+        (true, false) => (blue, of(p.on_accent)),
     };
     fill_round(dc, q.allow, radius, fill);
     draw_text(dc, q.font, &q.allow_text, q.allow, fg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);

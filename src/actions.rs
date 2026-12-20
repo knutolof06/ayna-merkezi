@@ -1,4 +1,4 @@
-//! Kısayollardan, başlatıcıdan ve Özellikler penceresinden çalıştırılan eylemler.
+//! Kısayollardan, başlatıcıdan ve Ayarlar penceresinden çalıştırılan eylemler.
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::HWND;
@@ -7,7 +7,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::i18n::t;
 use crate::macextra::Power;
 use crate::macview::{self, Look};
-use crate::{auto, featview, launcher, ocr, screens, util};
+use crate::pages::Page;
+use crate::{auto, hub, launcher, ocr, screens, util};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -142,7 +143,7 @@ pub fn run(action: Action) {
         Action::History => launcher::history(),
         Action::Game => auto::toggle_game(),
         Action::Wake => macview::wake(),
-        Action::Features => featview::show(),
+        Action::Features => hub::open(Page::Features),
         Action::Sleep => macview::power(Power::Sleep),
         Action::SleepAfter => auto::toggle_sleep_after(),
         Action::Lock => {

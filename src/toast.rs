@@ -16,7 +16,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::taskbar;
-use crate::util::{self, height, rgb, width, wide};
+use crate::util::{self, height, width, wide};
 
 /// Bildirim alanı penceresinin sınıfı ("iPhoneAyna.Bildirim") ile aynı olmamalı: aynı adla kaydedilince
 /// balon o pencerenin yordamını kullanıyor, ne yazısı çiziliyor ne de gizleniyordu.
@@ -175,7 +175,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let dc = BeginPaint(hwnd, &mut ps);
             let mut c = RECT::default();
             let _ = GetClientRect(hwnd, &mut c);
-            let brush = CreateSolidBrush(rgb(0x2C, 0x2C, 0x2E));
+            let p = crate::look::palette(false);
+            let brush = CreateSolidBrush(crate::look::colorref(p.card));
             FillRect(dc, &c, brush);
             let _ = DeleteObject(brush);
             if let Some((text, font)) = TOAST.with(|t| t.borrow().as_ref().map(|t| (t.text.clone(), t.font))) {
@@ -188,7 +189,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 };
                 let prev = SelectObject(dc, font);
                 SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, rgb(0xF2, 0xF2, 0xF7));
+                SetTextColor(dc, crate::look::colorref(p.text));
                 let mut buf = text_buf(&text);
                 DrawTextW(dc, &mut buf, &mut r, DT_WORDBREAK | DT_CENTER);
                 SelectObject(dc, prev);

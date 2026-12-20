@@ -875,8 +875,11 @@ impl Mac {
 
     /// Ayarlardaki görüntü kalitesi değişti (sıradakine geçer).
     pub fn cycle_quality(&self) {
-        let next = (quality() + 1) % 3;
-        util::write_setting(QUALITY_SETTING, next as u32);
+        self.set_quality((quality() + 1) % 3);
+    }
+
+    pub fn set_quality(&self, q: u8) {
+        util::write_setting(QUALITY_SETTING, u32::from(q));
         self.apply_quality();
     }
 

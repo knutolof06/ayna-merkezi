@@ -327,7 +327,7 @@ pub fn update_pause() {
     });
 }
 
-/// Özellikler penceresindeki anahtar: kaydedilir ve hemen uygulanır.
+/// Özellikler sayfasındaki anahtar: kaydedilir ve hemen uygulanır.
 pub fn set_feature(f: Feature, on: bool) {
     f.set(on);
     match f {
@@ -2089,7 +2089,8 @@ impl View {
             let f = form_layout(&rc, s);
             let mut c = Canvas::new(w as usize, h as usize);
             c.fill_background(p.bg, 1.0);
-            draw_mac(&mut c, f.glyph.0, f.glyph.1, s * 2.6, p.secondary);
+            hub::glow(&mut c, f.glyph.0, f.glyph.1, 170.0 * s, p.mac, 0.18);
+            draw_mac(&mut c, f.glyph.0, f.glyph.1, s * 2.6, p.mac);
 
             // Eşleşilmişse kod hazırdır: yalnız düğme yeter.
             let (ask_title, ask) = if saved_code().is_some_and(|c| Mac::paired(&c)) {
@@ -2151,6 +2152,7 @@ impl View {
                 card_bg(&mut c, f.field, p.field, 12.0 * s);
             }
             let two = self.asks_code();
+            let primary = button == t("Bağlan", "Connect");
             let shade = |ctl: Ctl| {
                 if self.pressed == Some(ctl) {
                     0.75
@@ -2164,7 +2166,7 @@ impl View {
                 card_bg_alpha(&mut c, f.yes, p.accent, 12.0 * s, shade(Ctl::Yes));
                 card_bg_alpha(&mut c, f.no, p.switch_off, 12.0 * s, shade(Ctl::Button));
             } else {
-                let color = if button == t("Bağlan", "Connect") { p.accent } else { p.switch_off };
+                let color = if primary { p.accent } else { p.switch_off };
                 card_bg_alpha(&mut c, f.button, color, 12.0 * s, shade(Ctl::Button));
             }
             let fonts = &self.fonts;
@@ -2175,10 +2177,10 @@ impl View {
                     text(mem, fonts.big, p.text, sas, f.sas, DT_CENTER);
                 }
                 if two {
-                    text(mem, fonts.body, [1.0, 1.0, 1.0], t("Kodlar aynı", "Codes match"), f.yes, DT_CENTER);
-                    text(mem, fonts.body, [1.0, 1.0, 1.0], t("Vazgeç", "Cancel"), f.no, DT_CENTER);
+                    text(mem, fonts.body, p.on_accent, t("Kodlar aynı", "Codes match"), f.yes, DT_CENTER);
+                    text(mem, fonts.body, p.text, t("Vazgeç", "Cancel"), f.no, DT_CENTER);
                 } else {
-                    text(mem, fonts.body, [1.0, 1.0, 1.0], button, f.button, DT_CENTER);
+                    text(mem, fonts.body, if primary { p.on_accent } else { p.text }, button, f.button, DT_CENTER);
                 }
                 if !note.is_empty() {
                     let mut r = to_rect(&f.note);

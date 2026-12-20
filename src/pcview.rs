@@ -1162,7 +1162,8 @@ impl View {
         let f = form_layout(&rc, s);
         let mut c = Canvas::new(w as usize, h as usize);
         c.fill_background(p.bg, 1.0);
-        draw_pc(&mut c, f.glyph.0, f.glyph.1, s * 2.6, p.secondary);
+        hub::glow(&mut c, f.glyph.0, f.glyph.1, 170.0 * s, p.accent, 0.16);
+        draw_pc(&mut c, f.glyph.0, f.glyph.1, s * 2.6, p.accent);
         let form = matches!(state, State::Idle | State::Failed(_));
         let two = self.asks_code();
         let known = self.mac.pc_known();
@@ -1267,10 +1268,10 @@ impl View {
                 text(mem, fonts.big, p.text, sas, f.sas, DT_CENTER);
             }
             if two {
-                text(mem, fonts.body, [1.0, 1.0, 1.0], t("Kodlar aynı", "Codes match"), f.yes, DT_CENTER);
-                text(mem, fonts.body, [1.0, 1.0, 1.0], t("Vazgeç", "Cancel"), f.no, DT_CENTER);
+                text(mem, fonts.body, p.on_accent, t("Kodlar aynı", "Codes match"), f.yes, DT_CENTER);
+                text(mem, fonts.body, p.text, t("Vazgeç", "Cancel"), f.no, DT_CENTER);
             } else {
-                text(mem, fonts.body, [1.0, 1.0, 1.0], button, f.button, DT_CENTER);
+                text(mem, fonts.body, if form { p.on_accent } else { p.text }, button, f.button, DT_CENTER);
             }
             wrap(mem, fonts.small, note_color, &note, f.note);
         });

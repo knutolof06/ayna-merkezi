@@ -53,7 +53,7 @@ pub enum Feature {
     History,
 }
 
-/// Özellikler penceresindeki sıra.
+/// Sabit sıra (sahneler bit numarası olarak da kullanır: yenisi sona eklenir).
 pub const ALL: [Feature; 20] = [
     Feature::Audio,
     Feature::MuteMac,

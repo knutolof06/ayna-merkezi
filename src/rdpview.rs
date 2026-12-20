@@ -1487,7 +1487,7 @@ impl Session {
                 SelectObject(mem, old);
             }
             let again = if self.login == Some(Login::Wrong) { t("Parolayı yaz", "Enter password") } else { t("Yeniden bağlan", "Reconnect") };
-            text(mem, f.body, [1.0, 1.0, 1.0], again, buttons[0].1, DT_CENTER);
+            text(mem, f.body, p.on_accent, again, buttons[0].1, DT_CENTER);
             text(mem, f.body, p.text, t("Kapat", "Close"), buttons[1].1, DT_CENTER);
         });
     }

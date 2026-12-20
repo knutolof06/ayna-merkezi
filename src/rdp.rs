@@ -37,7 +37,7 @@ use crate::account;
 use crate::badge;
 use crate::hub::{self, card_bg, card_bg_alpha, colorref, hit, palette, point, separator, text, Fonts, Palette, WM_MOUSELEAVE};
 use crate::i18n::{t, tf};
-use crate::taskbar::{self, fill, hex, Canvas, WM_APP_SHOW, WM_APP_TOGGLE};
+use crate::taskbar::{self, fill, Canvas, WM_APP_SHOW, WM_APP_TOGGLE};
 use crate::util::{self, height, width};
 use crate::{macview, panel, rdpopts, rdpview, screens, wol};
 
@@ -2166,16 +2166,15 @@ impl Panel {
         let mut c = Canvas::new(w as usize, h as usize);
         c.fill_background(p.bg, 1.0);
         match self.mode {
-            Mode::List => self.paint_list(&mut c, &p, light, wf, hf),
+            Mode::List => self.paint_list(&mut c, &p, wf, hf),
             Mode::Form(index) => self.paint_form(&mut c, &p, index, wf),
         }
     }
 
-    unsafe fn paint_list(&self, c: &mut Canvas, p: &Palette, light: bool, wf: f32, hf: f32) {
+    unsafe fn paint_list(&self, c: &mut Canvas, p: &Palette, wf: f32, hf: f32) {
         let s = self.scale;
         let (top, bottom) = (TITLE_H * s, (TITLE_H + self.list_height()) * s);
         let rows = self.geometry(wf);
-        let (online, checking) = if light { (hex(0x34C759), hex(0xFFCC00)) } else { (hex(0x30D158), hex(0xFFD60A)) };
         // Ayna penceresinde açık oturumu olan hesaplar.
         let open: Vec<bool> = self.pcs.iter().map(|pc| rdpview::is_open(&pc.key())).collect();
         for (line, b) in &rows {
@@ -2188,9 +2187,9 @@ impl Panel {
                         card_bg_alpha(c, *b, p.card, 10.0 * s, a);
                     }
                     let color = match self.status.get(&key(&self.pcs[i].addr)) {
-                        Some(Status::Online) => online,
+                        Some(Status::Online) => p.good,
                         Some(Status::Offline) => p.secondary,
-                        _ => checking,
+                        _ => p.lamp,
                     };
                     dot(c, b[0] + 16.0 * s, cy, 4.5 * s, color);
                     if open[i] {
@@ -2296,7 +2295,7 @@ impl Panel {
                 }
             }
             let _ = RestoreDC(mem, saved);
-            text(mem, f.body, [1.0, 1.0, 1.0], t("+ Ekle", "+ Add"), add, DT_CENTER);
+            text(mem, f.body, p.on_accent, t("+ Ekle", "+ Add"), add, DT_CENTER);
             let scan_label = match self.scanning {
                 Some((done, total)) if total > 0 => tf("Taranıyor… %{}", "Scanning… {}%", &[&(done * 100 / total)]),
                 Some(_) => t("Taranıyor…", "Scanning…").into(),
@@ -2368,7 +2367,7 @@ impl Panel {
                 (t("İptal", "Cancel"), t("Kaydet", "Save"))
             };
             text(mem, f.body, p.text, left_label, l.cancel, DT_CENTER);
-            text(mem, f.body, [1.0, 1.0, 1.0], right_label, l.save, DT_CENTER);
+            text(mem, f.body, p.on_accent, right_label, l.save, DT_CENTER);
         });
     }
 }

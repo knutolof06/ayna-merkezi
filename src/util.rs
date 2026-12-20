@@ -51,10 +51,14 @@ pub fn contains(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+pub fn log_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("iPhoneAyna.log")
+}
+
 /// Sorun bildirmek için `%TEMP%\iPhoneAyna.log` dosyasına satır ekler.
 pub fn log(msg: &str) {
     use std::io::Write;
-    let path = std::env::temp_dir().join("iPhoneAyna.log");
+    let path = log_path();
     // 4 MB'ı geçen günlük kenara alınır (bir önceki silinir): dosya sınırsız büyümesin.
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 4 << 20) {
         let _ = std::fs::rename(&path, path.with_extension("eski.log"));
@@ -176,12 +180,33 @@ pub fn delete_setting(name: PCWSTR) {
     }
 }
 
-/// Uygulamalar için açık tema seçili mi (Ayarlar > Kişiselleştirme > Renkler).
+/// Pencereler açık renkli mi: Ayna'nın kendi ayarı, yoksa Windows'unki (Ayarlar > Kişiselleştirme > Renkler).
 pub fn light_apps() -> bool {
+    // Galeri iki temayı da çizer.
+    #[cfg(test)]
+    if let Ok(t) = std::env::var("AYNA_TEMA") {
+        return t == "acik";
+    }
+    match theme() {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     read_dword(
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
         w!("AppsUseLightTheme"),
     ) != Some(0)
+}
+
+const THEME: PCWSTR = w!("Tema");
+
+/// Ayna'nın görünümü: 0 Windows'a uyar, 1 koyu, 2 açık.
+pub fn theme() -> u32 {
+    read_setting(THEME).filter(|v| *v <= 2).unwrap_or(0)
+}
+
+pub fn set_theme(v: u32) {
+    write_setting(THEME, v);
 }
 
 pub fn light_taskbar() -> bool {

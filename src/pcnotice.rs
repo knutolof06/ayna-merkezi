@@ -845,7 +845,7 @@ unsafe fn paint_card(hwnd: HWND) {
         c.fill_background(p.card, 1.0);
         for a in ACTS {
             let shade = if card.pressed == Some(a) { 0.75 } else if card.hover == Some(a) { 0.88 } else { 1.0 };
-            card_bg_alpha(&mut c, card_button(a, s), if a == Act::Disconnect { p.danger } else { p.field }, 9.0 * s, shade);
+            card_bg_alpha(&mut c, card_button(a, s), if a == Act::Disconnect { p.stop } else { p.field }, 9.0 * s, shade);
         }
         let line = status(&card.viewer);
         hub::blit(hwnd, w, h, &c, |mem| {

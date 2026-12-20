@@ -1183,40 +1183,42 @@ pub(crate) fn hex(v: u32) -> [f32; 3] {
 
 /// Mac ekranı: monitör çerçevesi ve ayak, (cx, cy) merkezli, `s` ölçekli.
 pub(crate) fn draw_mac(c: &mut Canvas, cx: f32, cy: f32, s: f32, rgb: [f32; 3]) {
+    let b = [cx - 13.0 * s, cy - 13.0 * s, cx + 13.0 * s, cy + 13.0 * s];
     let (hw, hh, r, sw) = (9.0 * s, 6.2 * s, 1.6 * s, 1.4 * s);
     let my = cy - 1.6 * s;
-    c.draw(rgb, 1.0, |x, y| stroke(round_rect_sdf(x, y, cx, my, hw - sw / 2.0, hh - sw / 2.0, r), sw));
+    c.draw_in(b, rgb, 1.0, |x, y| stroke(round_rect_sdf(x, y, cx, my, hw - sw / 2.0, hh - sw / 2.0, r), sw));
     let neck = my + hh + 1.4 * s;
-    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, neck, 1.1 * s, 1.4 * s, 0.3 * s)));
+    c.draw_in(b, rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, neck, 1.1 * s, 1.4 * s, 0.3 * s)));
     let foot = neck + 1.9 * s;
-    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, foot, 4.2 * s, 0.7 * s, 0.7 * s)));
+    c.draw_in(b, rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, foot, 4.2 * s, 0.7 * s, 0.7 * s)));
 }
 
 /// Uzak Masaüstü: arkada bir ekran, önünde ayaklı bir ekran ve içinde ona doğru çapraz bir ok.
 /// Öndeki ekranın çevresinde arkadakinin çizgisi kesilir: üst üste binen iki çerçeve küçük boyutta
 /// tek bir karmaşık şekle dönmesin.
 pub(crate) fn draw_rdp(c: &mut Canvas, cx: f32, cy: f32, s: f32, rgb: [f32; 3]) {
+    let b = [cx - 13.0 * s, cy - 13.0 * s, cx + 13.0 * s, cy + 13.0 * s];
     let sw = 1.4 * s;
     let (bx, by, bhw, bhh) = (cx + 3.4 * s, cy - 4.3 * s, 6.6 * s, 4.4 * s);
     let (fx, fy, fhw, fhh) = (cx - 2.4 * s, cy + 0.4 * s, 7.2 * s, 4.9 * s);
     let gap = 1.3 * s;
-    c.draw(rgb, 1.0, |x, y| {
+    c.draw_in(b, rgb, 1.0, |x, y| {
         let back = stroke(round_rect_sdf(x, y, bx, by, bhw - sw / 2.0, bhh - sw / 2.0, 1.3 * s), sw);
         // Öndeki ekranın dış sınırı + boşluk içinde kalan kısım silinir.
         let mask = fill(round_rect_sdf(x, y, fx, fy, fhw + gap, fhh + gap, 1.6 * s + gap));
         back * (1.0 - mask)
     });
-    c.draw(rgb, 1.0, |x, y| stroke(round_rect_sdf(x, y, fx, fy, fhw - sw / 2.0, fhh - sw / 2.0, 1.5 * s), sw));
+    c.draw_in(b, rgb, 1.0, |x, y| stroke(round_rect_sdf(x, y, fx, fy, fhw - sw / 2.0, fhh - sw / 2.0, 1.5 * s), sw));
     // Ayak.
     let neck = fy + fhh + 1.1 * s;
-    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, fx, neck, 1.0 * s, 1.1 * s, 0.3 * s)));
+    c.draw_in(b, rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, fx, neck, 1.0 * s, 1.1 * s, 0.3 * s)));
     let foot = neck + 1.6 * s;
-    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, fx, foot, 3.6 * s, 0.65 * s, 0.65 * s)));
+    c.draw_in(b, rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, fx, foot, 3.6 * s, 0.65 * s, 0.65 * s)));
     // Ekranın içinde sağ üste (arkadaki bilgisayara) giden ok.
     let (t0, t1) = ((fx - 2.6 * s, fy + 2.0 * s), (fx + 2.4 * s, fy - 2.0 * s));
     let head = 2.4 * s;
     let w = 1.25 * s;
-    c.draw(rgb, 1.0, |x, y| {
+    c.draw_in(b, rgb, 1.0, |x, y| {
         let d = segment_sdf(x, y, t0, t1)
             .min(segment_sdf(x, y, t1, (t1.0 - head, t1.1)))
             .min(segment_sdf(x, y, t1, (t1.0, t1.1 + head)));
@@ -1226,18 +1228,19 @@ pub(crate) fn draw_rdp(c: &mut Canvas, cx: f32, cy: f32, s: f32, rgb: [f32; 3]) 
 
 /// Windows bilgisayarı: ayaklı ekran, içinde dört bölmeli Windows logosu.
 pub(crate) fn draw_pc(c: &mut Canvas, cx: f32, cy: f32, s: f32, rgb: [f32; 3]) {
+    let b = [cx - 13.0 * s, cy - 13.0 * s, cx + 13.0 * s, cy + 13.0 * s];
     let (hw, hh, r, sw) = (9.0 * s, 6.2 * s, 1.6 * s, 1.4 * s);
     let my = cy - 1.6 * s;
-    c.draw(rgb, 1.0, |x, y| stroke(round_rect_sdf(x, y, cx, my, hw - sw / 2.0, hh - sw / 2.0, r), sw));
+    c.draw_in(b, rgb, 1.0, |x, y| stroke(round_rect_sdf(x, y, cx, my, hw - sw / 2.0, hh - sw / 2.0, r), sw));
     let neck = my + hh + 1.4 * s;
-    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, neck, 1.1 * s, 1.4 * s, 0.3 * s)));
+    c.draw_in(b, rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, neck, 1.1 * s, 1.4 * s, 0.3 * s)));
     let foot = neck + 1.9 * s;
-    c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, foot, 4.2 * s, 0.7 * s, 0.7 * s)));
+    c.draw_in(b, rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, foot, 4.2 * s, 0.7 * s, 0.7 * s)));
     // Logo: 2×2 kare, aralarında ince boşluk.
     let (q, g) = (1.5 * s, 0.45 * s);
     for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let (qx, qy) = (cx + dx * (q + g / 2.0), my + dy * (q + g / 2.0));
-        c.draw(rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, qx, qy, q, q, 0.2 * s)));
+        c.draw_in(b, rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, qx, qy, q, q, 0.2 * s)));
     }
 }
 

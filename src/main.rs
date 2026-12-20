@@ -13,13 +13,13 @@ mod countdown;
 mod dragout;
 mod features;
 mod frame;
-mod featview;
 mod ghost;
 mod history;
 mod i18n;
 mod install;
 mod keyswitch;
 mod launcher;
+mod look;
 mod gst;
 mod hub;
 mod mac;
@@ -30,6 +30,7 @@ mod menu;
 mod mirror;
 mod ocr;
 mod overlay;
+mod pages;
 mod pccapture;
 mod pcdisplay;
 mod pchost;
@@ -44,6 +45,7 @@ mod rdp;
 mod rdpdrag;
 mod rdpopts;
 mod rdpview;
+mod scenes;
 mod record;
 mod screens;
 mod shortcut;
@@ -204,6 +206,48 @@ mod tests {
             wincap::shutdown();
             rdpview::shutdown();
             pcview::shutdown();
+            let _ = DestroyWindow(hub);
+        }
+    }
+
+    /// Elle: `AYNA_ONIZLEME=<klasör> cargo test --release --locked gallery -- --ignored`. Ayna'nın pencerelerini iki
+    /// temada da ham resim olarak yazar; ekranda hiçbir şey açılmaz. `AYNA_DIL=hi`, `AYNA_OLCEK=1.5` isteğe bağlı.
+    #[test]
+    #[ignore]
+    fn gallery() {
+        let dir = std::path::PathBuf::from(std::env::var("AYNA_ONIZLEME").expect("AYNA_ONIZLEME"));
+        if let Ok(code) = std::env::var("AYNA_DIL") {
+            i18n::TEST_LANG.with(|l| l.set(i18n::ALL.into_iter().find(|x| x.code() == code)));
+        }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+            let hub = hub::create().expect("Ayarlar penceresi");
+            let mac = macview::create().expect("Mac penceresi");
+            for theme in ["koyu", "acik"] {
+                std::env::set_var("AYNA_TEMA", theme);
+                let all = pages::Page::ALL.map(|p| (p, true, "", None));
+                let extra = [
+                    (pages::Page::Home, false, "", Some((420.0, 170.0))),
+                    (pages::Page::Computers, false, "", None),
+                    (pages::Page::Share, false, "", None),
+                    (pages::Page::Home, true, "mac", None),
+                    (pages::Page::Features, true, "", Some((560.0, 300.0))),
+                ];
+                for (n, (page, full, query, mouse)) in all.into_iter().chain(extra).enumerate() {
+                    hub::sample(hub, page, full, query, mouse);
+                    hub::shots::save(&dir, &format!("{theme}_{n:02}"));
+                }
+                launcher::sample();
+                hub::shots::save(&dir, &format!("{theme}_baslatici"));
+                panel::sample(&taskbar::Device::Mac);
+                hub::shots::save(&dir, &format!("{theme}_panel"));
+            }
+            let _ = SetWindowPos(mac, HWND::default(), 0, 0, 1280, 800, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+            SendMessageW(mac, WM_PAINT, WPARAM(0), LPARAM(0));
+            hub::shots::save(&dir, "koyu_mac");
+            assert!(!IsWindowVisible(hub).as_bool() && !IsWindowVisible(mac).as_bool());
+            control::stop();
             let _ = DestroyWindow(hub);
         }
     }

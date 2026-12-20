@@ -1,236 +1,70 @@
 //! Ayna: uygulamanın ana penceresi.
 //!
-//! Mac'i açıp kapatma (kapalıyken görev çubuğu ikonu da kalkar), Mac bağlantı durumu, Uzak
-//! Masaüstü hesapları ve izlenen Windows bilgisayarlar (her birinin görev çubuğu ikonu ayrı açılıp kapanır),
-//! "Bu bilgisayarı paylaş" (`pchost`) ve genel ayarlar. Çerçevesiz, yuvarlak köşeli tek bir pencere; denetimler
-//! (anahtar, kaydırıcı, düğme) kendi çizilir. Buradaki çizim yardımcılarını Mac penceresi de kullanır.
+//! Solda menü ve arama, sağda sayfa (`pages`): genel bakış, Mac, bilgisayarlar, paylaşım, özellikler, kısayollar,
+//! genel ayarlar. Çerçevesiz, yuvarlak köşeli tek bir pencere; denetimler kendi çizilir (`look`).
+//!
+//! Sayfa bir kez piksele dökülür; farenin ışığı ve sayfa geçişi o piksellerin üstüne eklenir. Böylece fare gezinirken
+//! hiçbir şey yeniden çizilmez ve pencere dururken işlemci kullanılmaz.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::macview;
-use crate::rdp::{self, MenuFrom, Row};
-use crate::taskbar::{self, draw_mac, draw_rdp, fill, hex, round_rect_sdf, Canvas, Device, WM_APP_HUB};
 use crate::i18n::{t, tf};
-use crate::pcview;
-use crate::update;
+pub(crate) use crate::look::*;
+use crate::pages::{self, Ctl, Edges, El, Info, Kind, Page, Spot, Touch, HEAD, L, RAIL, W};
+use crate::rdp::{self, MenuFrom};
+use crate::taskbar::{self, Canvas, WM_APP_HUB};
 use crate::util::{self, height, width};
+use crate::{actions, auto, control, macscreens, macview, pcview, scenes, update};
 
 pub const CLASS: PCWSTR = w!("iPhoneAyna.Merkez");
 const TIMER_STATUS: usize = 1;
-pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
-
-/// Pencere genişliği ve kart ölçüleri (96 DPI'da piksel).
-const W: f32 = 400.0;
-const PAD: f32 = 16.0;
-const TITLE_H: f32 = 56.0;
-const MAC_H: f32 = 196.0;
-/// Hesap kartları (Uzak Masaüstü, Windows bilgisayarlar): başlık, satırlar (en çok `MAX_ROWS`, ekran küçükse daha
-/// az; fazlası tekerlekle kaydırılır), alt düğmeler.
-const RDP_HEAD: f32 = 64.0;
-const RDP_ROW: f32 = 52.0;
-const RDP_LINE: f32 = 36.0;
-const RDP_FOOT: f32 = 56.0;
-const MAX_ROWS: usize = 6;
-/// "Bu bilgisayarı paylaş" kartı: başlık; açıkken kod, bağlı cihaz, güvenilen cihazlar (hepsi; sayfa kayar).
-const SHARE_HEAD: f32 = 64.0;
-const SHARE_CODE: f32 = 56.0;
-const SHARE_ACTIVE: f32 = 44.0;
-const SHARE_FILES: f32 = 44.0;
-const SHARE_TRUST_HEAD: f32 = 28.0;
-const SHARE_TRUST_ROW: f32 = 46.0;
-/// Sayfa kaydırması: tekerlek çentiği başına mantıksal piksel.
-const PAGE_STEP: f32 = 48.0;
-const GENERAL_H: f32 = 162.0;
-const GAP: f32 = 12.0;
+const TIMER_SWEEP: usize = 2;
+/// Sayfa değişince ışık yeni sayfayı soldan sağa açar.
+const SWEEP_MS: f32 = 220.0;
+/// Tekerlek çentiği başına mantıksal piksel.
+const STEP: f32 = 64.0;
+/// Farenin ışığının yarıçapı.
+const REACH: f32 = 150.0;
+const MAX_QUERY: usize = 40;
 /// Paylaşım ilk açılırken uyarı bir kez gösterilir.
 const SHARE_WARNED: PCWSTR = w!("PcPaylasimUyarildi");
-
-/// Hesap listesi: Uzak Masaüstü hesapları ya da Windows bilgisayarlar.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum L {
-    Rdp,
-    Pc,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Ctl {
-    Close,
-    MacSwitch,
-    MacButton,
-    Features,
-    AutostartSwitch,
-    Language,
-    Update,
-    /// Listenin ana ikon anahtarı.
-    Switch(L),
-    /// Satır (bağlanır), satırdaki ikon anahtarı ve menü düğmesi.
-    Row(L, usize),
-    RowSwitch(L, usize),
-    RowMore(L, usize),
-    Add(L),
-    RdpScan,
-    ShareSwitch,
-    ShareCopy,
-    ShareKick,
-    ShareFiles,
-    ShareDisplays,
-    /// Güvenilen cihazın "Sorusuz" anahtarı.
-    AutoSwitch(usize),
-    Forget(usize),
-}
-
-/// Paylaşım kartının durumu (değişince yeniden çizilir, boyu değişebilir).
-#[derive(Clone, Default, PartialEq, Debug)]
-struct Share {
-    on: bool,
-    code: String,
-    active: Option<String>,
-    /// Pano ve dosya paylaşımına izin var mı.
-    files: bool,
-    /// Bağlanılınca kapalı monitörler devre dışı kalsın mı.
-    displays: bool,
-    /// Paylaşım açık ama çalışmıyorsa nedeni.
-    problem: Option<String>,
-    trusted: Vec<crate::pchost::Device>,
-}
-
-impl Share {
-    fn read() -> Share {
-        let on = crate::pchost::enabled();
-        Share {
-            on,
-            code: if on { crate::pchost::code() } else { String::new() },
-            active: crate::pchost::active_name(),
-            files: crate::pchost::sharing_allowed(),
-            displays: crate::pcdisplay::enabled(),
-            problem: crate::pchost::problem(),
-            trusted: if on { crate::pchost::trusted_devices() } else { Vec::new() },
-        }
-    }
-
-    fn height(&self) -> f32 {
-        if !self.on {
-            return SHARE_HEAD;
-        }
-        let trusted = self.trusted.len().max(1) as f32;
-        SHARE_HEAD + SHARE_CODE + if self.active.is_some() { SHARE_ACTIVE } else { 0.0 } + 2.0 * SHARE_FILES + SHARE_TRUST_HEAD + trusted * SHARE_TRUST_ROW + 8.0
-    }
-}
 
 struct Hub {
     hwnd: HWND,
     scale: f32,
     light: bool,
-    hover: Option<Ctl>,
-    pressed: Option<Ctl>,
-    tracking: bool,
     fonts: Fonts,
-    /// Son çizimdeki durum metinleri; değişmedikçe zamanlayıcı yeniden çizmez.
-    painted: (String, bool),
-    painted_rdp: String,
-    painted_update: Option<update::Status>,
-    /// Uzak Masaüstü hesap satırları (son okunan) ve listede yukarıdan atlanan satır sayısı (kaydırma).
-    rows: Vec<Row>,
-    scroll: usize,
-    /// Windows bilgisayar satırları ve kaydırması.
-    pc_rows: Vec<Row>,
-    pc_scroll: usize,
-    share: Share,
-}
-
-pub(crate) struct Fonts {
-    pub title: HFONT,
-    pub name: HFONT,
-    pub body: HFONT,
-    pub small: HFONT,
-    pub code: HFONT,
-    pub big: HFONT,
-}
-
-impl Fonts {
-    pub(crate) fn new(scale: f32) -> Fonts {
-        let make = |size: f32, weight: i32| {
-            let mut lf = LOGFONTW {
-                lfHeight: -(size * scale).round() as i32,
-                lfWeight: weight,
-                lfQuality: CLEARTYPE_QUALITY,
-                ..Default::default()
-            };
-            for (dst, src) in lf.lfFaceName.iter_mut().zip("Segoe UI".encode_utf16()) {
-                *dst = src;
-            }
-            unsafe { CreateFontIndirectW(&lf) }
-        };
-        Fonts {
-            title: make(18.0, 600),
-            name: make(15.0, 600),
-            body: make(14.0, 400),
-            small: make(12.0, 400),
-            code: make(17.0, 500),
-            big: make(30.0, 600),
-        }
-    }
-
-    pub(crate) fn delete(&self) {
-        unsafe {
-            for f in [self.title, self.name, self.body, self.small, self.code, self.big] {
-                let _ = DeleteObject(f);
-            }
-        }
-    }
-}
-
-pub(crate) struct Palette {
-    pub bg: [f32; 3],
-    pub card: [f32; 3],
-    pub field: [f32; 3],
-    pub text: [f32; 3],
-    pub secondary: [f32; 3],
-    pub separator: [f32; 3],
-    pub accent: [f32; 3],
-    pub switch_off: [f32; 3],
-    pub danger: [f32; 3],
-}
-
-pub(crate) fn palette(light: bool) -> Palette {
-    if light {
-        Palette {
-            bg: hex(0xF2F2F7),
-            card: hex(0xFFFFFF),
-            field: hex(0xEFEFF4),
-            text: hex(0x1C1C1E),
-            secondary: hex(0x6E6E73),
-            separator: hex(0xE5E5EA),
-            accent: hex(0x007AFF),
-            switch_off: hex(0xE3E3E8),
-            danger: hex(0xFF3B30),
-        }
-    } else {
-        Palette {
-            bg: hex(0x1C1C1E),
-            card: hex(0x2C2C2E),
-            field: hex(0x3A3A3C),
-            text: hex(0xF5F5F7),
-            secondary: hex(0x98989D),
-            separator: hex(0x3A3A3C),
-            accent: hex(0x0A84FF),
-            switch_off: hex(0x48484A),
-            danger: hex(0xFF453A),
-        }
-    }
-}
-
-pub(crate) fn colorref(c: [f32; 3]) -> COLORREF {
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    util::rgb(b(c[0]), b(c[1]), b(c[2]))
+    info: Info,
+    els: Vec<El>,
+    /// Gövdenin boyu ve kaydırması (mantıksal piksel).
+    bottom: f32,
+    scroll: f32,
+    hover: Option<Spot>,
+    pressed: Option<Spot>,
+    /// Klavyeyle seçili denetim; `planted`: seçimi bağlı olan karşı taraf yaptı (buradaki Enter onu çalıştırmaz).
+    focus: Option<Spot>,
+    planted: bool,
+    tracking: bool,
+    /// Farenin pencere içindeki yeri (ışık).
+    mouse: Option<(f32, f32)>,
+    /// Son çizimin pikselleri ve ışığın değeceği kenarlar; `fresh` değilse WM_PAINT yeniden çizer.
+    base: Vec<u32>,
+    edges: Option<Edges>,
+    fresh: bool,
+    /// Şu an ışıklı olan bölgeler.
+    lit: Vec<RECT>,
+    /// Eski sayfanın pikselleri ve geçişin başı.
+    sweep: Option<(Vec<u32>, Instant)>,
 }
 
 thread_local! {
@@ -295,21 +129,28 @@ pub fn create() -> Option<HWND> {
             hwnd,
             scale,
             light: util::light_apps(),
+            fonts: Fonts::new(scale),
+            info: Info::default(),
+            els: Vec::new(),
+            bottom: 0.0,
+            scroll: 0.0,
             hover: None,
             pressed: None,
+            focus: None,
+            planted: false,
             tracking: false,
-            fonts: Fonts::new(scale),
-            painted: Default::default(),
-            painted_rdp: String::new(),
-            painted_update: None,
-            rows: Vec::new(),
-            scroll: 0,
-            pc_rows: Vec::new(),
-            pc_scroll: 0,
-            share: Share::default(),
+            mouse: None,
+            base: Vec::new(),
+            edges: None,
+            fresh: false,
+            lit: Vec::new(),
+            sweep: None,
         };
         STATE.with(|c| *c.borrow_mut() = Some(hub));
-        with(|h| h.apply_theme());
+        with(|h| {
+            h.apply_theme();
+            h.rebuild();
+        });
         taskbar::set_hub(hwnd);
         SetTimer(hwnd, TIMER_STATUS, 500, None);
         Some(hwnd)
@@ -319,15 +160,6 @@ pub fn create() -> Option<HWND> {
 /// Pencereyi imlecin bulunduğu monitörün ortasında açar.
 pub fn show(hwnd: HWND) {
     unsafe {
-        // Hesap satırları pencere boyu hesaplanmadan okunur.
-        if let Some(rows) = rdp::rows() {
-            with(|h| h.take_rows(rows));
-        }
-        let (pc_rows, share) = (pcview::rows(), Share::read());
-        with(|h| {
-            h.take_pc_rows(pc_rows);
-            h.take_share(share);
-        });
         if !IsWindowVisible(hwnd).as_bool() {
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -337,497 +169,426 @@ pub fn show(hwnd: HWND) {
                 let work = info.rcWork;
                 // Önce o monitöre taşınır ki ölçek (DPI) doğru monitörden okunsun.
                 let _ = SetWindowPos(hwnd, HWND::default(), work.left + 40, work.top + 40, 100, 100, SWP_NOZORDER | SWP_NOACTIVATE);
-                let s = util::scale(hwnd);
-                let (w, h) = ((W * s).round() as i32, window_height(total_height(), height(&work), s));
-                let x = work.left + (width(&work) - w) / 2;
+                let s = fit_scale(util::scale(hwnd), width(&work));
+                with(|h| h.rescale(s));
+                let (w, h) = ((W * s).round() as i32, window_height(height(&work), s));
+                let x = (work.left + (width(&work) - w) / 2).max(work.left);
                 let y = (work.top + (height(&work) - h) / 2).max(work.top);
                 let _ = SetWindowPos(hwnd, HWND::default(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
         with(|h| h.apply_theme());
+        changed(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }
 }
 
-thread_local! {
-    /// Kartlardaki satır sayıları ve paylaşım kartının boyu (pencere boyu ödünç almadan hesaplansın).
-    static ROW_COUNT: Cell<usize> = const { Cell::new(0) };
-    static PC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static SHARE_H: Cell<f32> = const { Cell::new(SHARE_HEAD) };
-    /// Sayfanın yukarıdan kaydırılan kısmı (mantıksal piksel): pencere çalışma alanına sığmayınca kartlar kayar.
-    static PAGE: Cell<f32> = const { Cell::new(0.0) };
-}
-
-/// Pencerenin boyu: içerik kadar, ama çalışma alanını asla aşmaz (fazlası sayfa kaydırmasıyla görülür).
-fn window_height(total: f32, work_h: i32, s: f32) -> i32 {
-    ((total * s).round() as i32).min(work_h)
-}
-
-/// Sayfanın en çok kaydırılabileceği yer (mantıksal piksel).
-fn page_limit(total: f32, client_h: i32, s: f32) -> f32 {
-    (total - client_h as f32 / s.max(0.5)).max(0.0)
-}
-
-fn page() -> f32 {
-    PAGE.with(|c| c.get())
-}
-
-/// Görünen satırlar (liste başına): en çok `MAX_ROWS`; fazlası listenin içinde kaydırılır.
-fn visible_rows(n: usize) -> usize {
-    n.min(MAX_ROWS)
-}
-
-/// Liste boşsa "henüz yok" satırı.
-fn has_line(n: usize) -> bool {
-    n == 0
-}
-
-fn list_height(n: usize) -> f32 {
-    RDP_HEAD + visible_rows(n) as f32 * RDP_ROW + if has_line(n) { RDP_LINE } else { 0.0 } + RDP_FOOT
-}
-
-fn total_height() -> f32 {
-    let (rdp, pc) = (ROW_COUNT.with(|c| c.get()), PC_COUNT.with(|c| c.get()));
-    TITLE_H + MAC_H + GAP + list_height(rdp) + GAP + list_height(pc) + GAP + SHARE_H.with(|c| c.get()) + GAP + GENERAL_H + PAD
-}
-
-/// Satırdaki ikon anahtarı ve menü düğmesi.
-fn row_switch(b: &[f32; 4], s: f32) -> [f32; 4] {
-    let cy = (b[1] + b[3]) / 2.0;
-    [b[2] - 92.0 * s, cy - 14.0 * s, b[2] - 46.0 * s, cy + 14.0 * s]
-}
-
-fn row_more(b: &[f32; 4], s: f32) -> [f32; 4] {
-    let cy = (b[1] + b[3]) / 2.0;
-    [b[2] - 40.0 * s, cy - 16.0 * s, b[2] - 8.0 * s, cy + 16.0 * s]
-}
-
-/// Bir hesap kartının konumları.
-struct ListLayout {
-    card: [f32; 4],
-    switch: [f32; 4],
-    /// Görünen satır yuvaları (hangi satırın hangi yuvada olduğunu kaydırma belirler).
-    rows: Vec<[f32; 4]>,
-    line: [f32; 4],
-    add: [f32; 4],
-    /// Yalnız Uzak Masaüstü: "Ağı tara".
-    scan: [f32; 4],
-}
-
-/// Paylaşım kartının konumları.
-struct ShareLayout {
-    card: [f32; 4],
-    switch: [f32; 4],
-    code: [f32; 4],
-    copy: [f32; 4],
-    active: [f32; 4],
-    kick: [f32; 4],
-    files: [f32; 4],
-    files_switch: [f32; 4],
-    displays: [f32; 4],
-    displays_switch: [f32; 4],
-    trust_head: [f32; 4],
-    trusted: Vec<[f32; 4]>,
-}
-
-/// Kartların ve denetimlerin konumları (fiziksel piksel).
-struct Layout {
-    close: [f32; 4],
-    mac: [f32; 4],
-    mac_switch: [f32; 4],
-    mac_button: [f32; 4],
-    features: [f32; 4],
-    rdp: ListLayout,
-    pc: ListLayout,
-    share: ShareLayout,
-    general: [f32; 4],
-    autostart_switch: [f32; 4],
-    language: [f32; 4],
-    update: [f32; 4],
-}
-
-fn list_layout(s: f32, x0: f32, x1: f32, y: f32, n: usize, scan: bool) -> ListLayout {
-    let h = list_height(n);
-    let rows_top = y + RDP_HEAD * s;
-    let vis = visible_rows(n);
-    let rows = (0..vis).map(|i| [x0 + 8.0 * s, rows_top + i as f32 * RDP_ROW * s, x1 - 8.0 * s, rows_top + (i + 1) as f32 * RDP_ROW * s]).collect();
-    let line_y = rows_top + vis as f32 * RDP_ROW * s;
-    let foot_y = y + (h - RDP_FOOT) * s;
-    let mid = (x0 + x1) / 2.0;
-    let (add, scan) = if scan {
-        ([x0 + 16.0 * s, foot_y + 8.0 * s, mid - 6.0 * s, foot_y + 44.0 * s], [mid + 6.0 * s, foot_y + 8.0 * s, x1 - 16.0 * s, foot_y + 44.0 * s])
-    } else {
-        ([x0 + 16.0 * s, foot_y + 8.0 * s, x1 - 16.0 * s, foot_y + 44.0 * s], [0.0; 4])
-    };
-    ListLayout {
-        card: [x0, y, x1, y + h * s],
-        switch: [x1 - (16.0 + 46.0) * s, y + 18.0 * s, x1 - 16.0 * s, y + 46.0 * s],
-        rows,
-        line: if has_line(n) { [x0 + 16.0 * s, line_y, x1 - 16.0 * s, line_y + RDP_LINE * s] } else { [0.0; 4] },
-        add,
-        scan,
+/// Pencereyi belirli bir sayfada açar (başlatıcı, "Özellikler" eylemi).
+pub fn open(page: Page) {
+    let hwnd = with(|h| {
+        h.go(page);
+        // Pencere öne gelirken canlandırma oynatılmaz.
+        h.sweep = None;
+        h.hwnd
+    });
+    if let Some(hwnd) = hwnd {
+        show(hwnd);
     }
 }
 
-fn share_layout(s: f32, x0: f32, x1: f32, y: f32, share: &Share) -> ShareLayout {
-    let h = share.height();
-    let mut cy = y + SHARE_HEAD * s;
-    let code = [x0 + 16.0 * s, cy, x1 - 110.0 * s, cy + SHARE_CODE * s];
-    let copy = [x1 - 104.0 * s, cy + 12.0 * s, x1 - 16.0 * s, cy + 44.0 * s];
-    if share.on {
-        cy += SHARE_CODE * s;
+/// Yüksek ölçekli küçük ekranda pencere enine sığacak kadar küçülür.
+fn fit_scale(dpi: f32, work_w: i32) -> f32 {
+    dpi.min(work_w as f32 / W)
+}
+
+/// Pencerenin boyu çalışma alanını aşmaz; sığmayan sayfa kayar.
+fn window_height(work_h: i32, s: f32) -> i32 {
+    ((pages::H * s).round() as i32).min(work_h)
+}
+
+/// Gövdenin en çok kaydırılabileceği yer (mantıksal piksel).
+fn scroll_limit(bottom: f32, client_h: i32, s: f32) -> f32 {
+    (bottom - client_h as f32 / s.max(0.5)).max(0.0)
+}
+
+/// Durumu yeniden okur ve çizdirir.
+fn changed(hwnd: HWND) {
+    with(|h| {
+        h.info.refresh();
+        h.rebuild();
+        h.fresh = false;
+    });
+    invalidate(hwnd);
+}
+
+/// Yalnız görünüş değişti (üstüne gelme, kaydırma, yazılan arama).
+fn redraw(hwnd: HWND) {
+    with(|h| h.fresh = false);
+    invalidate(hwnd);
+}
+
+/// Geçiş tuşu ataması başlar ya da biter.
+fn wait_key(hwnd: HWND, on: bool) {
+    if !on {
+        control::pause(false);
     }
-    let (active, kick) = if share.on && share.active.is_some() {
-        let r = ([x0 + 16.0 * s, cy, x1 - 140.0 * s, cy + SHARE_ACTIVE * s], [x1 - 134.0 * s, cy + 6.0 * s, x1 - 16.0 * s, cy + 38.0 * s]);
-        cy += SHARE_ACTIVE * s;
-        r
-    } else {
-        ([0.0; 4], [0.0; 4])
-    };
-    let row = |cy: f32| {
-        let mid = cy + SHARE_FILES * s / 2.0;
-        if share.on {
-            ([x0 + 16.0 * s, cy, x1 - 74.0 * s, cy + SHARE_FILES * s], [x1 - 62.0 * s, mid - 14.0 * s, x1 - 16.0 * s, mid + 14.0 * s])
-        } else {
-            ([0.0; 4], [0.0; 4])
-        }
-    };
-    let (files, files_switch) = row(cy);
-    let (displays, displays_switch) = row(cy + SHARE_FILES * s);
-    cy += 2.0 * SHARE_FILES * s;
-    let trust_head = [x0 + 16.0 * s, cy, x1 - 16.0 * s, cy + SHARE_TRUST_HEAD * s];
-    cy += SHARE_TRUST_HEAD * s;
-    let trusted = if share.on {
-        (0..share.trusted.len().max(1))
-            .map(|i| [x0 + 16.0 * s, cy + i as f32 * SHARE_TRUST_ROW * s, x1 - 16.0 * s, cy + (i + 1) as f32 * SHARE_TRUST_ROW * s])
-            .collect()
-    } else {
-        Vec::new()
-    };
-    ShareLayout {
-        card: [x0, y, x1, y + h * s],
-        switch: [x1 - (16.0 + 46.0) * s, y + 18.0 * s, x1 - 16.0 * s, y + 46.0 * s],
-        code: if share.on { code } else { [0.0; 4] },
-        copy: if share.on { copy } else { [0.0; 4] },
-        active,
-        kick,
-        files,
-        files_switch,
-        displays,
-        displays_switch,
-        trust_head: if share.on { trust_head } else { [0.0; 4] },
-        trusted,
+    if with(|h| std::mem::replace(&mut h.info.waiting, on)) == Some(!on) {
+        control::pause(on);
+        with(|h| h.rebuild());
+        redraw(hwnd);
     }
 }
 
-/// Güvenilen cihaz satırının "Unut" düğmesi.
-fn forget_rect(b: &[f32; 4], s: f32) -> [f32; 4] {
-    let cy = (b[1] + b[3]) / 2.0;
-    [b[2] - 72.0 * s, cy - 13.0 * s, b[2], cy + 13.0 * s]
+unsafe fn hide(hwnd: HWND) {
+    wait_key(hwnd, false);
+    let _ = ShowWindow(hwnd, SW_HIDE);
+    with(|h| {
+        h.info.query.clear();
+        (h.mouse, h.hover, h.pressed, h.focus, h.sweep) = (None, None, None, None, None);
+        h.lit.clear();
+        h.rebuild();
+        h.fresh = false;
+    });
 }
 
-/// Güvenilen cihaz satırının "Sorusuz" anahtarı.
-fn auto_rect(b: &[f32; 4], s: f32) -> [f32; 4] {
-    let (cy, right) = ((b[1] + b[3]) / 2.0, b[2] - 82.0 * s);
-    [right - 46.0 * s, cy - 14.0 * s, right, cy + 14.0 * s]
-}
-
-fn layout(s: f32, share: &Share) -> Layout {
-    let x0 = PAD * s;
-    let x1 = (W - PAD) * s;
-    let my = (TITLE_H - page()) * s;
-    let (n_rdp, n_pc) = (ROW_COUNT.with(|c| c.get()), PC_COUNT.with(|c| c.get()));
-    let ry = my + (MAC_H + GAP) * s;
-    let py = ry + (list_height(n_rdp) + GAP) * s;
-    let sy = py + (list_height(n_pc) + GAP) * s;
-    let gy = sy + (share.height() + GAP) * s;
-    let sw = |y: f32| [x1 - (16.0 + 46.0) * s, y, x1 - 16.0 * s, y + 28.0 * s];
-    Layout {
-        close: [(W - 44.0) * s, 14.0 * s, (W - 16.0) * s, 42.0 * s],
-        mac: [x0, my, x1, my + MAC_H * s],
-        mac_switch: sw(my + 18.0 * s),
-        mac_button: [x0 + 16.0 * s, my + 78.0 * s, x1 - 16.0 * s, my + 112.0 * s],
-        features: [x0 + 16.0 * s, my + 146.0 * s, x1 - 16.0 * s, my + 180.0 * s],
-        rdp: list_layout(s, x0, x1, ry, n_rdp, true),
-        pc: list_layout(s, x0, x1, py, n_pc, false),
-        share: share_layout(s, x0, x1, sy, share),
-        general: [x0, gy, x1, gy + GENERAL_H * s],
-        autostart_switch: sw(gy + 13.0 * s),
-        language: [x1 - (16.0 + 110.0) * s, gy + 67.0 * s, x1 - 16.0 * s, gy + 95.0 * s],
-        update: [x1 - (16.0 + 110.0) * s, gy + 121.0 * s, x1 - 16.0 * s, gy + 149.0 * s],
-    }
-}
-
-pub(crate) fn hit(b: &[f32; 4], x: i32, y: i32) -> bool {
-    let (x, y) = (x as f32, y as f32);
-    x >= b[0] && x < b[2] && y >= b[1] && y < b[3]
-}
-
-pub(crate) fn to_rect(b: &[f32; 4]) -> RECT {
-    RECT { left: b[0].round() as i32, top: b[1].round() as i32, right: b[2].round() as i32, bottom: b[3].round() as i32 }
-}
-
-enum Action {
-    None,
-    Hide,
-    ToggleMac,
-    MacButton,
-    ToggleRdp,
-    TogglePc,
-    /// Satır: bağlan, ikonunu aç/kapat, menüsü.
-    Connect(L, String),
-    Icon(L, String),
-    Menu(L, String),
-    Add(L),
-    RdpScan,
-    ToggleShare,
-    /// Pano ve dosya paylaşımına izin.
-    Files(bool),
-    /// Bağlanılınca kapalı monitörleri devre dışı bırak.
-    Displays(bool),
-    CopyCode,
-    Kick,
-    /// (kimlik, ad)
-    Forget(String, String),
-    /// Güvenilen cihazın politikası: (kimlik, sorusuz mu).
-    Auto(String, bool),
-    Features,
-    Autostart,
-    Language,
-    Update,
-    Paint,
+fn held(key: i32) -> bool {
+    unsafe { GetKeyState(key) < 0 }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let action = match msg {
+    match msg {
         WM_NCHITTEST => {
             let r = DefWindowProcW(hwnd, msg, wp, lp);
-            if r.0 as u32 != HTCLIENT {
-                return r;
-            }
-            let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+            let (x, y) = point(lp);
+            let mut pt = POINT { x, y };
             let _ = ScreenToClient(hwnd, &mut pt);
-            let s = util::scale(hwnd);
             // Başlık şeridi pencereyi taşır.
-            if (pt.y as f32) < TITLE_H * s && !hit(&[(W - 44.0) * s, 14.0 * s, (W - 16.0) * s, 42.0 * s], pt.x, pt.y) {
-                return LRESULT(HTCAPTION as isize);
-            }
-            return r;
+            let title = with(|h| (pt.y as f32) < HEAD * h.scale && h.control_at((pt.x, pt.y)).is_none()).unwrap_or(false);
+            return if r.0 as u32 == HTCLIENT && title { LRESULT(HTCAPTION as isize) } else { r };
         }
         WM_PAINT => {
             with(|h| h.paint());
             let mut ps = PAINTSTRUCT::default();
             BeginPaint(hwnd, &mut ps);
             let _ = EndPaint(hwnd, &ps);
-            return LRESULT(0);
         }
         WM_ERASEBKGND => return LRESULT(1),
+        WM_TIMER if wp.0 == TIMER_SWEEP => {
+            if with(|h| h.sweep_step()) == Some(false) {
+                let _ = KillTimer(hwnd, TIMER_SWEEP);
+            }
+        }
         WM_TIMER => {
-            // Hesap sayısı değiştiyse pencere boyu da (durum ödünç alınmadan).
-            if with(|h| h.refresh_if_changed()) == Some(true) {
-                fit_height(hwnd);
+            if IsWindowVisible(hwnd).as_bool() {
+                let moved = with(|h| {
+                    h.info.refresh();
+                    h.rebuild()
+                });
+                if moved == Some(true) {
+                    redraw(hwnd);
+                }
+                rdp::check_if_due();
             }
             apply_update_when_idle();
-            return LRESULT(0);
         }
         update::WM_APP_UPDATE => {
             UPDATE_PENDING.with(|p| p.set(true));
-            invalidate(hwnd);
-            return LRESULT(0);
+            changed(hwnd);
         }
-        WM_MOUSEMOVE => with(|h| h.mouse_move(point(lp))).unwrap_or(Action::None),
-        WM_MOUSELEAVE => with(|h| {
-            h.tracking = false;
-            h.hover = None;
-            Action::Paint
-        })
-        .unwrap_or(Action::None),
-        WM_LBUTTONDOWN => with(|h| h.mouse_down(point(lp))).unwrap_or(Action::None),
-        WM_LBUTTONUP => with(|h| h.mouse_up(point(lp))).unwrap_or(Action::None),
-        WM_CAPTURECHANGED => {
-            with(|h| h.pressed = None);
-            Action::Paint
+        WM_MOUSEMOVE => {
+            with(|h| h.mouse_move(point(lp)));
         }
-        WM_MOUSEWHEEL => {
-            let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
-            let _ = ScreenToClient(hwnd, &mut pt);
-            // Hassas tekerleklerde 120'den küçük adımlar da bir satır sayılır.
-            let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-            let notches = if delta.abs() >= 120 { delta / 120 } else { delta.signum() };
-            if with(|h| h.wheel((pt.x, pt.y), notches)) == Some(true) {
-                Action::Paint
+        WM_MOUSELEAVE => {
+            with(|h| {
+                (h.tracking, h.mouse) = (false, None);
+                if let Some(c) = h.hover.take() {
+                    h.patch([Some(c), None]);
+                }
+                h.relight();
+            });
+        }
+        WM_LBUTTONDOWN => {
+            with(|h| {
+                h.pressed = h.control_at(point(lp));
+                let focus = h.focus.take();
+                h.patch([h.pressed, focus]);
+            });
+            SetCapture(hwnd);
+        }
+        WM_LBUTTONUP => {
+            let clicked = with(|h| {
+                let pressed = h.pressed.take();
+                h.patch([pressed, None]);
+                pressed.filter(|_| pressed == h.control_at(point(lp)))
+            })
+            .flatten();
+            let _ = ReleaseCapture();
+            if let Some((ctl, _)) = clicked {
+                run(hwnd, ctl);
             } else {
-                Action::None
+                wait_key(hwnd, false);
             }
         }
-        WM_KEYDOWN if wp.0 == 0x1B => Action::Hide,
-        WM_DPICHANGED => {
-            let suggested = &*(lp.0 as *const RECT);
+        WM_CAPTURECHANGED => {
             with(|h| {
-                h.scale = (wp.0 & 0xFFFF) as f32 / 96.0;
-                h.fonts.delete();
-                h.fonts = Fonts::new(h.scale);
-                h.apply_theme();
+                if let Some(c) = h.pressed.take() {
+                    h.patch([Some(c), None]);
+                }
             });
-            let s = (wp.0 & 0xFFFF) as f32 / 96.0;
+        }
+        WM_MOUSEWHEEL => {
+            let (x, y) = point(lp);
+            let mut pt = POINT { x, y };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let notches = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as f32 / 120.0;
+            let moved = with(|h| {
+                let moved = h.scroll_by(-notches * STEP);
+                h.hover = h.control_at((pt.x, pt.y));
+                moved
+            });
+            if moved == Some(true) {
+                redraw(hwnd);
+            }
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP if with(|h| h.info.waiting).unwrap_or(false) => {
+            let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let vk = control::resolve(wp.0 as u32, lp);
+            if vk == 0x1B {
+                // Bırakılınca: aynı Esc pencereyi kapatmasın.
+                if !down {
+                    wait_key(hwnd, false);
+                }
+            } else if down && !control::assignable(vk) && (lp.0 >> 30) & 1 == 0 && !matches!(vk, 0xA0..=0xA5 | 0x5B | 0x5C) {
+                macview::say(t("Bu tuş yazarken gerekiyor. F1–F12, Sağ Ctrl, Sağ Shift, Caps Lock, Pause ya da Insert seçin.", "That key is needed for typing. Choose F1–F12, Right Ctrl, Right Shift, Caps Lock, Pause or Insert."));
+            } else if !down && control::set_key(vk) {
+                // Bırakılışta atanır: aynı basış Mac'e geçirmesin.
+                wait_key(hwnd, false);
+            }
+        }
+        WM_KEYDOWN => key_down(hwnd, wp.0 as u32, (lp.0 >> 30) & 1 == 1),
+        // Geçiş tuşu beklenirken basılan harf aramaya yazılmaz.
+        WM_CHAR if with(|h| h.info.waiting).unwrap_or(false) => {}
+        WM_CHAR => {
+            if with(|h| h.typed(char::from_u32(wp.0 as u32))) == Some(true) {
+                redraw(hwnd);
+            }
+        }
+        WM_KILLFOCUS => wait_key(hwnd, false),
+        WM_DPICHANGED => {
+            let r = &*(lp.0 as *const RECT);
             let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST), &mut info);
-            let _ = SetWindowPos(
-                hwnd,
-                HWND::default(),
-                suggested.left,
-                suggested.top,
-                (W * s).round() as i32,
-                window_height(total_height(), height(&info.rcWork), s),
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            Action::Paint
+            if !GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+                return LRESULT(0);
+            }
+            let s = fit_scale((wp.0 & 0xFFFF) as f32 / 96.0, width(&info.rcWork));
+            with(|h| h.rescale(s));
+            let _ = SetWindowPos(hwnd, HWND::default(), r.left, r.top, (W * s).round() as i32, window_height(height(&info.rcWork), s), SWP_NOZORDER | SWP_NOACTIVATE);
+            changed(hwnd);
         }
         WM_SETTINGCHANGE => {
             with(|h| h.apply_theme());
-            Action::Paint
+            redraw(hwnd);
         }
-        WM_CLOSE => Action::Hide,
-        WM_APP_HUB => {
-            show(hwnd);
-            Action::None
-        }
+        WM_CLOSE => hide(hwnd),
+        WM_APP_HUB => show(hwnd),
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
-    };
-    // Durum ödünç alınmadan: ayar değiştirmek başka pencerelere mesaj gönderebilir.
-    match action {
-        Action::None => {}
-        Action::Hide => {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        }
-        Action::ToggleMac => {
-            macview::set_enabled(!macview::enabled());
-            invalidate(hwnd);
-        }
-        Action::MacButton => {
-            if macview::connected() {
-                macview::disconnect();
+    }
+    LRESULT(0)
+}
+
+/// Klavye: Tab gezer, Enter/boşluk çalıştırır, Ctrl+1–7 ve Ctrl+Tab sayfa değiştirir, yazmak arar.
+unsafe fn key_down(hwnd: HWND, vk: u32, repeat: bool) {
+    // AltGr, Ctrl+Alt olarak görünür: yazılan karakter sayfa değiştirmesin.
+    let ctrl = held(VK_CONTROL.0 as i32) && !held(VK_MENU.0 as i32);
+    let back = held(VK_SHIFT.0 as i32);
+    match vk {
+        0x1B => {
+            let searching = with(|h| {
+                let searching = !h.info.query.is_empty();
+                h.info.query.clear();
+                h.focus = None;
+                h.rebuild();
+                searching
+            });
+            if searching == Some(true) {
+                redraw(hwnd);
             } else {
-                macview::open();
+                hide(hwnd);
             }
-            invalidate(hwnd);
         }
-        Action::ToggleRdp => {
-            crate::rdp::set_enabled(!crate::rdp::enabled());
-            invalidate(hwnd);
+        0x09 if ctrl => {
+            let n = Page::ALL.len();
+            let now = with(|h| h.info.page()).and_then(|p| Page::ALL.iter().position(|x| *x == p)).unwrap_or(0);
+            run(hwnd, Ctl::Go(Page::ALL[(now + if back { n - 1 } else { 1 }) % n]));
         }
-        Action::TogglePc => {
-            pcview::set_enabled(!pcview::enabled());
-            invalidate(hwnd);
+        0x09 => {
+            let remote = crate::pchost::clicked_remotely();
+            with(|h| {
+                h.move_focus(back);
+                h.planted = remote;
+            });
+            redraw(hwnd);
         }
-        Action::Connect(L::Rdp, k) => rdp::icon_click(&k, false),
-        Action::Connect(L::Pc, k) => pcview::icon_click(&k, false),
-        Action::Icon(which, k) => {
-            match which {
-                L::Rdp => rdp::set_icon_shown(&k, !rdp::icon_shown(&k)),
-                L::Pc => pcview::set_icon_shown(&k, !pcview::icon_shown(&k)),
+        // Basılı tutulan Enter anahtarı açıp kapatmasın.
+        0x0D | 0x20 if !repeat => {
+            let remote = crate::pchost::clicked_remotely();
+            let ctl = with(|h| h.enter(vk == 0x0D, remote)).flatten();
+            redraw(hwnd);
+            if let Some(ctl) = ctl {
+                run(hwnd, ctl);
             }
-            refresh_now(hwnd);
         }
-        Action::Menu(which, k) => {
-            match which {
-                L::Rdp => rdp::account_menu(hwnd, &k, MenuFrom::Hub),
-                L::Pc => pcview::account_menu(hwnd, &k),
+        0x31..=0x37 if ctrl => run(hwnd, Ctl::Go(Page::ALL[(vk - 0x31) as usize])),
+        0x21 | 0x22 | 0x26 | 0x28 => {
+            let by = match vk {
+                0x21 => -400.0,
+                0x22 => 400.0,
+                0x26 => -STEP,
+                _ => STEP,
+            };
+            if with(|h| h.scroll_by(by)) == Some(true) {
+                redraw(hwnd);
             }
-            refresh_now(hwnd);
         }
-        Action::Add(L::Rdp) => rdp::open_setup(None),
-        Action::Add(L::Pc) => pcview::open_setup(),
-        Action::RdpScan => rdp::open_panel(true),
-        Action::ToggleShare => {
-            let on = !crate::pchost::enabled();
-            // İlk açılışta ne anlama geldiği bir kez söylenir; vazgeçilirse açılmaz.
-            if on && util::read_setting(SHARE_WARNED) != Some(1) {
-                let text = util::wide(t(
-                    "Bu bilgisayar, aynı ağdaki ve sizin onayladığınız cihazlarca görülüp fare ve klavyeyle kontrol edilebilir. Windows Güvenlik Duvarı izin isteyebilir.\n\nPaylaşım açılsın mı?",
-                    "Devices on the same network that you approve will be able to see this computer and control it with the mouse and keyboard. Windows Firewall may ask for permission.\n\nTurn sharing on?",
-                ));
-                if MessageBoxW(hwnd, PCWSTR(text.as_ptr()), w!("Ayna"), MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
-                    return LRESULT(0);
-                }
-                util::write_setting(SHARE_WARNED, 1);
+        _ => {}
+    }
+}
+
+/// Denetimi çalıştırır. Durum ödünç alınmadan: ayar değiştirmek başka pencerelere ileti gönderir, sorular ileti pompalar.
+unsafe fn run(hwnd: HWND, ctl: Ctl) {
+    let waiting = with(|h| h.info.waiting).unwrap_or(false);
+    wait_key(hwnd, false);
+    let key = |which: L, i: usize| with(|h| h.info.list(which).get(i).map(|r| r.key.clone())).flatten();
+    let device = |i: usize| with(|h| h.info.share.trusted.get(i).cloned()).flatten();
+    match ctl {
+        Ctl::Close => return hide(hwnd),
+        Ctl::Search | Ctl::Nothing => return,
+        Ctl::Go(page) => {
+            if with(|h| h.go(page)) == Some(true) {
+                SetTimer(hwnd, TIMER_SWEEP, 15, None);
             }
-            crate::pchost::set_enabled(on);
-            refresh_now(hwnd);
         }
-        Action::CopyCode => {
+        Ctl::MacSwitch => macview::set_enabled(!macview::enabled()),
+        Ctl::MacButton if macview::connected() => macview::disconnect(),
+        Ctl::MacButton => macview::open(),
+        Ctl::Screens => macscreens::cycle_mode(),
+        Ctl::Quality => {
+            macview::with_mac(|m| m.cycle_quality());
+        }
+        Ctl::SleepTime => auto::cycle_sleep_time(),
+        Ctl::Key if waiting => {}
+        Ctl::Key => wait_key(hwnd, true),
+        Ctl::Feature(f) => macview::set_feature(f, !f.on()),
+        Ctl::Scene(s) => scenes::toggle(s),
+        Ctl::Do(a) => actions::run(a),
+        Ctl::Switch(L::Rdp) => rdp::set_enabled(!rdp::enabled()),
+        Ctl::Switch(L::Pc) => pcview::set_enabled(!pcview::enabled()),
+        Ctl::Row(which, i) => match (which, key(which, i)) {
+            (L::Rdp, Some(k)) => rdp::icon_click(&k, false),
+            (L::Pc, Some(k)) => pcview::icon_click(&k, false),
+            _ => {}
+        },
+        Ctl::RowSwitch(which, i) => match (which, key(which, i)) {
+            (L::Rdp, Some(k)) => rdp::set_icon_shown(&k, !rdp::icon_shown(&k)),
+            (L::Pc, Some(k)) => pcview::set_icon_shown(&k, !pcview::icon_shown(&k)),
+            _ => {}
+        },
+        Ctl::RowMore(which, i) => match (which, key(which, i)) {
+            (L::Rdp, Some(k)) => rdp::account_menu(hwnd, &k, MenuFrom::Hub),
+            (L::Pc, Some(k)) => pcview::account_menu(hwnd, &k),
+            _ => {}
+        },
+        Ctl::Add(L::Rdp) => rdp::open_setup(None),
+        Ctl::Add(L::Pc) => pcview::open_setup(),
+        Ctl::RdpScan => rdp::open_panel(true),
+        Ctl::ShareSwitch => toggle_share(hwnd),
+        Ctl::ShareCopy => {
             // Yalnız rakamlar: yapıştırılan yerde (kod alanı) boşluklar sorun olmasın.
-            let code = crate::pchost::code();
-            if copy_text(hwnd, &code) {
+            if copy_text(hwnd, &crate::pchost::code()) {
                 crate::toast::show(hwnd, t("Kod kopyalandı.", "Code copied."));
             }
         }
-        Action::Kick => {
-            crate::pchost::disconnect();
-            refresh_now(hwnd);
-        }
-        // Kapalıysa bağlı olan karşı taraf uzaktan açamaz; kapatmak serbest.
-        Action::Files(true) if crate::pchost::clicked_remotely() => {}
-        Action::Files(on) => {
-            crate::pchost::set_sharing_allowed(on);
-            refresh_now(hwnd);
-        }
-        Action::Displays(on) => {
-            crate::pcdisplay::set_enabled(on);
-            refresh_now(hwnd);
-        }
-        // Bağlı olan karşı taraf kendine sorusuz bağlanma izni veremez; kapatmak serbest.
-        Action::Auto(_, true) if crate::pchost::clicked_remotely() => {}
-        Action::Auto(id, auto) => {
-            crate::pchost::set_auto(&id, auto);
-            refresh_now(hwnd);
-        }
-        Action::Forget(id, name) => {
-            let q = util::wide(&tf(
-                "“{}” unutulsun mu? Bu cihaz yeniden bağlanmak isterse yeniden onayınız istenir.",
-                "Forget “{}”? If this device wants to connect again, it will need your approval again.",
-                &[&name],
-            ));
-            if MessageBoxW(hwnd, PCWSTR(q.as_ptr()), w!("Ayna"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
-                crate::pchost::forget(&id);
-                refresh_now(hwnd);
+        Ctl::ShareKick => crate::pchost::disconnect(),
+        Ctl::ShareFiles => {
+            let on = !crate::pchost::sharing_allowed();
+            // Kapalıysa bağlı olan karşı taraf uzaktan açamaz; kapatmak serbest.
+            if !(on && crate::pchost::clicked_remotely()) {
+                crate::pchost::set_sharing_allowed(on);
             }
         }
-        Action::Features => crate::featview::show(),
-        Action::Autostart => {
-            util::set_autostart(!util::autostart_enabled());
-            invalidate(hwnd);
+        Ctl::ShareDisplays => crate::pcdisplay::set_enabled(!crate::pcdisplay::enabled()),
+        Ctl::AutoSwitch(i) => {
+            // Bağlı olan karşı taraf kendine sorusuz bağlanma izni veremez; kapatmak serbest.
+            if let Some(d) = device(i).filter(|d| d.auto || !crate::pchost::clicked_remotely()) {
+                crate::pchost::set_auto(&d.id, !d.auto);
+            }
         }
-        Action::Language => unsafe {
-            // Her dil kendi adıyla; seçili olan işaretli.
-            let Ok(menu) = CreatePopupMenu() else { return LRESULT(0) };
-            let now = crate::i18n::lang();
-            for (i, l) in crate::i18n::ALL.iter().enumerate() {
-                let flags = if *l == now { MF_STRING | MF_CHECKED } else { MF_STRING };
-                let _ = AppendMenuW(menu, flags, i + 1, PCWSTR(util::wide(l.name()).as_ptr()));
+        Ctl::Forget(i) => {
+            if let Some(d) = device(i) {
+                let q = util::wide(&tf(
+                    "“{}” unutulsun mu? Bu cihaz yeniden bağlanmak isterse yeniden onayınız istenir.",
+                    "Forget “{}”? If this device wants to connect again, it will need your approval again.",
+                    &[&d.name],
+                ));
+                if MessageBoxW(hwnd, PCWSTR(q.as_ptr()), w!("Ayna"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
+                    crate::pchost::forget(&d.id);
+                }
             }
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None).0;
-            let _ = DestroyMenu(menu);
-            if let Some(l) = (picked as usize).checked_sub(1).and_then(|i| crate::i18n::ALL.get(i)) {
-                crate::i18n::set_lang(*l);
-                taskbar::refresh();
-                invalidate(hwnd);
-            }
-        },
-        Action::Update => {
+        }
+        Ctl::Autostart => util::set_autostart(!util::autostart_enabled()),
+        Ctl::Language => pick_language(hwnd),
+        Ctl::Update => {
             if matches!(update::status(), update::Status::Ready(_)) {
                 install_update();
             } else {
                 update::check_now(hwnd);
-                invalidate(hwnd);
             }
         }
-        Action::Paint => invalidate(hwnd),
+        Ctl::Theme(v) => {
+            util::set_theme(v);
+            with(|h| h.apply_theme());
+        }
+        Ctl::Log => {
+            let args = util::wide(&format!("/select,\"{}\"", util::log_path().display()));
+            ShellExecuteW(HWND::default(), w!("open"), w!("explorer.exe"), PCWSTR(args.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
+        }
     }
-    LRESULT(0)
+    changed(hwnd);
+}
+
+unsafe fn toggle_share(hwnd: HWND) {
+    let on = !crate::pchost::enabled();
+    // İlk açılışta ne anlama geldiği bir kez söylenir; vazgeçilirse açılmaz.
+    if on && util::read_setting(SHARE_WARNED) != Some(1) {
+        let text = util::wide(t(
+            "Bu bilgisayar, aynı ağdaki ve sizin onayladığınız cihazlarca görülüp fare ve klavyeyle kontrol edilebilir. Windows Güvenlik Duvarı izin isteyebilir.\n\nPaylaşım açılsın mı?",
+            "Devices on the same network that you approve will be able to see this computer and control it with the mouse and keyboard. Windows Firewall may ask for permission.\n\nTurn sharing on?",
+        ));
+        if MessageBoxW(hwnd, PCWSTR(text.as_ptr()), w!("Ayna"), MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
+            return;
+        }
+        util::write_setting(SHARE_WARNED, 1);
+    }
+    crate::pchost::set_enabled(on);
+}
+
+/// Her dil kendi adıyla; seçili olan işaretli.
+unsafe fn pick_language(hwnd: HWND) {
+    let Ok(menu) = CreatePopupMenu() else { return };
+    let now = crate::i18n::lang();
+    for (i, l) in crate::i18n::ALL.iter().enumerate() {
+        let flags = if *l == now { MF_STRING | MF_CHECKED } else { MF_STRING };
+        let _ = AppendMenuW(menu, flags, i + 1, PCWSTR(util::wide(l.name()).as_ptr()));
+    }
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None).0;
+    let _ = DestroyMenu(menu);
+    if let Some(l) = (picked as usize).checked_sub(1).and_then(|i| crate::i18n::ALL.get(i)) {
+        crate::i18n::set_lang(*l);
+        taskbar::refresh();
+    }
 }
 
 thread_local! {
@@ -841,7 +602,7 @@ thread_local! {
 pub fn check_updates() {
     if let Some(hwnd) = with(|h| h.hwnd) {
         update::check_now(hwnd);
-        invalidate(hwnd);
+        changed(hwnd);
     }
 }
 
@@ -897,14 +658,6 @@ fn apply_update_when_idle() {
     }
 }
 
-/// Durum hemen yeniden okunur; boy değiştiyse pencere uydurulur.
-fn refresh_now(hwnd: HWND) {
-    if with(|h| h.refresh_if_changed()) == Some(true) {
-        fit_height(hwnd);
-    }
-    invalidate(hwnd);
-}
-
 /// Metni panoya yazar (bu bilgisayarın kodu).
 fn copy_text(owner: HWND, text: &str) -> bool {
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
@@ -930,679 +683,536 @@ fn copy_text(owner: HWND, text: &str) -> bool {
     }
 }
 
-/// Pencere boyunu hesap sayısına uydurur: üst kenar yerinde kalır, çalışma alanından taşarsa yukarı kayar.
-fn fit_height(hwnd: HWND) {
+/// Windows'ta animasyonlar açık mı (Erişilebilirlik > Görsel efektler).
+fn animations() -> bool {
+    let mut on = BOOL(1);
     unsafe {
-        let mut r = RECT::default();
-        if GetWindowRect(hwnd, &mut r).is_err() {
-            return;
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut BOOL as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    on.as_bool()
+}
+
+/// Yumuşak ışık lekesi.
+struct Lamp {
+    x: f32,
+    y: f32,
+    r: f32,
+    rgb: [f32; 3],
+    /// Yüzeye ve kenarlara düşen pay.
+    fill: f32,
+    edge: f32,
+    /// Yalnız bu bölgede (piksel).
+    within: RECT,
+}
+
+impl Lamp {
+    fn area(&self) -> RECT {
+        let w = &self.within;
+        RECT {
+            left: ((self.x - self.r) as i32).clamp(w.left, w.right),
+            top: ((self.y - self.r) as i32).clamp(w.top, w.bottom),
+            right: ((self.x + self.r).ceil() as i32).clamp(w.left, w.right),
+            bottom: ((self.y + self.r).ceil() as i32).clamp(w.top, w.bottom),
         }
-        let s = util::scale(hwnd);
-        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
-        let work = info.rcWork;
-        with(|h| h.clamp_scroll());
-        let h = window_height(total_height(), height(&work), s);
-        let top = r.top.min(work.bottom - h).max(work.top);
-        let _ = SetWindowPos(hwnd, HWND::default(), r.left, top, width(&r), h, SWP_NOZORDER | SWP_NOACTIVATE);
-        invalidate(hwnd);
     }
 }
 
-pub(crate) fn point(lp: LPARAM) -> (i32, i32) {
-    ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
-}
-
-pub(crate) fn invalidate(hwnd: HWND) {
-    unsafe {
-        let _ = InvalidateRect(hwnd, None, false);
-    }
+/// Pikseli (BGRX) renge doğru `k` kadar çeker.
+fn tint(px: u32, rgb: [f32; 3], k: f32) -> u32 {
+    let mix = |shift: u32, v: f32| {
+        let a = (px >> shift & 0xFF) as f32;
+        ((a + (v * 255.0 - a) * k + 0.5) as u32).min(255) << shift
+    };
+    mix(16, rgb[0]) | mix(8, rgb[1]) | mix(0, rgb[2])
 }
 
 impl Hub {
     fn apply_theme(&mut self) {
         self.light = util::light_apps();
+        self.fresh = false;
         let dark = BOOL::from(!self.light);
         unsafe {
             let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
         }
     }
 
-    /// Yeni hesap satırları; sayı değiştiyse true (pencere boyu değişmeli).
-    fn take_rows(&mut self, rows: Vec<Row>) -> bool {
-        let resized = rows.len() != self.rows.len();
-        self.rows = rows;
-        ROW_COUNT.with(|c| c.set(self.rows.len()));
-        self.clamp_scroll();
-        resized
-    }
-
-    fn take_pc_rows(&mut self, rows: Vec<Row>) -> bool {
-        let resized = rows.len() != self.pc_rows.len();
-        self.pc_rows = rows;
-        PC_COUNT.with(|c| c.set(self.pc_rows.len()));
-        self.clamp_scroll();
-        resized
-    }
-
-    fn take_share(&mut self, share: Share) -> bool {
-        let resized = share.height() != self.share.height();
-        SHARE_H.with(|c| c.set(share.height()));
-        self.share = share;
-        resized
-    }
-
-    fn clamp_scroll(&mut self) {
-        let (n, m) = (self.rows.len(), self.pc_rows.len());
-        self.scroll = self.scroll.min(n - visible_rows(n));
-        self.pc_scroll = self.pc_scroll.min(m - visible_rows(m));
-    }
-
-    fn list(&self, which: L) -> (&[Row], usize) {
-        match which {
-            L::Rdp => (&self.rows, self.scroll),
-            L::Pc => (&self.pc_rows, self.pc_scroll),
+    fn rescale(&mut self, s: f32) {
+        if (self.scale - s).abs() > 0.01 {
+            self.fonts.delete();
+            self.fonts = Fonts::new(s);
+            self.scale = s;
+            self.fresh = false;
         }
     }
 
-    /// Tekerlek: bir hesap kartının üstündeyse satır satır kaydırır.
-    fn wheel(&mut self, (x, y): (i32, i32), notches: i32) -> bool {
-        let l = layout(self.scale, &self.share);
-        let (n, m) = (self.rows.len(), self.pc_rows.len());
-        let target = if hit(&l.rdp.card, x, y) && n > visible_rows(n) {
-            &mut self.scroll
-        } else if hit(&l.pc.card, x, y) && m > visible_rows(m) {
-            &mut self.pc_scroll
-        } else {
-            // İmleç kaydırılabilir bir listede değil: sayfa kayar.
-            let mut rc = RECT::default();
-            unsafe {
-                let _ = GetClientRect(self.hwnd, &mut rc);
-            }
-            let limit = page_limit(total_height(), height(&rc), self.scale);
-            let before = page();
-            let after = (before - notches as f32 * PAGE_STEP).clamp(0.0, limit);
-            PAGE.with(|c| c.set(after));
-            self.hover = self.control_at(x, y);
-            return after != before;
-        };
-        let before = *target;
-        *target = (*target as i32 - notches).max(0) as usize;
-        self.clamp_scroll();
-        let after = if hit(&l.rdp.card, x, y) { self.scroll } else { self.pc_scroll };
-        self.hover = self.control_at(x, y);
-        after != before
+    fn client(&self) -> (i32, i32) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        (width(&rc), height(&rc))
     }
 
-    fn control_at(&self, x: i32, y: i32) -> Option<Ctl> {
+    /// Parçaları durumdan yeniden kurar; görünen bir şey değiştiyse true.
+    fn rebuild(&mut self) -> bool {
+        self.info.view = self.client().1 as f32 / self.scale;
+        let (els, bottom) = pages::build(&self.info);
+        let changed = els != self.els || bottom != self.bottom;
+        (self.els, self.bottom) = (els, bottom);
+        self.scroll = self.scroll.min(scroll_limit(bottom, self.client().1, self.scale));
+        changed
+    }
+
+    /// Sayfayı değiştirir; geçiş canlandırılacaksa true.
+    fn go(&mut self, page: Page) -> bool {
+        let same = self.info.page() == page && self.info.query.is_empty();
+        self.info.page = Some(page);
+        self.info.query.clear();
+        if same {
+            return false;
+        }
+        self.scroll = 0.0;
+        self.rebuild();
+        self.fresh = false;
+        let visible = unsafe { IsWindowVisible(self.hwnd).as_bool() };
+        if visible && !self.base.is_empty() && animations() {
+            self.sweep = Some((self.base.clone(), Instant::now()));
+            return true;
+        }
+        false
+    }
+
+    /// Parçanın pencere pikselindeki yeri.
+    fn place(&self, e: &El) -> [f32; 4] {
         let s = self.scale;
-        let l = layout(s, &self.share);
-        // Başlık şeridinin altına kaymış denetimler tıklanmaz.
-        if (y as f32) < TITLE_H * s {
-            return hit(&l.close, x, y).then_some(Ctl::Close);
-        }
-        for (which, ll, on) in [(L::Rdp, &l.rdp, crate::rdp::enabled()), (L::Pc, &l.pc, pcview::enabled())] {
-            let (_, scroll) = self.list(which);
-            for (j, b) in ll.rows.iter().enumerate() {
-                let i = scroll + j;
-                if hit(b, x, y) {
-                    // Ana anahtar kapalıyken satır anahtarları soluk ve tıklanmaz.
-                    if hit(&row_switch(b, s), x, y) && !on {
-                        return None;
-                    }
-                    return Some(if hit(&row_switch(b, s), x, y) {
-                        Ctl::RowSwitch(which, i)
-                    } else if hit(&row_more(b, s), x, y) {
-                        Ctl::RowMore(which, i)
-                    } else {
-                        Ctl::Row(which, i)
-                    });
-                }
-            }
-        }
-        for (i, b) in l.share.trusted.iter().enumerate().take(self.share.trusted.len()) {
-            if hit(&forget_rect(b, s), x, y) {
-                return Some(Ctl::Forget(i));
-            }
-            if hit(&auto_rect(b, s), x, y) {
-                return Some(Ctl::AutoSwitch(i));
-            }
-        }
-        [
-            (Ctl::Add(L::Rdp), l.rdp.add),
-            (Ctl::RdpScan, l.rdp.scan),
-            (Ctl::Add(L::Pc), l.pc.add),
-            (Ctl::Switch(L::Rdp), l.rdp.switch),
-            (Ctl::Switch(L::Pc), l.pc.switch),
-            (Ctl::ShareSwitch, l.share.switch),
-            (Ctl::ShareCopy, l.share.copy),
-            (Ctl::ShareKick, l.share.kick),
-            (Ctl::ShareFiles, l.share.files_switch),
-            (Ctl::ShareDisplays, l.share.displays_switch),
-            (Ctl::Close, l.close),
-            (Ctl::MacSwitch, l.mac_switch),
-            (Ctl::MacButton, l.mac_button),
-            (Ctl::Features, l.features),
-            (Ctl::AutostartSwitch, l.autostart_switch),
-            (Ctl::Language, l.language),
-            (Ctl::Update, if update::build() > 0 { l.update } else { [0.0; 4] }),
-        ]
-        .into_iter()
-        .find(|(_, b)| hit(b, x, y))
-        .map(|(c, _)| c)
+        let dy = if e.body { (self.scroll * s).round() } else { 0.0 };
+        [e.b[0] * s, e.b[1] * s - dy, e.b[2] * s, e.b[3] * s - dy]
     }
 
-    fn mouse_move(&mut self, (x, y): (i32, i32)) -> Action {
+    fn control_at(&self, (x, y): (i32, i32)) -> Option<Spot> {
+        let s = self.scale;
+        // Başlığın altına kaymış parçalar tıklanmaz.
+        let body = x as f32 >= RAIL * s && y as f32 >= HEAD * s;
+        // Satırın düğmeleri satır zemininden sonra gelir: sondan aranır.
+        self.els.iter().rev().filter(|e| e.ctl.is_some() && (body || !e.body)).find(|e| hit(&self.place(e), x, y)).and_then(El::spot)
+    }
+
+    /// Işık fareyi izler; üstüne gelinen değiştiyse yalnız o parçalar çizilir.
+    fn mouse_move(&mut self, (x, y): (i32, i32)) {
         if !self.tracking {
             self.tracking = true;
-            let mut t = TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: self.hwnd,
-                dwHoverTime: 0,
-            };
+            let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
             unsafe {
                 let _ = TrackMouseEvent(&mut t);
             }
         }
-        let hover = self.control_at(x, y);
-        if hover != self.hover {
-            self.hover = hover;
-            return Action::Paint;
+        self.mouse = Some((x as f32, y as f32));
+        let over = self.control_at((x, y));
+        let was = std::mem::replace(&mut self.hover, over);
+        if was != over {
+            self.patch([was, over]);
         }
-        Action::None
-    }
-
-    fn mouse_down(&mut self, (x, y): (i32, i32)) -> Action {
-        let c = self.control_at(x, y);
-        self.pressed = c;
-        unsafe { SetCapture(self.hwnd) };
-        Action::Paint
-    }
-
-    fn mouse_up(&mut self, (x, y): (i32, i32)) -> Action {
-        let pressed = self.pressed.take();
-        unsafe {
-            let _ = ReleaseCapture();
-        }
-        if pressed.is_none() || pressed != self.control_at(x, y) {
-            return Action::Paint;
-        }
-        match pressed {
-            Some(Ctl::Close) => Action::Hide,
-            Some(Ctl::MacSwitch) => Action::ToggleMac,
-            Some(Ctl::MacButton) => Action::MacButton,
-            Some(Ctl::Switch(L::Rdp)) => Action::ToggleRdp,
-            Some(Ctl::Switch(L::Pc)) => Action::TogglePc,
-            Some(Ctl::Features) => Action::Features,
-            Some(Ctl::AutostartSwitch) => Action::Autostart,
-            Some(Ctl::Language) => Action::Language,
-            Some(Ctl::Update) => Action::Update,
-            Some(Ctl::Row(w, i)) => self.list(w).0.get(i).map_or(Action::Paint, |r| Action::Connect(w, r.key.clone())),
-            Some(Ctl::RowSwitch(w, i)) => self.list(w).0.get(i).map_or(Action::Paint, |r| Action::Icon(w, r.key.clone())),
-            Some(Ctl::RowMore(w, i)) => self.list(w).0.get(i).map_or(Action::Paint, |r| Action::Menu(w, r.key.clone())),
-            Some(Ctl::Add(w)) => Action::Add(w),
-            Some(Ctl::RdpScan) => Action::RdpScan,
-            Some(Ctl::ShareSwitch) => Action::ToggleShare,
-            Some(Ctl::ShareCopy) => Action::CopyCode,
-            Some(Ctl::ShareKick) => Action::Kick,
-            Some(Ctl::ShareFiles) => Action::Files(!self.share.files),
-            Some(Ctl::ShareDisplays) => Action::Displays(!self.share.displays),
-            Some(Ctl::Forget(i)) => self.share.trusted.get(i).map_or(Action::Paint, |d| Action::Forget(d.id.clone(), d.name.clone())),
-            Some(Ctl::AutoSwitch(i)) => self.share.trusted.get(i).map_or(Action::Paint, |d| Action::Auto(d.id.clone(), !d.auto)),
-            _ => Action::Paint,
+        if self.fresh && self.sweep.is_none() {
+            self.relight();
         }
     }
 
-    /// Durum değiştiyse yeniden çizer; hesap sayısı değiştiyse true. Açıkken hesapların çevrimiçi durumu
-    /// arada bir denetlenir.
-    fn refresh_if_changed(&mut self) -> bool {
-        let now = (macview::status(), macview::enabled());
-        let rows = rdp::rows();
-        let rows_changed = rows.as_ref().is_some_and(|r| *r != self.rows);
-        let mut resized = match rows {
-            Some(r) if rows_changed => self.take_rows(r),
-            _ => false,
+    fn scroll_by(&mut self, by: f32) -> bool {
+        let limit = scroll_limit(self.bottom, self.client().1, self.scale);
+        let after = (self.scroll + by).clamp(0.0, limit);
+        std::mem::replace(&mut self.scroll, after) != after
+    }
+
+    /// Yazılan harf aramaya eklenir; bir şey değiştiyse true.
+    fn typed(&mut self, ch: Option<char>) -> bool {
+        match ch {
+            Some('\u{8}') => {
+                if self.info.query.pop().is_none() {
+                    return false;
+                }
+            }
+            // Boşluk seçili denetimi çalıştırdı.
+            Some(' ') if self.focus.is_some_and(|f| f.0 != Ctl::Search) || self.info.query.is_empty() => return false,
+            Some(c) if !c.is_control() && self.info.query.chars().count() < MAX_QUERY => self.info.query.push(c),
+            _ => return false,
+        }
+        self.focus = None;
+        self.scroll = 0.0;
+        self.rebuild();
+        true
+    }
+
+    /// Enter (ya da boşluk): seçili denetimin işi. Seçim yokken ya da arama kutusundayken Enter yalnız ilk sonucu
+    /// seçer; görmeden bir ayar değişmesin. Seçimi uzaktaki yaptıysa buradaki basış onu çalıştırmaz, seçimi kaldırır.
+    fn enter(&mut self, enter: bool, remote: bool) -> Option<Ctl> {
+        match self.focus {
+            Some((ctl, _)) if ctl != Ctl::Search => {
+                if self.planted && !remote {
+                    (self.focus, self.planted) = (None, false);
+                    return None;
+                }
+                Some(ctl)
+            }
+            _ if enter && !self.info.query.trim().is_empty() => {
+                self.focus = self.els.iter().filter(|e| e.body).find_map(El::spot);
+                self.planted = remote;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Klavyeyle bir sonraki (öncekine `back`) denetime geçer ve onu görünür yere kaydırır.
+    fn move_focus(&mut self, back: bool) {
+        let all: Vec<&El> = self.els.iter().filter(|e| e.spot().is_some()).collect();
+        if all.is_empty() {
+            return;
+        }
+        let n = all.len();
+        let next = match self.focus.and_then(|f| all.iter().position(|e| e.spot() == Some(f))) {
+            None if back => n - 1,
+            None => 0,
+            Some(i) => (i + if back { n - 1 } else { 1 }) % n,
         };
-        let pc_rows = pcview::rows();
-        let pc_changed = pc_rows != self.pc_rows;
-        if pc_changed {
-            resized |= self.take_pc_rows(pc_rows);
+        let (spot, b, body) = (all[next].spot(), all[next].b, all[next].body);
+        self.focus = spot;
+        if body {
+            let view = self.client().1 as f32 / self.scale;
+            let (low, high) = (b[3] + 16.0 - view, b[1] - HEAD - 16.0);
+            let want = self.scroll.clamp(low.min(high), high.max(low));
+            self.scroll = want.clamp(0.0, scroll_limit(self.bottom, self.client().1, self.scale));
         }
-        let share = Share::read();
-        let share_changed = share != self.share;
-        if share_changed {
-            resized |= self.take_share(share);
-        }
-        if rows_changed || pc_changed || share_changed || now != self.painted || crate::rdp::summary() != self.painted_rdp || Some(update::status()) != self.painted_update {
-            invalidate(self.hwnd);
-        }
-        if unsafe { IsWindowVisible(self.hwnd).as_bool() } {
-            rdp::check_if_due();
-        }
-        resized
     }
 
-    /// Hesap kartının şekilleri: başlık çizgisi, ana anahtar, satırlar, kaydırma çubuğu.
-    fn paint_list(&self, c: &mut Canvas, p: &Palette, which: L, l: &ListLayout, on: bool) {
+    // --- Çizim
+
+    unsafe fn paint(&mut self) {
+        let (w, h) = self.client();
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        if !self.fresh || self.base.len() != (w * h) as usize {
+            self.render(w, h);
+        }
+        self.present(RECT { left: 0, top: 0, right: w, bottom: h });
+        self.lit = self.lamps().iter().map(Lamp::area).collect();
+        let _ = ValidateRect(self.hwnd, None);
+    }
+
+    /// Sayfayı piksele döker.
+    unsafe fn render(&mut self, w: i32, h: i32) {
+        self.scroll = self.scroll.min(scroll_limit(self.bottom, h, self.scale));
+        let (base, edges) = self.render_region(RECT { left: 0, top: 0, right: w, bottom: h }, h);
+        self.base = base;
+        self.edges = Some(edges);
+        self.fresh = true;
+    }
+
+    /// Pencerenin bir bölgesi: pikselleri ve ışığın değeceği kenarlar. `view_h` pencerenin boyu.
+    unsafe fn render_region(&self, r: RECT, view_h: i32) -> (Vec<u32>, Edges) {
         let s = self.scale;
-        let b0 = l.card;
-        switch(c, l.switch, on, p.accent, p.switch_off, s);
-        separator(c, b0[0] + 16.0 * s, b0[2], b0[1] + (RDP_HEAD - 2.0) * s, p.separator, s);
-        let (online, checking) = if self.light { (hex(0x34C759), hex(0xFFCC00)) } else { (hex(0x30D158), hex(0xFFD60A)) };
-        let (rows, scroll) = self.list(which);
-        for ((i, row), b) in rows.iter().enumerate().skip(scroll).zip(&l.rows) {
-            let cy = (b[1] + b[3]) / 2.0;
-            if matches!(self.hover, Some(Ctl::Row(w, n) | Ctl::RowSwitch(w, n) | Ctl::RowMore(w, n)) if n == i && w == which) {
-                let a = if self.pressed == Some(Ctl::Row(which, i)) { 0.7 } else { 1.0 };
-                card_bg_alpha(c, *b, p.field, 10.0 * s, a * 0.6);
-            }
-            let color = match row.online {
-                Some(true) => online,
-                Some(false) => p.secondary,
-                None => checking,
-            };
-            let (dx, r) = (b[0] + 16.0 * s, 4.5 * s);
-            c.draw_in([dx - r - 1.0, cy - r - 1.0, dx + r + 1.0, cy + r + 1.0], color, 1.0, |x, y| fill(((x - dx).powi(2) + (y - cy).powi(2)).sqrt() - r));
-            // Görev çubuğu ikonundaki harf: hangi ikonun hangisi olduğu buradan da görülür.
-            if !row.badge.is_empty() {
-                crate::badge::draw(c, (b[0] + 37.0 * s).round(), cy.round(), s, &row.badge, p.text, p.card);
-            }
-            switch(c, row_switch(b, s), row.shown, p.accent, p.switch_off, s);
-            if !on {
-                // Ana anahtar kapalı: satır anahtarı soluk (tıklanmaz).
-                card_bg_alpha(c, row_switch(b, s), p.card, 14.0 * s, 0.6);
-            }
-            let m = row_more(b, s);
-            let (mx, my) = ((m[0] + m[2]) / 2.0, (m[1] + m[3]) / 2.0);
-            if self.hover == Some(Ctl::RowMore(which, i)) {
-                c.draw_in(m, p.field, 1.0, |x, y| fill(((x - mx).powi(2) + (y - my).powi(2)).sqrt() - 14.0 * s));
-            }
-            for ddx in [-5.0, 0.0, 5.0] {
-                let px = mx + ddx * s;
-                c.draw_in([px - 3.0 * s, my - 3.0 * s, px + 3.0 * s, my + 3.0 * s], p.secondary, 1.0, |x, y| {
-                    fill(((x - px).powi(2) + (y - my).powi(2)).sqrt() - 1.6 * s)
-                });
-            }
+        let (w, h) = (width(&r), height(&r));
+        let (ox, oy) = (r.left as f32, r.top as f32);
+        let p = palette(self.light);
+        let (rail, head) = ((RAIL * s) as i32, (HEAD * s) as i32);
+        let mut c = Canvas::new(w as usize, h as usize);
+        let mut edges = Edges::new(w as usize, h as usize, rail - r.left, head - r.top);
+        c.fill_background(p.bg, 1.0);
+        let touch = |e: &El| Touch {
+            hover: e.spot().is_some() && e.spot() == self.hover,
+            pressed: e.spot().is_some() && e.spot() == self.pressed,
+            focus: e.spot().is_some() && e.spot() == self.focus,
+        };
+        // Bölgeye değen parçalar, bölgenin kendi ölçüsünde (seçim çerçevesi kutudan biraz taşar).
+        let margin = 6.0 * s;
+        let els: Vec<(&El, [f32; 4])> = self
+            .els
+            .iter()
+            .map(|e| (e, self.place(e)))
+            .map(|(e, b)| (e, [b[0] - ox, b[1] - oy, b[2] - ox, b[3] - oy]))
+            .filter(|(_, b)| b[2] > -margin && b[0] < w as f32 + margin && b[3] > -margin && b[1] < h as f32 + margin)
+            .collect();
+        for (e, b) in els.iter().filter(|(e, _)| e.body) {
+            pages::draw(e, *b, &mut c, &mut edges, &p, s, touch(e));
         }
-        // Kaydırılabilir listede sağda ince konum çubuğu.
-        let n = rows.len();
-        if let (Some(first), Some(last)) = (l.rows.first(), l.rows.last()) {
-            let vis = l.rows.len();
-            if n > vis {
-                let (top, bottom) = (first[1] + 4.0 * s, last[3] - 4.0 * s);
-                let len = ((bottom - top) * vis as f32 / n as f32).max(20.0 * s);
-                let y0 = top + (bottom - top - len) * scroll as f32 / (n - vis) as f32;
-                card_bg_alpha(c, [b0[2] - 6.0 * s, y0, b0[2] - 3.0 * s, y0 + len], p.secondary, 1.5 * s, 0.5);
-            }
+        // Menü ve başlık kayan gövdenin üstünü örter.
+        c.draw_in([0.0, 0.0, w as f32, (head - r.top) as f32], p.bg, 1.0, |_, _| 1.0);
+        c.draw_in([0.0, 0.0, (rail - r.left) as f32, h as f32], p.bg, 1.0, |_, _| 1.0);
+        for (e, b) in els.iter().filter(|(e, _)| !e.body) {
+            pages::draw(e, *b, &mut c, &mut edges, &p, s, touch(e));
         }
-    }
-
-    /// Hesap kartının metinleri.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn list_texts(&self, mem: HDC, p: &Palette, l: &ListLayout, which: L, title: &str, status: &str, empty: &str) {
-        let (s, f) = (self.scale, &self.fonts);
-        let b0 = l.card;
-        let tx = b0[0] + 62.0 * s;
-        text(mem, f.name, p.text, title, [tx, b0[1] + 12.0 * s, b0[2] - 80.0 * s, b0[1] + 33.0 * s], DT_LEFT);
-        text(mem, f.small, p.secondary, status, [tx, b0[1] + 33.0 * s, b0[2] - 80.0 * s, b0[1] + 53.0 * s], DT_LEFT | DT_END_ELLIPSIS);
-        let (rows, scroll) = self.list(which);
-        for (row, b) in rows.iter().skip(scroll).zip(&l.rows) {
-            let cy = (b[1] + b[3]) / 2.0;
-            let (lx, right) = (b[0] + 54.0 * s, row_switch(b, s)[0] - 8.0 * s);
-            let sub = if row.open { format!("{} · {}", row.sub, t("açık", "open")) } else { row.sub.clone() };
-            text(mem, f.name, p.text, &row.label, [lx, b[1] + 6.0 * s, right, cy + 1.0 * s], DT_LEFT | DT_END_ELLIPSIS);
-            text(mem, f.small, p.secondary, &sub, [lx, cy + 1.0 * s, right, b[3] - 6.0 * s], DT_LEFT | DT_END_ELLIPSIS);
+        let limit = scroll_limit(self.bottom, view_h, s);
+        if limit > 0.0 {
+            let (wf, hf) = (W * s, view_h as f32);
+            let track = (hf - HEAD * s - 8.0 * s).max(24.0 * s);
+            let len = (track * (hf / s - HEAD) / (self.bottom - HEAD)).clamp(24.0 * s, track);
+            let y0 = HEAD * s + 4.0 * s + (track - len) * (self.scroll / limit).clamp(0.0, 1.0);
+            card_bg_alpha(&mut c, [wf - 8.0 * s - ox, y0 - oy, wf - 5.0 * s - ox, y0 + len - oy], p.secondary, 1.5 * s, 0.6);
         }
-        if rows.is_empty() {
-            text(mem, f.small, p.secondary, empty, l.line, DT_LEFT);
-        }
-    }
-
-    /// Paylaşım kartının metinleri: durum, kod, bağlı cihaz, güvenilen cihazlar.
-    unsafe fn share_texts(&self, mem: HDC, p: &Palette, l: &ShareLayout) {
-        let (s, f) = (self.scale, &self.fonts);
-        let b0 = l.card;
-        let tx = b0[0] + 62.0 * s;
-        let status = if self.share.on { t("Açık · onayladığınız cihazlar bağlanabilir", "On · devices you approve can connect") } else { t("Kapalı", "Off") };
-        let problem = self.share.problem.as_deref();
-        text(mem, f.name, p.text, t("Bu bilgisayarı paylaş", "Share this computer"), [tx, b0[1] + 12.0 * s, b0[2] - 80.0 * s, b0[1] + 33.0 * s], DT_LEFT);
-        text(mem, f.small, if problem.is_some() { p.danger } else { p.secondary }, problem.unwrap_or(status), [tx, b0[1] + 33.0 * s, b0[2] - 80.0 * s, b0[1] + 53.0 * s], DT_LEFT | DT_END_ELLIPSIS);
-        if !self.share.on {
-            return;
-        }
-        text(mem, f.big, p.text, &pcview::format_code(&self.share.code), l.code, DT_LEFT);
-        text(mem, f.small, p.text, t("Kopyala", "Copy"), l.copy, DT_CENTER);
-        if let Some(name) = &self.share.active {
-            text(mem, f.body, p.text, &tf("{} bağlı", "{} is connected", &[name]), l.active, DT_LEFT | DT_END_ELLIPSIS);
-            text(mem, f.small, p.danger, t("Bağlantıyı kes", "Disconnect"), l.kick, DT_CENTER);
-        }
-        text(mem, f.body, p.text, t("Pano ve dosya paylaşımına izin ver", "Allow clipboard and file sharing"), l.files, DT_LEFT | DT_END_ELLIPSIS);
-        text(mem, f.body, p.text, t("Bağlanılınca kapalı monitörleri devre dışı bırak", "Disable monitors that are off while connected"), l.displays, DT_LEFT | DT_END_ELLIPSIS);
-        text(mem, f.small, p.secondary, t("Güvenilen cihazlar", "Trusted devices"), l.trust_head, DT_LEFT);
-        if self.share.trusted.is_empty() {
-            if let Some(b) = l.trusted.first() {
-                text(mem, f.small, p.secondary, t("Henüz güvenilen cihaz yok.", "No trusted devices yet."), *b, DT_LEFT);
-            }
-            return;
-        }
-        for (d, b) in self.share.trusted.iter().zip(&l.trusted) {
-            let (right, cy) = (auto_rect(b, s)[0] - 8.0 * s, (b[1] + b[3]) / 2.0);
-            let policy = if d.auto { t("Sorusuz", "Without asking") } else { t("Her seferinde sor", "Ask every time") };
-            text(mem, f.body, p.text, &d.name, [b[0], b[1] + 4.0 * s, right, cy + 1.0 * s], DT_LEFT | DT_END_ELLIPSIS);
-            text(mem, f.small, p.secondary, &format!("{policy} · {}", d.ip), [b[0], cy + 1.0 * s, right, b[3] - 4.0 * s], DT_LEFT | DT_END_ELLIPSIS);
-            text(mem, f.small, p.text, t("Unut", "Forget"), forget_rect(b, s), DT_CENTER);
-        }
-    }
-
-    fn paint(&mut self) {
-        unsafe {
-            let mut rc = RECT::default();
-            let _ = GetClientRect(self.hwnd, &mut rc);
-            let (w, h) = (width(&rc), height(&rc));
-            if w <= 0 || h <= 0 {
-                return;
-            }
-            // İçerik kısaldıysa sayfa sınırın ötesinde kalmasın.
-            let limit = page_limit(total_height(), h, self.scale);
-            PAGE.with(|c| c.set(c.get().clamp(0.0, limit)));
-            let s = self.scale;
-            let p = palette(self.light);
-            let l = layout(s, &self.share);
-            let mac_status = macview::status();
-            let mac_on = macview::enabled();
-            let mac_connected = macview::connected();
-            self.painted = (mac_status.clone(), mac_on);
-            let rdp_status = crate::rdp::summary();
-            self.painted_rdp = rdp_status.clone();
-            let update_status = update::status();
-            self.painted_update = Some(update_status.clone());
-
-            // Şekiller: yazılım rasterleyicisi (kenar yumuşatmalı).
-            let mut c = Canvas::new(w as usize, h as usize);
-            c.fill_background(p.bg, 1.0);
-            for card in [l.mac, l.rdp.card, l.pc.card, l.share.card, l.general] {
-                card_bg(&mut c, card, p.card, 14.0 * s);
-            }
-
-            // Mac kartı.
-            let mb = l.mac;
-            badge(&mut c, mb[0] + 16.0 * s, mb[1] + 16.0 * s, s, hex(0x8E8E93), Device::Mac);
-            separator(&mut c, mb[0] + 16.0 * s, mb[2], mb[1] + 64.0 * s, p.separator, s);
-            switch(&mut c, l.mac_switch, mac_on, p.accent, p.switch_off, s);
-            let (label, color) = if mac_connected { (t("Bağlantıyı kes", "Disconnect"), p.danger) } else { (t("Mac ekranını aç", "Open Mac screen"), p.accent) };
-            let pressed = self.pressed == Some(Ctl::MacButton);
-            let hover = self.hover == Some(Ctl::MacButton);
-            let alpha = if pressed { 0.75 } else if hover { 0.9 } else { 1.0 };
-            card_bg_alpha(&mut c, l.mac_button, if mac_on { color } else { p.switch_off }, 10.0 * s, alpha);
-
-            // Hesap kartları: ana ikon anahtarı, satırlar (çevrimiçi noktası, görev çubuğu rengi, ikon anahtarı, menü),
-            // alt düğmeler.
-            let (rb, pb) = (l.rdp.card, l.pc.card);
-            badge(&mut c, rb[0] + 16.0 * s, rb[1] + 15.0 * s, s, hex(0x0078D4), Device::RdpSetup);
-            badge(&mut c, pb[0] + 16.0 * s, pb[1] + 15.0 * s, s, hex(0x5E5CE6), Device::PcSetup);
-            self.paint_list(&mut c, &p, L::Rdp, &l.rdp, crate::rdp::enabled());
-            self.paint_list(&mut c, &p, L::Pc, &l.pc, pcview::enabled());
-            let alpha = |ctl: Ctl| if self.pressed == Some(ctl) { 0.75 } else if self.hover == Some(ctl) { 0.88 } else { 1.0 };
-            card_bg_alpha(&mut c, l.rdp.add, p.accent, 8.0 * s, alpha(Ctl::Add(L::Rdp)));
-            card_bg_alpha(&mut c, l.rdp.scan, p.field, 8.0 * s, alpha(Ctl::RdpScan));
-            card_bg_alpha(&mut c, l.pc.add, p.accent, 8.0 * s, alpha(Ctl::Add(L::Pc)));
-
-            // Paylaşım kartı.
-            let sb = l.share.card;
-            badge(&mut c, sb[0] + 16.0 * s, sb[1] + 15.0 * s, s, hex(0x34C759), Device::PcSetup);
-            switch(&mut c, l.share.switch, self.share.on, p.accent, p.switch_off, s);
-            if self.share.on {
-                separator(&mut c, sb[0] + 16.0 * s, sb[2], sb[1] + (SHARE_HEAD - 2.0) * s, p.separator, s);
-                card_bg_alpha(&mut c, l.share.copy, p.field, 8.0 * s, alpha(Ctl::ShareCopy));
-                switch(&mut c, l.share.files_switch, self.share.files, p.accent, p.switch_off, s);
-                switch(&mut c, l.share.displays_switch, self.share.displays, p.accent, p.switch_off, s);
-                if self.share.active.is_some() {
-                    card_bg_alpha(&mut c, l.share.kick, p.field, 8.0 * s, alpha(Ctl::ShareKick));
-                }
-                for ((i, b), d) in l.share.trusted.iter().enumerate().zip(&self.share.trusted) {
-                    switch(&mut c, auto_rect(b, s), d.auto, p.accent, p.switch_off, s);
-                    card_bg_alpha(&mut c, forget_rect(b, s), p.field, 8.0 * s, alpha(Ctl::Forget(i)));
-                }
-            }
-
-            // Genel kart.
-            let gb = l.general;
-            separator(&mut c, gb[0] + 16.0 * s, gb[2], gb[1] + 54.0 * s, p.separator, s);
-            separator(&mut c, gb[0] + 16.0 * s, gb[2], gb[1] + 108.0 * s, p.separator, s);
-            let mut buttons = vec![(Ctl::Language, l.language), (Ctl::Features, l.features)];
-            if update::build() > 0 {
-                buttons.push((Ctl::Update, l.update));
-            }
-            for (ctl, b) in buttons {
-                let ready = ctl == Ctl::Update && matches!(update_status, update::Status::Ready(_));
-                let alpha = if self.pressed == Some(ctl) { 0.75 } else if self.hover == Some(ctl) { 0.85 } else { 1.0 };
-                card_bg_alpha(&mut c, b, if ready { p.accent } else { p.field }, 8.0 * s, alpha);
-            }
-            switch(&mut c, l.autostart_switch, util::autostart_enabled(), p.accent, p.switch_off, s);
-
-            // Başlık şeridi sabit: altına kayan kartların üstünü örter.
-            let (wf, hf, top) = (w as f32, h as f32, TITLE_H * s);
-            c.draw_in([0.0, 0.0, wf, top], p.bg, 1.0, |_, _| 1.0);
-            if self.hover == Some(Ctl::Close) {
-                let b = l.close;
-                let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-                c.draw_in(b, p.field, 1.0, |x, y| fill(((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - 14.0 * s));
-            }
-            close_glyph(&mut c, l.close, p.secondary, s);
-            // Sayfa kayabiliyorsa sağda ince konum çubuğu.
-            let total = total_height();
-            let limit = page_limit(total, h, s);
-            if limit > 0.0 {
-                let track = hf - top - 8.0 * s;
-                let len = (track * (hf / s - TITLE_H) / (total - TITLE_H)).clamp(24.0 * s, track);
-                let y0 = top + 4.0 * s + (track - len) * (page() / limit).clamp(0.0, 1.0);
-                card_bg_alpha(&mut c, [wf - 5.0 * s, y0, wf - 2.0 * s, y0 + len], p.secondary, 1.5 * s, 0.5);
-            }
-
-            blit(self.hwnd, w, h, &c, |mem| {
-                // Metinler: kart metinleri başlık şeridinin altında kırpılır.
-                let f = &self.fonts;
+        let base = raster(w, h, &c, |mem| {
+            for body in [true, false] {
                 let saved = SaveDC(mem);
-                IntersectClipRect(mem, 0, top as i32, w, h);
-
-                let tx = mb[0] + 62.0 * s;
-                text(mem, f.name, p.text, "Mac", [tx, mb[1] + 13.0 * s, mb[2] - 80.0 * s, mb[1] + 34.0 * s], DT_LEFT);
-                text(mem, f.small, p.secondary, &mac_status, [tx, mb[1] + 34.0 * s, mb[2] - 80.0 * s, mb[1] + 54.0 * s], DT_LEFT | DT_END_ELLIPSIS);
-                text(mem, f.body, [1.0, 1.0, 1.0], label, l.mac_button, DT_CENTER);
-                text(
-                    mem,
-                    f.small,
-                    p.secondary,
-                    t("Kod, Mac'teki Ayna menüsünde; Mac ekranında yazılır.", "Get the code from the Ayna menu on the Mac."),
-                    [mb[0] + 16.0 * s, mb[1] + 118.0 * s, mb[2] - 16.0 * s, mb[1] + 140.0 * s],
-                    DT_LEFT,
-                );
-
-                self.list_texts(mem, &p, &l.rdp, L::Rdp, t("Uzak Masaüstü", "Remote Desktop"), &rdp_status, t("Henüz hesap yok.", "No accounts yet."));
-                text(mem, f.body, [1.0, 1.0, 1.0], t("+ Hesap ekle", "+ Add account"), l.rdp.add, DT_CENTER);
-                text(mem, f.body, p.text, t("Ağı tara", "Scan network"), l.rdp.scan, DT_CENTER);
-                self.list_texts(mem, &p, &l.pc, L::Pc, t("Windows bilgisayarlar", "Windows computers"), &pcview::summary(), t("Henüz bilgisayar yok.", "No computers yet."));
-                text(mem, f.body, [1.0, 1.0, 1.0], t("+ Bilgisayar ekle", "+ Add a computer"), l.pc.add, DT_CENTER);
-                self.share_texts(mem, &p, &l.share);
-
-                text(mem, f.body, p.text, t("Özellikler: ses, kalite, güç, kısayollar…", "Features: sound, quality, power, shortcuts…"), l.features, DT_CENTER);
-                text(mem, f.body, p.text, t("Windows ile başlat", "Start with Windows"), [gb[0] + 16.0 * s, gb[1] + 14.0 * s, gb[2] - 80.0 * s, gb[1] + 40.0 * s], DT_LEFT);
-                text(mem, f.body, p.text, t("Dil", "Language"), [gb[0] + 16.0 * s, gb[1] + 68.0 * s, gb[2] - 140.0 * s, gb[1] + 94.0 * s], DT_LEFT);
-                text(mem, f.body, p.text, crate::i18n::lang().name(), l.language, DT_CENTER);
-                let (update_line, button) = match &update_status {
-                    update::Status::Idle if update::build() == 0 => (t("Geliştirme sürümü", "Development build").to_string(), t("Denetle", "Check")),
-                    update::Status::Idle => (format!("{} {}", t("Sürüm", "Version"), update::build()), t("Denetle", "Check")),
-                    update::Status::Checking => (t("Denetleniyor…", "Checking…").to_string(), t("Denetle", "Check")),
-                    update::Status::UpToDate => (format!("{} ({} {})", t("Güncel", "Up to date"), t("sürüm", "version"), update::build()), t("Denetle", "Check")),
-                    update::Status::Ready(v) => (format!("{} {v} {}", t("Sürüm", "Version"), t("hazır", "is ready")), t("Yükle", "Install")),
-                    update::Status::Failed => (t("Denetlenemedi", "Check failed").to_string(), t("Yeniden dene", "Retry")),
-                };
-                text(mem, f.body, p.text, t("Güncelleme", "Updates"), [gb[0] + 16.0 * s, gb[1] + 114.0 * s, gb[2] - 140.0 * s, gb[1] + 134.0 * s], DT_LEFT);
-                text(mem, f.small, p.secondary, &update_line, [gb[0] + 16.0 * s, gb[1] + 133.0 * s, gb[2] - 140.0 * s, gb[1] + 153.0 * s], DT_LEFT | DT_END_ELLIPSIS);
-                let ready = matches!(update_status, update::Status::Ready(_));
-                if update::build() > 0 {
-                    text(mem, f.body, if ready { [1.0, 1.0, 1.0] } else { p.text }, button, l.update, DT_CENTER);
+                if body {
+                    IntersectClipRect(mem, rail - r.left, head - r.top, w, h);
+                }
+                for (e, b) in els.iter().filter(|(e, _)| e.body == body) {
+                    pages::write(e, *b, mem, &self.fonts, &p, s, touch(e));
                 }
                 let _ = RestoreDC(mem, saved);
-                text(mem, f.title, p.text, "Ayna", [20.0 * s, 16.0 * s, 300.0 * s, 42.0 * s], DT_LEFT);
-                let version = match update::build() {
-                    0 => t("geliştirme", "development").to_string(),
-                    n => format!("{} {n}", t("sürüm", "version")),
-                };
-                text(mem, f.small, p.secondary, &version, [140.0 * s, 16.0 * s, (W - 52.0) * s, 42.0 * s], DT_RIGHT);
-            });
+            }
+        });
+        (base, edges)
+    }
+
+    /// Üstüne gelinen ya da basılan değişti: yalnız bu denetimlerin bölgeleri yeniden çizilir.
+    fn patch(&mut self, spots: [Option<Spot>; 2]) {
+        let (w, h) = self.client();
+        if !self.fresh || self.sweep.is_some() || self.base.len() != (w * h) as usize {
+            self.fresh = false;
+            invalidate(self.hwnd);
+            return;
+        }
+        let areas: Vec<RECT> = self
+            .els
+            .iter()
+            .filter(|e| e.spot().is_some() && spots.contains(&e.spot()))
+            .map(|e| {
+                let (b, m) = (to_rect(&self.place(e)), (6.0 * self.scale) as i32);
+                RECT { left: (b.left - m).max(0), top: (b.top - m).max(0), right: (b.right + m).min(w), bottom: (b.bottom + m).min(h) }
+            })
+            .filter(|r| r.left < r.right && r.top < r.bottom)
+            .collect();
+        for r in areas {
+            let (px, part) = unsafe { self.render_region(r, h) };
+            let cols = width(&r) as usize;
+            // Bellek yetmediyse bölge boş gelir: sonra baştan çizilir.
+            if px.len() != part.px.len() {
+                self.fresh = false;
+                continue;
+            }
+            for y in 0..height(&r) as usize {
+                let (to, from) = ((r.top as usize + y) * w as usize + r.left as usize, y * cols);
+                self.base[to..to + cols].copy_from_slice(&px[from..from + cols]);
+                if let Some(e) = &mut self.edges {
+                    e.px[to..to + cols].copy_from_slice(&part.px[from..from + cols]);
+                }
+            }
+            unsafe { self.present(r) };
         }
     }
-}
 
-/// Tuvali pencereye basar; `texts` GDI ile üstüne metin yazar (ClearType).
-pub(crate) unsafe fn blit(hwnd: HWND, w: i32, h: i32, c: &Canvas, texts: impl FnOnce(HDC)) {
-    let pixels = c.to_premultiplied_bgra();
-    let screen = GetDC(hwnd);
-    let mem = CreateCompatibleDC(screen);
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-    if let Ok(bmp) = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) {
-        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u32, pixels.len());
-        let old = SelectObject(mem, bmp);
-        SetBkMode(mem, TRANSPARENT);
-        texts(mem);
-        let _ = BitBlt(screen, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-        SelectObject(mem, old);
-        let _ = DeleteObject(bmp);
+    /// Farenin ışığı; aynanın üstündeyken karşı yüzde eşi belirir.
+    fn lamps(&self) -> Vec<Lamp> {
+        let Some((x, y)) = self.mouse else { return Vec::new() };
+        let s = self.scale;
+        let (w, h) = self.client();
+        let p = palette(self.light);
+        let all = RECT { left: 0, top: 0, right: w, bottom: h };
+        let mut out = vec![Lamp { x, y, r: REACH * s, rgb: p.lamp, fill: if self.light { 0.05 } else { 0.035 }, edge: 0.85, within: all }];
+        let stage = self.els.iter().find(|e| matches!(e.kind, Kind::Stage { .. })).map(|e| self.place(e));
+        if let Some(b) = stage.filter(|b| hit(b, x as i32, y as i32) && y >= HEAD * s) {
+            let inset = 2.0 * s;
+            let within = to_rect(&[b[0] + inset, (b[1] + inset).max(HEAD * s), b[2] - inset, (b[3] - inset).max(HEAD * s)]);
+            let mid = (b[0] + b[2]) / 2.0;
+            let other = 2.0 * mid - x;
+            out[0].fill = 0.10;
+            out.push(Lamp { x: other, y, r: REACH * s * 0.8, rgb: if other < mid { p.accent } else { p.mac }, fill: 0.26, edge: 0.4, within });
+        }
+        out
     }
-    let _ = DeleteDC(mem);
-    ReleaseDC(hwnd, screen);
-    let _ = ValidateRect(hwnd, None);
-}
 
-pub(crate) unsafe fn text(dc: HDC, font: HFONT, color: [f32; 3], s: &str, b: [f32; 4], align: DRAW_TEXT_FORMAT) {
-    // Boş metnin geçersiz adresi DrawTextW'yi çökertir.
-    if s.is_empty() {
-        return;
+    /// Fare gezindi: yalnız eski ve yeni ışık bölgeleri yeniden basılır.
+    fn relight(&mut self) {
+        let now: Vec<RECT> = self.lamps().iter().map(Lamp::area).collect();
+        let old = std::mem::replace(&mut self.lit, now.clone());
+        for (i, r) in now.iter().enumerate() {
+            // Eski ve yeni yer tek seferde: arada eski ışık görünmesin.
+            let r = old.get(i).map_or(*r, |o| RECT { left: r.left.min(o.left), top: r.top.min(o.top), right: r.right.max(o.right), bottom: r.bottom.max(o.bottom) });
+            unsafe { self.present(r) };
+        }
+        for r in old.iter().skip(now.len()) {
+            unsafe { self.present(*r) };
+        }
     }
-    let old = SelectObject(dc, font);
-    SetTextColor(dc, colorref(color));
-    let mut r = to_rect(&b);
-    let mut t: Vec<u16> = s.encode_utf16().collect();
-    DrawTextW(dc, &mut t, &mut r, align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-    SelectObject(dc, old);
-}
 
-pub(crate) fn card_bg(c: &mut Canvas, b: [f32; 4], rgb: [f32; 3], r: f32) {
-    card_bg_alpha(c, b, rgb, r, 1.0);
-}
+    /// Bölgeyi ışığıyla (ve süren sayfa geçişiyle) pencereye basar.
+    unsafe fn present(&self, r: RECT) {
+        let (w, h) = self.client();
+        let (x0, y0, x1, y1) = (r.left.max(0), r.top.max(0), r.right.min(w), r.bottom.min(h));
+        if x0 >= x1 || y0 >= y1 || self.base.len() != (w * h) as usize {
+            return;
+        }
+        let px = self.compose(w, x0, y0, x1, y1);
+        let dc = GetDC(self.hwnd);
+        put(dc, x0, y0, x1 - x0, y1 - y0, &px);
+        ReleaseDC(self.hwnd, dc);
+        #[cfg(test)]
+        if (x0, y0, x1, y1) == (0, 0, w, h) {
+            shots::take(w, h, &px);
+        }
+    }
 
-pub(crate) fn card_bg_alpha(c: &mut Canvas, b: [f32; 4], rgb: [f32; 3], r: f32, alpha: f32) {
-    let (cx, cy, hw, hh) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, (b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0);
-    c.draw_in(b, rgb, alpha, |x, y| fill(round_rect_sdf(x, y, cx, cy, hw, hh, r)));
-}
+    fn compose(&self, w: i32, x0: i32, y0: i32, x1: i32, y1: i32) -> Vec<u32> {
+        let s = self.scale;
+        let cols = (x1 - x0) as usize;
+        let mut out = Vec::with_capacity(cols * (y1 - y0) as usize);
+        for y in y0..y1 {
+            let at = (y * w + x0) as usize;
+            out.extend_from_slice(&self.base[at..at + cols]);
+        }
+        // Süpürme: ışık çizgisinin sağında hâlâ eski sayfa.
+        if let Some((old, start)) = self.sweep.as_ref().filter(|(old, _)| old.len() == self.base.len()) {
+            let k = (start.elapsed().as_secs_f32() * 1000.0 / SWEEP_MS).clamp(0.0, 1.0);
+            let k = 1.0 - (1.0 - k).powi(3);
+            let left = RAIL * s;
+            let reach = 70.0 * s;
+            let edge = left + (w as f32 - left + reach) * k;
+            let lamp = palette(self.light).lamp;
+            for y in y0..y1 {
+                let row = ((y - y0) as usize) * cols;
+                for x in x0.max(left as i32)..x1 {
+                    let i = row + (x - x0) as usize;
+                    if x as f32 >= edge {
+                        out[i] = old[(y * w + x) as usize];
+                    }
+                    let d = (x as f32 - edge).abs() / reach;
+                    if d < 1.0 {
+                        out[i] = tint(out[i], lamp, (1.0 - d).powi(3) * 0.5);
+                    }
+                }
+            }
+        }
+        let Some(edges) = &self.edges else { return out };
+        for lamp in self.lamps() {
+            let a = lamp.area();
+            for y in a.top.max(y0)..a.bottom.min(y1) {
+                for x in a.left.max(x0)..a.right.min(x1) {
+                    let (dx, dy) = (x as f32 + 0.5 - lamp.x, y as f32 + 0.5 - lamp.y);
+                    let d = (dx * dx + dy * dy).sqrt() / lamp.r;
+                    if d >= 1.0 {
+                        continue;
+                    }
+                    let line = f32::from(edges.px[y as usize * edges.w + x as usize]) / 255.0;
+                    let i = ((y - y0) as usize) * cols + (x - x0) as usize;
+                    out[i] = tint(out[i], lamp.rgb, (1.0 - d) * (1.0 - d) * (lamp.fill + lamp.edge * line).min(1.0));
+                }
+            }
+        }
+        out
+    }
 
-pub(crate) fn separator(c: &mut Canvas, x0: f32, x1: f32, y: f32, rgb: [f32; 3], s: f32) {
-    let t = s.max(1.0);
-    c.draw_in([x0, y - t, x1, y + t], rgb, 1.0, |_, py| if (py - y).abs() <= t / 2.0 { 1.0 } else { 0.0 });
-}
-
-/// Renkli yuvarlak kare içinde beyaz cihaz simgesi (Ayarlar uygulamasındaki gibi).
-pub(crate) fn badge(c: &mut Canvas, x: f32, y: f32, s: f32, rgb: [f32; 3], device: Device) {
-    let size = 34.0 * s;
-    let (cx, cy) = (x + size / 2.0, y + size / 2.0);
-    c.draw_in([x, y, x + size, y + size], rgb, 1.0, |px, py| {
-        fill(round_rect_sdf(px, py, cx, cy, size / 2.0, size / 2.0, 8.0 * s))
-    });
-    match device {
-        Device::Mac => draw_mac(c, cx, cy + 1.0 * s, s * 1.05, [1.0, 1.0, 1.0]),
-        Device::Rdp(_) | Device::RdpSetup => draw_rdp(c, cx, cy, s, [1.0, 1.0, 1.0]),
-        Device::Pc(_) | Device::PcSetup => taskbar::draw_pc(c, cx, cy + 1.0 * s, s * 1.05, [1.0, 1.0, 1.0]),
+    /// Geçişin bir adımı; bittiyse false.
+    fn sweep_step(&mut self) -> bool {
+        let going = self.sweep.as_ref().is_some_and(|(_, start)| start.elapsed().as_secs_f32() * 1000.0 < SWEEP_MS);
+        if !going {
+            self.sweep = None;
+        }
+        if self.fresh {
+            let (w, h) = self.client();
+            unsafe { self.present(RECT { left: (RAIL * self.scale) as i32, top: 0, right: w, bottom: h }) };
+        }
+        going
     }
 }
 
-/// iOS tarzı anahtar.
-pub(crate) fn switch(c: &mut Canvas, b: [f32; 4], on: bool, accent: [f32; 3], off: [f32; 3], s: f32) {
-    let (cx, cy, hw, hh) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, (b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0);
-    let track = if on { accent } else { off };
-    c.draw_in(b, track, 1.0, |x, y| fill(round_rect_sdf(x, y, cx, cy, hw, hh, hh)));
-    let r = hh - 2.0 * s;
-    let kx = if on { b[2] - hh } else { b[0] + hh };
-    c.draw_in(b, [1.0, 1.0, 1.0], 1.0, |x, y| fill(((x - kx).powi(2) + (y - cy).powi(2)).sqrt() - r));
-}
-
-/// Kaydırıcı; `t` 0..1 konum.
-pub(crate) fn slider(c: &mut Canvas, b: [f32; 4], t: f32, enabled: bool, p: &Palette, s: f32, active: bool) {
-    let cy = (b[1] + b[3]) / 2.0;
-    let kx = b[0] + t.clamp(0.0, 1.0) * (b[2] - b[0]);
-    let th = 2.0 * s;
-    let tb = [b[0] - th, cy - th, b[2] + th, cy + th];
-    let (mx, hw) = ((b[0] + b[2]) / 2.0, (b[2] - b[0]) / 2.0);
-    c.draw_in(tb, p.switch_off, 1.0, |x, y| fill(round_rect_sdf(x, y, mx, cy, hw, th, th)));
-    let fill_rgb = if enabled { p.accent } else { p.secondary };
-    let (fx, fw) = ((b[0] + kx) / 2.0, (kx - b[0]) / 2.0);
-    c.draw_in([b[0] - th, cy - th, kx + th, cy + th], fill_rgb, 1.0, |x, y| fill(round_rect_sdf(x, y, fx, cy, fw.max(th), th, th)));
-    let r = if active { 11.0 * s } else { 10.0 * s };
-    let kb = [kx - r - 2.0, cy - r - 2.0, kx + r + 2.0, cy + r + 2.0];
-    c.draw_in(kb, [0.0, 0.0, 0.0], 0.12, |x, y| fill(((x - kx).powi(2) + (y - cy - 0.8 * s).powi(2)).sqrt() - r));
-    c.draw_in(kb, [1.0, 1.0, 1.0], 1.0, |x, y| fill(((x - kx).powi(2) + (y - cy).powi(2)).sqrt() - r + 0.5));
-}
-
-pub(crate) fn close_glyph(c: &mut Canvas, b: [f32; 4], rgb: [f32; 3], s: f32) {
-    let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-    let (len, t) = (5.0 * s, 0.8 * s);
-    c.draw_in(b, rgb, 1.0, |x, y| {
-        let (dx, dy) = (x - cx, y - cy);
-        let d1 = ((dx - dy).abs() / std::f32::consts::SQRT_2 - t).max((dx + dy).abs() / std::f32::consts::SQRT_2 - len);
-        let d2 = ((dx + dy).abs() / std::f32::consts::SQRT_2 - t).max((dx - dy).abs() / std::f32::consts::SQRT_2 - len);
-        fill(d1.min(d2))
-    });
+/// Galeri: sayfayı örnek durumla çizer; `mouse` ışığın yeri (mantıksal piksel).
+#[cfg(test)]
+pub(crate) fn sample(hwnd: HWND, page: Page, full: bool, query: &str, mouse: Option<(f32, f32)>) {
+    unsafe {
+        let s = std::env::var("AYNA_OLCEK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        with(|h| {
+            h.rescale(s);
+            h.info = Info { page: Some(page), query: query.into(), ..pages::tests::info(full) };
+            h.rebuild();
+            h.scroll = 0.0;
+            h.apply_theme();
+            h.mouse = mouse.map(|(x, y)| (x * s, y * s));
+            h.hover = h.mouse.and_then(|(x, y)| h.control_at((x as i32, y as i32)));
+        });
+        let _ = SetWindowPos(hwnd, HWND::default(), 0, 0, (W * s).round() as i32, (pages::H * s).round() as i32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+        with(|h| {
+            h.rebuild();
+            h.fresh = false;
+            let start = Instant::now();
+            h.paint();
+            let full = start.elapsed();
+            let start = Instant::now();
+            h.relight();
+            let light = start.elapsed();
+            // Parça parça çizim, baştan çizilenle aynı olmalı.
+            let all: Vec<Spot> = h.els.iter().filter_map(El::spot).collect();
+            let shown = h.hover;
+            let start = Instant::now();
+            for c in &all {
+                let was = h.hover.replace(*c);
+                h.patch([was, Some(*c)]);
+            }
+            let each = start.elapsed() / all.len().max(1) as u32;
+            let was = std::mem::replace(&mut h.hover, shown);
+            h.patch([was, shown]);
+            let (patched, edges) = (h.base.clone(), h.edges.as_ref().map(|e| e.px.clone()));
+            h.fresh = false;
+            h.paint();
+            // Yumuşatılmış kenarlar bölge başlangıcına göre yuvarlanır: renk en çok birkaç basamak oynar.
+            let channels = |p: u32| [p >> 16 & 0xFF, p >> 8 & 0xFF, p & 0xFF];
+            let off = patched.iter().zip(&h.base).map(|(a, b)| channels(*a).iter().zip(channels(*b)).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0));
+            let (worst, count) = off.fold((0, 0), |(m, n), d| (m.max(d), n + usize::from(d > 0)));
+            assert!(worst <= 2, "{page:?}: parça çizimi tam çizimden farklı (en çok {worst}, {count} piksel)");
+            let gap = edges.iter().flatten().zip(h.edges.iter().flat_map(|e| &e.px)).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(gap <= Some(2), "{page:?}: kenarlar farklı ({gap:?})");
+            let ms = |d: std::time::Duration| d.as_secs_f32() * 1000.0;
+            // Uzaktan yapılan seçimi buradaki Enter çalıştırmaz; buradan yapılanı çalıştırır.
+            h.focus = Some((Ctl::Go(Page::Mac), 0));
+            h.planted = true;
+            assert_eq!((h.enter(true, false), h.focus), (None, None));
+            h.focus = Some((Ctl::Go(Page::Mac), 0));
+            assert_eq!(h.enter(true, false), Some(Ctl::Go(Page::Mac)));
+            // Tab her denetime bir kez uğrayıp başa döner.
+            h.focus = None;
+            let mut seen = Vec::new();
+            for _ in &all {
+                h.move_focus(false);
+                seen.extend(h.focus.filter(|f| !seen.contains(f)));
+            }
+            assert_eq!(seen.len(), all.len(), "{page:?}: Tab bazı denetimlere uğramıyor");
+            // Aramada Enter önce yalnız seçer.
+            h.focus = None;
+            assert_eq!(h.enter(true, false), None);
+            h.focus = None;
+            println!("{page:?}: çizim {:.1} ms, ışık {:.1} ms, üstüne gelme {:.1} ms", ms(full), ms(light), ms(each));
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Pencere çalışma alanını hiç aşmaz; Genel kartın altı sayfa kaydırmasıyla hep görülebilir.
+    /// Pencere çalışma alanını hiç aşmaz; her sayfanın sonu kaydırarak görülebilir.
     #[test]
     fn settings_fit_small_screens() {
-        // (ekran, ölçek, fiziksel çalışma alanı yüksekliği: ekran − görev çubuğu 48 mantıksal px)
-        let screens = [("1366×768 %100", 1.0f32, 768 - 48), ("1920×1080 %125", 1.25, 1080 - 60), ("1920×1080 %150", 1.5, 1080 - 72)];
-        // En az (listeler boş, paylaşım kapalı) ve dolu içerik (6+6 satır, paylaşım açık, bağlı cihaz, 8 güvenilen).
-        let full_share = Share {
-            on: true,
-            code: "123456789".into(),
-            active: Some("x".into()),
-            files: true,
-            displays: true,
-            problem: None,
-            trusted: (0..8).map(|i| crate::pchost::Device { id: i.to_string(), name: "c".into(), ip: "10.0.0.2".into(), auto: i % 2 == 0 }).collect(),
-        };
-        let contents = [
-            ("boş", TITLE_H + MAC_H + GAP + list_height(0) + GAP + list_height(0) + GAP + SHARE_HEAD + GAP + GENERAL_H + PAD),
-            ("dolu", TITLE_H + MAC_H + GAP + list_height(9) + GAP + list_height(9) + GAP + full_share.height() + GAP + GENERAL_H + PAD),
-        ];
-        for (name, s, work) in screens {
-            for (what, total) in contents {
-                let h = window_height(total, work, s);
-                let limit = page_limit(total, h, s);
-                println!("{name}, {what}: içerik {total} px, pencere {h} px (alan {work}), kaydırma {limit:.0} px");
-                assert!(h <= work, "{name} {what}: pencere çalışma alanını aşıyor");
-                // En alta kaydırınca içeriğin sonu (Genel kartın altı) pencerenin içinde.
-                assert!(total - limit <= h as f32 / s + 0.5, "{name} {what}: Genel kart görülemiyor");
+        // (ekran, ölçek, eni, fiziksel çalışma alanı: ekran − görev çubuğu 48 mantıksal px)
+        for (name, s, wide, work) in [("1366×768 %100", 1.0f32, 1366, 768 - 48), ("1366×768 %125", 1.25, 1366, 768 - 60), ("1920×1080 %150", 1.5, 1920, 1080 - 72), ("1280×800 %150", 1.5, 1280, 800 - 72)] {
+            let s = fit_scale(s, wide);
+            assert!((W * s) as i32 <= wide, "{name}");
+            let h = window_height(work, s);
+            assert!(h <= work, "{name}");
+            for page in Page::ALL {
+                let (_, bottom) = pages::build(&Info { page: Some(page), ..pages::tests::info(true) });
+                let limit = scroll_limit(bottom, h, s);
+                assert!(bottom - limit <= h as f32 / s + 0.5, "{name} {page:?}: sayfanın sonu görülemiyor");
             }
         }
-        // İçerik sığıyorsa pencere içerik kadar ve kaydırma yok.
-        assert_eq!(window_height(500.0, 1000, 1.0), 500);
-        assert_eq!(page_limit(500.0, 500, 1.0), 0.0);
+        assert_eq!(scroll_limit(500.0, 600, 1.0), 0.0);
+    }
+
+    #[test]
+    fn light_only_touches_the_pixels_it_covers() {
+        assert_eq!(tint(0x0010_2030, [1.0, 1.0, 1.0], 0.0), 0x0010_2030);
+        assert_eq!(tint(0x0010_2030, [1.0, 1.0, 1.0], 1.0), 0x00FF_FFFF);
+        let within = RECT { left: 10, top: 10, right: 50, bottom: 50 };
+        let lamp = Lamp { x: 12.0, y: 30.0, r: 100.0, rgb: [1.0; 3], fill: 0.1, edge: 0.1, within };
+        assert_eq!(lamp.area(), within);
     }
 
     #[test]

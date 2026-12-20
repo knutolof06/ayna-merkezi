@@ -78,10 +78,20 @@ impl Lang {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Testin iş parçacığında dil (ayara yazılmaz, öbür testleri etkilemez).
+    pub(crate) static TEST_LANG: std::cell::Cell<Option<Lang>> = const { std::cell::Cell::new(None) };
+}
+
 /// 0: henüz okunmadı; yoksa `Lang::index`.
 static LANG: AtomicU8 = AtomicU8::new(0);
 
 pub fn lang() -> Lang {
+    #[cfg(test)]
+    if let Some(l) = TEST_LANG.with(|l| l.get()) {
+        return l;
+    }
     let stored = LANG.load(Ordering::Relaxed);
     if let Some(l) = ALL.into_iter().find(|l| l.index() == stored) {
         return l;

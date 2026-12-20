@@ -367,11 +367,11 @@ unsafe fn paint(hwnd: HWND) {
     let mut labels: Vec<(&str, [f32; 4], [f32; 3])> = Vec::new();
     for (kind, b) in buttons {
         let (ground, label, color) = match kind {
-            Button::Speaker if i.sound.muted == Some(true) => (p.accent, "\u{E74F}", white),
+            Button::Speaker if i.sound.muted == Some(true) => (p.accent, "\u{E74F}", p.on_accent),
             Button::Speaker if i.sound.muted.is_none() => (p.field, "\u{E74F}", p.secondary),
             Button::Speaker => (p.field, "\u{E767}", p.text),
-            Button::Connection if i.connected => (p.danger, t("Bağlantıyı kes", "Disconnect"), white),
-            Button::Connection => (p.accent, i.open, white),
+            Button::Connection if i.connected => (p.stop, t("Bağlantıyı kes", "Disconnect"), white),
+            Button::Connection => (p.accent, i.open, p.on_accent),
             Button::Full => (p.field, Action::Full.title(), p.text),
             Button::Mini => (p.field, Action::Mini.title(), p.text),
             Button::Extra(n) => (p.field, i.extras.get(n).map_or("", |e| e.label), p.text),
@@ -402,6 +402,19 @@ unsafe fn paint(hwnd: HWND) {
             }
         });
     });
+}
+
+/// Galeri.
+#[cfg(test)]
+pub(crate) fn sample(device: &Device) {
+    unsafe {
+        let hwnd = with(|p| p.hwnd).or_else(|| create(device)).unwrap();
+        let i = info(device).unwrap();
+        let s = util::scale(hwnd);
+        with(|p| (p.device, p.extra, p.size) = (device.clone(), i.extras.len(), i.size));
+        let _ = SetWindowPos(hwnd, HWND::default(), 0, 0, (W * s) as i32, (panel_height(i.extras.len()) * s) as i32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+        paint(hwnd);
+    }
 }
 
 #[cfg(test)]
