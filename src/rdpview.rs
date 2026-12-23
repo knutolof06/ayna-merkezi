@@ -320,6 +320,36 @@ unsafe fn get_flag(disp: &IDispatch, put_slot: usize) -> Option<bool> {
     get(p, &mut v).is_ok().then_some(v != 0)
 }
 
+/// IMsRdpExtendedSettings: 3 put_Property(BSTR, VARIANT*), 4 get_Property(BSTR, VARIANT*). Ölçek bağlanmadan önce
+/// buradan verilir (mstsc gibi): yoksa oturum her girişte %100 sanılıyor, doğru ölçek ancak bağlandıktan sonra
+/// geliyordu ve açık uygulamalar boyutunu yitiriyordu.
+const EXTENDED_SETTINGS: GUID = GUID::from_u128(0x302d8188_0052_4807_806a_362b628f9ac5);
+
+/// Arayüz yoksa ya da ad tanınmıyorsa `false`.
+unsafe fn put_property(disp: &IDispatch, name: &str, value: &VARIANT) -> bool {
+    let mut p: *mut c_void = std::ptr::null_mut();
+    if disp.query(&EXTENDED_SETTINGS, &mut p).is_err() || p.is_null() {
+        return false;
+    }
+    let _owner = windows::core::IUnknown::from_raw(p);
+    let table = *(p as *const *const *const c_void);
+    let put: unsafe extern "system" fn(*mut c_void, *const u16, *const VARIANT) -> HRESULT = std::mem::transmute(*table.add(3));
+    let name = BSTR::from(name);
+    put(p, name.as_ptr(), value).is_ok()
+}
+
+#[cfg(test)]
+unsafe fn get_property(disp: &IDispatch, name: &str) -> Option<VARIANT> {
+    let mut p: *mut c_void = std::ptr::null_mut();
+    disp.query(&EXTENDED_SETTINGS, &mut p).ok().ok()?;
+    let _owner = windows::core::IUnknown::from_raw(p);
+    let table = *(p as *const *const *const c_void);
+    let get: unsafe extern "system" fn(*mut c_void, *const u16, *mut VARIANT) -> HRESULT = std::mem::transmute(*table.add(4));
+    let name = BSTR::from(name);
+    let mut v = VARIANT::default();
+    get(p, name.as_ptr(), &mut v).is_ok().then_some(v)
+}
+
 /// Denetim bağlantının kapandığını bildirdi: wParam neden.
 const WM_APP_SIGNED_OUT: u32 = WM_APP + 91;
 const EVENT_DISCONNECTED: i32 = 4;
@@ -1089,6 +1119,11 @@ unsafe fn connect(hwnd: HWND) {
     d.set("DesktopWidth", dw);
     d.set("DesktopHeight", dh);
     let options = rdpopts::load(&pc.key());
+    // Oturum bu ölçekle açılır (açık oturuma yeniden bağlanırken de): uygulamalar baştan doğru boyutta çizilir.
+    let scale = options.scale.map_or_else(|| with(hwnd, |s| s.scale).unwrap_or(1.0), |p| p as f32 / 100.0);
+    let (desktop, device) = scale_factors(scale);
+    let given = put_property(&d.0, "DesktopScaleFactor", &VARIANT::from(desktop as u32)) && put_property(&d.0, "DeviceScaleFactor", &VARIANT::from(device as u32));
+    util::log(&format!("Uzak Masaüstü: {dw}×{dh} piksel, ölçek %{desktop} (aygıt %{device}){}", if given { "" } else { "; ölçek bağlanırken verilemedi" }));
     d.set("ColorDepth", options.depth);
     // Denetimin kendi tam ekranında başlık ve bağlanırken gösterdiği metin.
     d.set("FullScreenTitle", title.as_str());
@@ -1838,6 +1873,14 @@ mod tests {
                 assert_eq!(get_flag(&d.0, other), before);
                 assert!(put_flag(&d.0, slot, false));
             }
+            // Ölçek bağlanmadan önce verilir: yazılan değer geri okunur.
+            for (name, value) in [("DesktopScaleFactor", 200u32), ("DeviceScaleFactor", 180u32)] {
+                assert!(put_property(&d.0, name, &VARIANT::from(value)), "{name} yazılamadı");
+                let back = get_property(&d.0, name).and_then(|v| u32::try_from(&v).ok());
+                println!("{name} = {back:?}");
+                assert_eq!(back, Some(value), "{name}");
+            }
+            assert!(!put_property(&d.0, "BoyleBirOzellikYok", &VARIANT::from(1u32)));
             println!("2055: {:?}", d.error_text(2055, 0));
             let adv9 = d.get_disp("AdvancedSettings9").expect("AdvancedSettings9");
             let options = Options { link: Link::Fast, sound: Sound::There, mic: true, ..Default::default() };
