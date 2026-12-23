@@ -54,7 +54,8 @@ impl Default for Options {
 }
 
 pub const SIZES: [(i32, i32); 5] = [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
-pub const SCALES: [u32; 4] = [100, 125, 150, 200];
+/// Laptopta 4K'da açılmış bir oturumu aynı görünümde tutmak için %200'ün üstü de (Uzak Masaüstü %500'e dek alır).
+pub const SCALES: [u32; 7] = [100, 125, 150, 175, 200, 250, 300];
 pub const DEPTHS: [i32; 3] = [32, 24, 16];
 
 /// Menüden yapılan değişiklik.

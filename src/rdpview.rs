@@ -22,7 +22,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Ole::{RevokeDragDrop, DISPID_PROPERTYPUT};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentThreadId, OpenThread, WaitForSingleObject, THREAD_SYNCHRONIZE};
 use windows::Win32::System::Variant::VT_DISPATCH;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -350,6 +350,159 @@ unsafe fn get_property(disp: &IDispatch, name: &str) -> Option<VARIANT> {
     get(p, name.as_ptr(), &mut v).is_ok().then_some(v)
 }
 
+// ---------------------------------------------------------------------------------------------
+// İmleç.
+//
+// Uzak oturum imleci kendi ölçeğinde gönderir (%200'de iki kat büyük) ve denetim onu olduğu gibi gösterir. Hesapta
+// bu bilgisayarınkinden farklı bir ölçek seçilmişse (laptopta %200) imleç koskoca kalırdı. İmleci koyan pencere
+// (IHWindowClass) denetimin kendi iş parçacığında: pencere kancası oraya takılamaz (ölçüldü,
+// `control_reports_the_end`), o iş parçacığına ileti kancası takılır. Her WM_SETCURSOR'dan sonra imlecin bu
+// bilgisayarın ölçeğine getirilmiş kopyası konur. Oturum bu bilgisayarın ölçeğindeyse imlece dokunulmaz.
+
+/// Takılı kancalar: (iş parçacığı, kanca, oran, oturum penceresi, iş parçacığının tutamacı). Kanca başka iş
+/// parçacığında çalışır: durum burada, kilitle. Tutamaç açıkken Windows o numarayı yeni bir iş parçacığına vermez;
+/// iş parçacığı bitince kaydı atılır (yoksa aynı numarayı alan yeni girdi iş parçacığına kanca takılmazdı).
+static CURSOR_HOOKS: std::sync::Mutex<Vec<(u32, isize, f32, isize, isize)>> = std::sync::Mutex::new(Vec::new());
+/// (özgün imleç, oran yüzdesi, kopya). İmleçler süreç genelinde geçerli.
+static RESIZED: std::sync::Mutex<Vec<(isize, i32, isize)>> = std::sync::Mutex::new(Vec::new());
+
+/// İmlecin çizileceği oran: bu bilgisayarın ölçeği / oturuma verilmiş ölçek (verilemediyse 1).
+fn cursor_ratio(here: f32, session: Option<i32>) -> f32 {
+    session.filter(|p| *p > 0).map_or(1.0, |p| here / (p as f32 / 100.0))
+}
+
+/// Oranı günceller; denetimin pencerelerinin iş parçacıklarına (bağlanınca oluşurlar) kanca takar.
+unsafe fn hook_cursor(hwnd: HWND) {
+    let Some((ax, ratio)) = with(hwnd, |s| (s.ax, cursor_ratio(s.scale, s.given))) else { return };
+    let mut threads: Vec<u32> = Vec::new();
+    unsafe extern "system" fn each(child: HWND, list: LPARAM) -> BOOL {
+        let list = &mut *(list.0 as *mut Vec<u32>);
+        let t = GetWindowThreadProcessId(child, None);
+        // Ayna'nın kendi iş parçacığındaki pencereler imleç koymuyor: oraya kanca gerekmez.
+        if t != 0 && t != GetCurrentThreadId() && !list.contains(&t) {
+            list.push(t);
+        }
+        TRUE
+    }
+    let _ = EnumChildWindows(ax, Some(each), LPARAM(&mut threads as *mut Vec<u32> as isize));
+    let mut hooks = CURSOR_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    hooks.retain(|e| {
+        let ended = WaitForSingleObject(HANDLE(e.4 as _), 0) == WAIT_OBJECT_0;
+        if ended {
+            drop_hook(e);
+        }
+        !ended
+    });
+    for e in hooks.iter_mut().filter(|e| e.3 == hwnd.0 as isize) {
+        e.2 = ratio;
+    }
+    for t in threads {
+        if hooks.iter().any(|e| e.0 == t) {
+            continue;
+        }
+        let Ok(thread) = OpenThread(THREAD_SYNCHRONIZE, false, t) else { continue };
+        match SetWindowsHookExW(WH_CALLWNDPROCRET, Some(cursor_hook), HINSTANCE::default(), t) {
+            Ok(h) => hooks.push((t, h.0 as isize, ratio, hwnd.0 as isize, thread.0 as isize)),
+            Err(_) => {
+                let _ = CloseHandle(thread);
+            }
+        }
+    }
+}
+
+/// Oturum kapandı: kancaları kalkar.
+fn unhook_cursor(hwnd: HWND) {
+    let mut hooks = CURSOR_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    hooks.retain(|e| {
+        let mine = e.3 == hwnd.0 as isize;
+        if mine {
+            drop_hook(e);
+        }
+        !mine
+    });
+}
+
+fn drop_hook(e: &(u32, isize, f32, isize, isize)) {
+    unsafe {
+        let _ = UnhookWindowsHookEx(HHOOK(e.1 as _));
+        let _ = CloseHandle(HANDLE(e.4 as _));
+    }
+}
+
+unsafe extern "system" fn cursor_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code >= 0 && lp.0 != 0 {
+        let m = &*(lp.0 as *const CWPRETSTRUCT);
+        if m.message == WM_SETCURSOR {
+            let thread = GetCurrentThreadId();
+            // Kanca yalnız denetimin kendi iş parçacıklarında: oradaki her imleç o oturumun.
+            let ratio = CURSOR_HOOKS.lock().ok().and_then(|h| h.iter().find(|e| e.0 == thread).map(|e| e.2));
+            if let Some(ratio) = ratio {
+                if let Some(c) = resized_cursor(GetCursor(), ratio) {
+                    SetCursor(c);
+                }
+            }
+        }
+    }
+    CallNextHookEx(HHOOK::default(), code, wp, lp)
+}
+
+/// İmlecin `ratio` oranında kopyası; gerekmiyorsa (oran 1'e yakın, Windows'un kendi imleci, zaten kopya) `None`.
+/// Windows'un imleçleri bu bilgisayarın boyutunda gelir: onlara dokunulmaz.
+unsafe fn resized_cursor(c: HCURSOR, ratio: f32) -> Option<HCURSOR> {
+    if c.is_invalid() || (ratio - 1.0).abs() < 0.08 {
+        return None;
+    }
+    let pct = (ratio * 100.0).round() as i32;
+    {
+        let r = RESIZED.lock().ok()?;
+        if r.iter().any(|e| e.2 == c.0 as isize) {
+            return None;
+        }
+        if let Some(e) = r.iter().find(|e| e.0 == c.0 as isize && e.1 == pct) {
+            return Some(HCURSOR(e.2 as _));
+        }
+    }
+    const SYSTEM: [PCWSTR; 14] = [IDC_ARROW, IDC_IBEAM, IDC_WAIT, IDC_CROSS, IDC_UPARROW, IDC_SIZENWSE, IDC_SIZENESW, IDC_SIZEWE, IDC_SIZENS, IDC_SIZEALL, IDC_NO, IDC_HAND, IDC_APPSTARTING, IDC_HELP];
+    if SYSTEM.iter().any(|id| LoadCursorW(HINSTANCE::default(), *id).is_ok_and(|s| s == c)) {
+        return None;
+    }
+    let (w, h) = cursor_size(c)?;
+    let (nw, nh) = (((w as f32 * ratio).round() as i32).max(8), ((h as f32 * ratio).round() as i32).max(8));
+    if nw == w {
+        return None;
+    }
+    let copy = HCURSOR(CopyImage(HANDLE(c.0), IMAGE_CURSOR, nw, nh, IMAGE_FLAGS(0)).ok()?.0);
+    let mut r = RESIZED.lock().ok()?;
+    // Uzak imleçler değiştikçe birikmesin: gösterilmekte olan dışındakiler bırakılır.
+    if r.len() >= 64 {
+        let now = GetCursor().0 as isize;
+        r.retain(|e| {
+            let keep = e.2 == now;
+            if !keep {
+                let _ = DestroyCursor(HCURSOR(e.2 as _));
+            }
+            keep
+        });
+    }
+    r.push((c.0 as isize, pct, copy.0 as isize));
+    Some(copy)
+}
+
+/// İmlecin piksel boyutu (tek renkli imlecin maskesi iki kat yüksektir).
+unsafe fn cursor_size(c: HCURSOR) -> Option<(i32, i32)> {
+    let mut info = ICONINFO::default();
+    GetIconInfo(HICON(c.0), &mut info).ok()?;
+    let color = !info.hbmColor.is_invalid();
+    let mut bm = BITMAP::default();
+    let got = GetObjectW(if color { info.hbmColor } else { info.hbmMask }, std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut BITMAP as _));
+    for b in [info.hbmColor, info.hbmMask] {
+        if !b.is_invalid() {
+            let _ = DeleteObject(b);
+        }
+    }
+    (got > 0).then_some((bm.bmWidth, if color { bm.bmHeight } else { bm.bmHeight / 2 }))
+}
+
 /// Denetim bağlantının kapandığını bildirdi: wParam neden.
 const WM_APP_SIGNED_OUT: u32 = WM_APP + 91;
 const EVENT_DISCONNECTED: i32 = 4;
@@ -514,6 +667,8 @@ struct Session {
     /// Bağlanınca tam ekrana geçilecek (panelden, bağlantı yokken istendi).
     want_full: bool,
     scale: f32,
+    /// Oturuma verilmiş masaüstü ölçeği (%); verilemediyse yok. İmleç buna göre ölçeklenir.
+    given: Option<i32>,
     fonts: Fonts,
     hover: Option<Btn>,
     pressed: Option<Btn>,
@@ -946,6 +1101,7 @@ unsafe fn create(pc: &Pc, key: String) -> bool {
             closing: None,
             aspect,
             sent: None,
+            given: None,
             failed: 0,
             mini: false,
             login: None,
@@ -1123,6 +1279,7 @@ unsafe fn connect(hwnd: HWND) {
     let scale = options.scale.map_or_else(|| with(hwnd, |s| s.scale).unwrap_or(1.0), |p| p as f32 / 100.0);
     let (desktop, device) = scale_factors(scale);
     let given = put_property(&d.0, "DesktopScaleFactor", &VARIANT::from(desktop as u32)) && put_property(&d.0, "DeviceScaleFactor", &VARIANT::from(device as u32));
+    with(hwnd, |s| s.given = given.then_some(desktop));
     util::log(&format!("Uzak Masaüstü: {dw}×{dh} piksel, ölçek %{desktop} (aygıt %{device}){}", if given { "" } else { "; ölçek bağlanırken verilemedi" }));
     d.set("ColorDepth", options.depth);
     // Denetimin kendi tam ekranında başlık ve bağlanırken gösterdiği metin.
@@ -1285,6 +1442,7 @@ unsafe fn poll(hwnd: HWND) {
     copies(hwnd, state == 1);
     if state == 1 {
         accept_drops(hwnd);
+        hook_cursor(hwnd);
     }
     match state {
         1 if conn != Conn::Connected => {
@@ -1350,6 +1508,7 @@ unsafe fn resize_session(hwnd: HWND) {
     if Disp(disp).call("UpdateSessionDisplaySettings", &mut args) {
         with(hwnd, |s| {
             s.sent = Some((w, h, desktop, device));
+            s.given = Some(desktop);
             s.failed = 0;
             if options.size.is_none() {
                 s.aspect = steady_aspect(s.aspect, w, h);
@@ -1413,6 +1572,7 @@ unsafe fn destroy(hwnd: HWND) {
         return;
     };
     wincap::stop(hwnd);
+    unhook_cursor(hwnd);
     mirror::clear(hwnd);
     mirror::reopen(hwnd);
     let _ = RevokeDragDrop(hwnd);
@@ -1732,6 +1892,40 @@ unsafe fn corner_act(hwnd: HWND, b: frame::Btn) {
 mod tests {
     use super::*;
 
+    /// Uzak imleç görüntüyle aynı oranda küçülür, ucu (tıklama noktası) da; Windows'un kendi imleci küçülmez.
+    #[test]
+    fn remote_cursor_follows_the_picture() {
+        unsafe {
+            let size = 64;
+            let mask = CreateBitmap(size, size, 1, 1, None);
+            let screen = GetDC(HWND::default());
+            let color = CreateCompatibleBitmap(screen, size, size);
+            ReleaseDC(HWND::default(), screen);
+            let info = ICONINFO { fIcon: FALSE, xHotspot: 32, yHotspot: 10, hbmMask: mask, hbmColor: color };
+            let big = HCURSOR(CreateIconIndirect(&info).unwrap().0);
+            let _ = DeleteObject(mask);
+            let _ = DeleteObject(color);
+            let small = resized_cursor(big, 0.5).expect("küçültülmedi");
+            assert_eq!(cursor_size(small), Some((32, 32)));
+            let mut back = ICONINFO::default();
+            GetIconInfo(HICON(small.0), &mut back).unwrap();
+            assert_eq!((back.xHotspot, back.yHotspot), (16, 5));
+            for b in [back.hbmColor, back.hbmMask] {
+                let _ = DeleteObject(b);
+            }
+            // Aynı istek aynı kopyayı verir; kopya yeniden küçültülmez.
+            assert_eq!(resized_cursor(big, 0.5), Some(small));
+            assert_eq!(resized_cursor(small, 0.5), None);
+            assert_eq!(resized_cursor(big, 1.03), None);
+            assert_eq!(resized_cursor(LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap(), 0.5), None);
+            let _ = DestroyCursor(big);
+        }
+        assert_eq!(cursor_ratio(1.0, Some(200)), 0.5);
+        assert_eq!(cursor_ratio(2.0, Some(100)), 2.0);
+        assert_eq!(cursor_ratio(1.0, None), 1.0);
+        assert_eq!(cursor_ratio(1.0, Some(0)), 1.0);
+    }
+
     #[test]
     fn desktop_size_is_a_multiple_of_four_with_a_floor() {
         assert_eq!(desktop_size(1923, 1081), (1920, 1080));
@@ -1795,7 +1989,28 @@ mod tests {
             assert!(d.call("Connect", &mut []));
             let start = Instant::now();
             let mut reason = None;
+            let mut looked = false;
             while reason.is_none() && start.elapsed() < Duration::from_secs(30) {
+                // Bağlanırken denetimin pencereleri: imleci koyan pencerenin iş parçacığına kanca takılabiliyor mu.
+                if !looked && start.elapsed() > Duration::from_millis(300) {
+                    looked = true;
+                    unsafe extern "system" fn each(child: HWND, found: LPARAM) -> BOOL {
+                        let mut name = [0u16; 64];
+                        let n = GetClassNameW(child, &mut name) as usize;
+                        let name = String::from_utf16_lossy(&name[..n]);
+                        let thread = GetWindowThreadProcessId(child, None);
+                        println!("pencere {name}: iş parçacığı {thread} (bu {})", GetCurrentThreadId());
+                        if name == "IHWindowClass" {
+                            let hook = SetWindowsHookExW(WH_CALLWNDPROCRET, Some(cursor_hook), HINSTANCE::default(), thread).expect("kanca takılamadı");
+                            let _ = UnhookWindowsHookEx(hook);
+                            *(found.0 as *mut bool) = true;
+                        }
+                        TRUE
+                    }
+                    let mut found = false;
+                    let _ = EnumChildWindows(parent, Some(each), LPARAM(&mut found as *mut bool as isize));
+                    assert!(found, "IHWindowClass yok");
+                }
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
                     if msg.hwnd == parent && msg.message == WM_APP_SIGNED_OUT {
